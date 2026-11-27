@@ -113,8 +113,8 @@ The output still contains any literal credentials from the source: do not log, s
 - `core/.../orchestration/config/Config.scala` is data only: ID-keyed **maps** of agents and providers, and `browserAudioPort` (default 5180, valid 1–65535). Newly initialized config files serialize the port; older files missing it retain the default without being rewritten. JSON catalogs are objects, not arrays.
 - The native `AgentConfig.agentType` values `OAIAgent` and `ChatGPTAgent` each require exactly one matching provider. Server runtime selection decodes `config.model` (required), optional `systemPrompt`, `thinkingLevel` and `parallelToolCalls`, then binds its native runner to the resolved adapter. The same settings drive requests and footer feedback. The chat default system prompt lives in server `ServerApplication`, not core. Generic `ConfiguredAgentSettings.decode` requires a configured prompt unless its caller supplies `defaultSystemPrompt = Some(...)`; the server supplies its fallback for chat, but not for transcription.
 - `FolderStructureAgent` is a provider-free configured agent requiring `filesystem.root`; its first lookup validates that existing directory and binds the filesystem once. Its turns need no extra environment. Server-side selection caches its provider-free executable program, without decoding native model/prompt/generation settings or requiring a provider. The connected client displays no provider/model metadata.
-- `AgentCatalog.make(config)` captures a shared HTTP client, but initializes connections and agents only on lookup. Caches and the initialization semaphore belong to this runtime registry, not to `Config`.
-- `AgentCatalog.make(config, agents)` also accepts already-created agents such as human input channels, retaining their environment requirements. Duplicate supplied IDs and collisions with configured IDs are rejected.
+- `AgentCatalog.make(configuration)` takes a `ConfigService` and captures a shared HTTP client, but initializes connections and agents only on lookup. It reads configured agent IDs for construction validation, then uses focused `agent`/`agents`/`provider` reads rather than retaining the whole `Config`. For explicit data use `ConfigService.fixed(config)`; factory inputs do not accept a `Config`/service union. Caches and the initialization semaphore belong to the runtime registry, not to `Config`.
+- `AgentCatalog.make(configuration, agents)` also accepts already-created agents such as human input channels, retaining their environment requirements. Duplicate supplied IDs and collisions with configured IDs are rejected.
 - `AgentCatalog.fromAgents(agents)` needs no HTTP client and supports existing startup/test code.
 - `OrchestratorLive` delegates resolution to the registry. Its only factories are `inMemory(catalog)` and `filesystem(root, catalog)`; callers must construct `AgentCatalog` explicitly. Already-created agents go through `AgentCatalog.fromAgents(agents)` first.
 - `AgentCatalog.resolve` caches complete `ResolvedAgent` generations: bound program, effective static context, tools and read capability. Server tool selection binds agent read roots independently of Scala RPC wiring.
@@ -199,8 +199,8 @@ With the application's existing `Client` layer and a turn `request`:
 
 ```scala
 for {
-  config <- ConfigFile.loadOrInitialize(configPath)
-  catalog <- AgentCatalog.make(config)
+  configuration <- ConfigService.load(configPath)
+  catalog <- AgentCatalog.make(configuration)
   agent <- catalog.getAgent(AgentId("folder-reviewer"))
   response <- agent.turn(request)
 } yield response

@@ -93,8 +93,9 @@ All source paths below are relative to the repository root.
 | Component | Responsibility |
 | --- | --- |
 | [`AgentCapabilities.scala`](../core/shared/src/main/scala/fmgp/yallmo/orchestration/config/AgentCapabilities.scala) | Decode optional allowlists; validate IDs/catalog uniqueness (`validateIds`); validate then filter context (`resolve`); intersect restrictions (`intersect`); filter assembled tool requests (`filterRequest`) |
-| [`ConfigFile.scala`](../core/jvm/src/main/scala/fmgp/yallmo/orchestration/config/ConfigFile.scala) | Validate configuration references and, when catalogs are supplied, capability IDs for all configured agents |
-| [`AgentCatalog.scala`](../core/jvm/src/main/scala/fmgp/yallmo/orchestration/AgentCatalog.scala) | Lazily cache complete executable generations, adapters and providers; attach configured policy; preserve rooted filesystems across explicit credential replacement |
+| [`ConfigFile.scala`](../core/jvm/src/main/scala/fmgp/yallmo/orchestration/config/ConfigFile.scala) | Load private files and validate configuration structure/references; does not own tool availability |
+| [`ConfigService.scala`](../core/jvm/src/main/scala/fmgp/yallmo/orchestration/config/ConfigService.scala) | Focused read-only agent/provider/user/port accessors; whole snapshots only for construction/validation. Application and catalog share a fixed service; no configuration updates or runtime refresh |
+| [`AgentCatalog.scala`](../core/jvm/src/main/scala/fmgp/yallmo/orchestration/AgentCatalog.scala) | Validate candidate capability IDs using per-agent declaration availability; lazily cache executable generations, adapters and providers; preserve rooted filesystems across explicit credential replacement |
 | [`ConfiguredAgent.scala`](../core/shared/src/main/scala/fmgp/yallmo/orchestration/ConfiguredAgent.scala) | Apply tool restrictions even to fully assembled direct requests; reject prohibited tool-call responses |
 | [`OAIAgent.scala`](../core/jvm/src/main/scala/fmgp/yallmo/provider/oai/OAIAgent.scala), [`ChatGPTAgent.scala`](../core/jvm/src/main/scala/fmgp/yallmo/provider/openai/ChatGPTAgent.scala) | Own agent identity, `turn`, canonical request/response mapping through protocol mappers, and turn diagnostics |
 | [`OAILlmProvider.scala`](../core/jvm/src/main/scala/fmgp/yallmo/provider/oai/OAILlmProvider.scala), [`OpenAiCodexClient.scala`](../core/jvm/src/main/scala/fmgp/yallmo/provider/openai/OpenAiCodexClient.scala) | Own provider inference/HTTP completion and provider-specific credentials; neither is an `Agent` or exposes `turn` |
@@ -112,11 +113,14 @@ All source paths below are relative to the repository root.
 
 ```text
 Private configuration file
-  -> ConfigFile.loadOrInitialize / validate
+  -> ConfigService.load (delegates to ConfigFile.loadOrInitialize / validate)
        structural fields and agent/provider references
+  -> Application reads the injected service once and owns a fixed service for the chosen snapshot
+       catalog receives that same service; explicit Config callers use ConfigService.fixed
+       ordinary agent/provider lookups use focused accessors, not a retained whole Config
   -> Application constructs available base capability catalogs
-  -> ServerApplication.make eagerly validates every configured agent's capability IDs
-       startup-available definitions; Coach definitions supplemented for Coach agents
+  -> ServerApplication.make calls AgentCatalog.validateCapabilities
+       every configured agent's IDs; catalog-owned Coach declaration supplement
        unknown IDs fail construction even for unselected agents
   -> AgentCatalog.resolve(agentId), when needed
        initialize/cache adapter and provider locally; attach configured restrictions
@@ -130,11 +134,11 @@ Private configuration file
 
 Loading/lookup does not perform inference or authenticate against an endpoint. Settings decoding and capability validation are also local operations. A registry uses an immutable configuration snapshot; editing the file does not change already-created adapters or policies automatically.
 
-There are two capability-validation boundaries. `ServerApplication.make` retains eager validation of **every configured agent**, before catalog construction, against startup-available definitions. For Coach agents it supplements that catalog with the hard-coded Coach notebook definitions, so explicit Coach-local IDs pass without initializing their private tools. Unknown IDs on unselected agents still fail server construction. `ConfigFile.validate` alone cannot check tool/skill IDs because the configuration file does not define those catalogs. The connected REPL does not compose tools.
+There are two capability-validation timings. `ServerApplication.make` asks `AgentCatalog.validateCapabilities` to check **every configured agent** before catalog construction and orchestration storage opening. The catalog owns the Coach-only supplement from canonical tool declarations, so explicit Coach-local IDs pass without initializing private tools or roots. Unknown IDs on unselected agents still fail construction. This declaration-only operation accepts an explicit candidate snapshot and reuses `AgentCapabilities.validateIds`; it does not read a configuration service implicitly. `ConfigFile.validate` alone cannot check tool/skill IDs because the file does not define those catalogs. The connected REPL does not compose tools.
 
 `Agent.toolWirings(tools: Seq[AgentTool[Any]]): IO[YallmoError, Seq[AgentTool[Any]]]` preserves its input by default. `ToolWiring` is an ordinary function alias with the same input/output types, used for utility factories. Wiring runs once per cached resolved generation, not per turn. Configured and filesystem-binding wrappers forward the method; Coach composes its delegate's method before adding its notebook. Resolution filters only before wiring and validates, but does not filter, the final output. Trusted wiring owns added capabilities and internal composition; existing lower-level request guards remain separate.
 
-Separately, `AgentCatalog.resolve` validates selected-agent policies against the **accumulated available IDs**, including those introduced by later wiring stages. The resolver therefore supports later-stage IDs, but the server's eager check remains an integration constraint: future consumers introducing explicit local IDs beyond the Coach supplement must also update the startup validation boundary. This refactor does not remove or defer the server's eager check.
+Separately, `AgentCatalog.resolve` validates selected-agent policies against the **accumulated available IDs**, including those introduced by later wiring stages. The resolver therefore supports later-stage IDs, but eager validation remains an integration constraint: future consumers introducing explicit local IDs beyond Coach must also account for the catalog's declaration-only startup validation. Startup metadata is not added to the resolver's actual base/final catalogs. The eager check is not removed or deferred.
 
 `validateIds` rejects unknown IDs with `InvalidConfig`, naming the agent, capability field and unknown IDs, without filtering or constructing a restricted context. `resolve` reuses that validation before restricting contexts for its other callers. The input catalog is filtered before wiring; its output is structurally validated without further filtering. A separate available-ID catalog remembers base and final output IDs, avoiding confusion between denied and nonexistent capabilities. Internal intermediate outputs are not observed. An implementation unavailable in both the base and final output cannot be enabled by naming it in an allowlist.
 

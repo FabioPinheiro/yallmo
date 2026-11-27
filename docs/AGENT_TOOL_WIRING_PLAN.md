@@ -11,8 +11,9 @@
   base/final available IDs without constructing a discarded restricted context. Complete
   executable generations remain cached. Configured/Folder wrappers forward the method; Coach calls its delegate
   before adding its private notebook. Trusted wiring owns additions; lower-level request guards remain separate.
-- Startup application validation still checks all configured agents against startup-available definitions, including
-  Coach's notebook definitions. Later-stage support does not bypass that check. Lower-level configured turns require
+- Startup application validation delegates to `AgentCatalog.validateCapabilities`, which owns shared/private
+  declaration availability and checks all configured agents without initializing them. It uses canonical Coach
+  declarations only for Coach; later-stage support does not bypass the eager check. Lower-level configured turns require
   supplied membership metadata and do not execute wiring per turn. Trusted closures are not an authority sandbox.
 - Canonical pure `ScalaCodeExecutor`, defaults and compiler pin belong to shared model. Shared
   `ScalamodeToolDefinition`, `ScalaTool`, `ScalamodeService`, `ScalaCodeExecutorServices` capability/extension and

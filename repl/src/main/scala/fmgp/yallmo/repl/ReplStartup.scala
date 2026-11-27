@@ -31,10 +31,10 @@ private[repl] final class ReplStartup private (
       context = applicationOwner.context(None)
       orchestrator = applicationOwner.master
       voice <- ReplStartup.voice(applicationOwner, transcriberAgentId, context, orchestrator, userAgent.id)
+      summaries <- applicationOwner.agentSummaries
       application <- {
-        val choices = applicationOwner.agentSummaries.map(summary =>
-          ReplAgentChoice(summary.id, summary.agentType, summary.providerIds, summary.model)
-        )
+        val choices =
+          summaries.map(summary => ReplAgentChoice(summary.id, summary.agentType, summary.providerIds, summary.model))
         def build(
             selection: Option[ReplSelectedAgent]
         ): IO[YallmoError, ReplApplication[Any]] =

@@ -1,6 +1,6 @@
 package fmgp.yallmo.orchestration.config
 
-import fmgp.yallmo.model.{AgentId, UserId, YallmoError}
+import fmgp.yallmo.model.{UserId, YallmoError}
 import zio.{Config as _, *}
 import zio.json.*
 
@@ -102,18 +102,6 @@ object ConfigFile {
           YallmoError.InvalidConfig("Unable to publish YAML migration; destination must not already exist")
         )
     } yield ()
-
-  /** Validate capability IDs only when complete catalogs (including agent-local wiring outputs) are available. A shared
-    * startup/base catalog alone cannot validate IDs introduced during selected-agent resolution.
-    */
-  def validateCapabilities[R](
-      config: Config,
-      available: fmgp.yallmo.orchestration.StaticContext[R]
-  ): Either[YallmoError, Unit] =
-    config.agents.toList.sortBy(pair => AgentId.value(pair._1)).foldLeft[Either[YallmoError, Unit]](Right(())) {
-      case (result, (id, definition)) =>
-        result.flatMap(_ => definition.capabilities.resolve(id, available).map(_ => ()))
-    }
 
   def validate(config: Config): Either[YallmoError, Unit] =
     for {

@@ -11,6 +11,7 @@ import fmgp.yallmo.orchestration.config.{
   AgentCapabilities,
   AgentConfig,
   Config,
+  ConfigService,
   FileSystemConfig,
   ProviderConfig,
   ProviderId
@@ -73,7 +74,7 @@ final class ServerApplicationSuite extends FunSuite {
           providers = Map(provider -> ProviderConfig.OAI("http://127.0.0.1:1/v1"))
         )
         application <- ServerApplication
-          .workspace(configured, Chunk.empty, Some(root), root, services.tools)
+          .workspace(ConfigService.fixed(configured), Chunk.empty, Some(root), root, services.tools)
           .provideSomeLayer[Scope](Client.default)
         _ <- ZIO.attemptBlocking(Files.delete(file))
         selected <- application.resolve(first)
@@ -81,7 +82,7 @@ final class ServerApplicationSuite extends FunSuite {
         output <- application.invoke(utpcMessage(first), selected)
         blocked <- application.invoke(utpcMessage(second), denied)
         missing <- ServerApplication
-          .workspace(configured, Chunk.empty, Some(root), root, services.tools)
+          .workspace(ConfigService.fixed(configured), Chunk.empty, Some(root), root, services.tools)
           .provideSomeLayer[Scope](Client.default)
           .either
       } yield {
@@ -141,20 +142,21 @@ final class ServerApplicationSuite extends FunSuite {
     }
   }
 
-  test("embedded in-memory startup owns an empty skill service without advertising skills") {
-    run(ZIO.scoped {
+  test("embedded startup shares fixed configuration with its catalog and advertises no skills") {
+    run {
       for {
-        application <- ServerApplication.make(config, Chunk.empty).provideLayer(Client.default)
+        application <- ServerApplication.make(ConfigService.fixed(config), Chunk.empty).provideLayer(Client.default)
+        agents <- application.configuration.agents
       } yield {
+        assert(application.configuration eq application.catalog.configuration)
+        assertEquals(agents, config.agents)
         assertEquals(application.skillService.catalog, Vector.empty)
         assert(application.context(None).skills.isEmpty)
       }
-    })
+    }
   }
 
-  test(
-    "configured startup snapshots the complete skill catalog before validation and retains the same master"
-  ) {
+  test("configured startup snapshots the complete skill catalog before validation") {
     run(ZIO.scoped {
       for {
         root <- temporaryRoot
@@ -193,20 +195,19 @@ final class ServerApplicationSuite extends FunSuite {
         )
         services <- probes()
         application <- ServerApplication.open(root, path).provideSomeLayer[Scope](services.layer)
-        configured = application
         ids <- application.application.master.listAgentIds
         session <- application.application.master.createSession(SessionId.unsafe("shared"), Chunk(first))
-        loaded <- configured.application.master.loadSession(session.id)
+        loaded <- application.application.master.loadSession(session.id)
         _ <- application.application.master.append(session.id, first, Chunk(MessagePayload.User("local author")))
         calls <- services.calls.get
         _ <- ZIO.attemptBlocking(
           Files.writeString(skillFile, "---\nname: grilling\ndescription: Changed\n---\nFRESH BODY\n")
         )
-        loadedSkill <- configured.application.skillService.readSkill("grilling").either
-        selection <- configured.application.resolve(first)
+        loadedSkill <- application.application.skillService.readSkill("grilling").either
+        selection <- application.application.resolve(first)
         boundReader = selection.functions.find(_.definition.name == SkillsToolDefinition.ReadSkill).get
         mainRead <- boundReader.execute(ExternalFunctionCall(SkillsToolDefinition.ReadSkill, """{"name":"grilling"}"""))
-        sectionRead <- configured.application.invoke(
+        sectionRead <- application.application.invoke(
           Message(
             MessageData(
               first,
@@ -228,8 +229,10 @@ final class ServerApplicationSuite extends FunSuite {
           .either
         unknown <- ServerApplication
           .make(
-            config.copy(agents =
-              Map(second -> AgentConfig("Unsupported", capabilities = AgentCapabilities(skills = Some(Set("typo")))))
+            ConfigService.fixed(
+              config.copy(agents =
+                Map(second -> AgentConfig("Unsupported", capabilities = AgentCapabilities(skills = Some(Set("typo")))))
+              )
             ),
             Chunk.empty,
             Some(root)
@@ -237,7 +240,7 @@ final class ServerApplicationSuite extends FunSuite {
           .provideLayer(Client.default)
           .either
       } yield {
-        assertEquals(configured.application.skillService.catalog.map(_.name), Vector("denied", "grilling", "hidden"))
+        assertEquals(application.application.skillService.catalog.map(_.name), Vector("denied", "grilling", "hidden"))
         assertEquals(
           loadedSkill,
           Right(
@@ -249,15 +252,14 @@ final class ServerApplicationSuite extends FunSuite {
             )
           )
         )
-        assertEquals(loadedSkill.toOption.get.name, "grilling")
         assertEquals(
-          configured.application.context(None).skills,
-          Chunk.fromIterable(configured.application.skillService.catalog)
+          application.application.context(None).skills,
+          Chunk.fromIterable(application.application.skillService.catalog)
         )
         assertEquals(selection.context.skills.map(_.name), Chunk("grilling", "hidden"))
         assert(selection.context.functions.contains(SkillsToolDefinition.ReadSkillDefinition))
         assert(selection.tools.exists(_.name == ToolKey.Skills))
-        assert(configured.application.availability.availableFunctions.contains(SkillsToolDefinition.ReadSkill))
+        assert(application.application.availability.availableFunctions.contains(SkillsToolDefinition.ReadSkill))
         assert(mainRead.text.contains("PRIVATE SKILL BODY") && !mainRead.text.contains("PRIVATE SECTION"))
         assert(
           sectionRead.payload.contentStr.contains("PRIVATE SECTION") && !sectionRead.payload.contentStr.contains(
@@ -272,13 +274,12 @@ final class ServerApplicationSuite extends FunSuite {
         assert(!advertisement.contains("PRIVATE"))
         assert(!advertisement.contains("safety.md"))
         assert(unknown.swap.toOption.get.getMessage.contains("capabilities.skills contains unknown IDs: typo"))
-        assert(application.application.master eq configured.application.master)
         assertEquals(ids.toSet, Set(first, second))
-        assertEquals(configured.workspace, Path.of("").toRealPath())
+        assertEquals(application.workspace, Path.of("").toRealPath())
         assertEquals(loaded, session)
-        assertEquals(configured.application.context(None).systemPrompt, ServerApplication.DefaultSystemPrompt)
+        assertEquals(application.application.context(None).systemPrompt, ServerApplication.DefaultSystemPrompt)
         assertEquals(
-          configured.application.context(None).functions.map(_.name).toSet,
+          application.application.context(None).functions.map(_.name).toSet,
           Set(
             FilesystemToolDefinition.ReadFile,
             FilesystemToolDefinition.ListFiles,
@@ -298,7 +299,7 @@ final class ServerApplicationSuite extends FunSuite {
           Vector(
             "bash.available",
             "git.available",
-            s"git.worktree:${configured.workspace}",
+            s"git.worktree:${application.workspace}",
             "scala.available"
           )
         )
@@ -325,9 +326,11 @@ final class ServerApplicationSuite extends FunSuite {
         )
         inherited <- ServerApplication
           .make(
-            Config(
-              agents = Map(first -> voice),
-              providers = Map(provider -> ProviderConfig.OAI("http://127.0.0.1:1/v1"))
+            ConfigService.fixed(
+              Config(
+                agents = Map(first -> voice),
+                providers = Map(provider -> ProviderConfig.OAI("http://127.0.0.1:1/v1"))
+              )
             ),
             Chunk.empty,
             Some(root)
@@ -336,9 +339,11 @@ final class ServerApplicationSuite extends FunSuite {
         rejected <- inherited.resolveTranscriber(first, inherited.context(None)).either
         explicit <- ServerApplication
           .make(
-            Config(
-              agents = Map(first -> voice.copy(capabilities = voice.capabilities.copy(skills = Some(Set.empty)))),
-              providers = Map(provider -> ProviderConfig.OAI("http://127.0.0.1:1/v1"))
+            ConfigService.fixed(
+              Config(
+                agents = Map(first -> voice.copy(capabilities = voice.capabilities.copy(skills = Some(Set.empty)))),
+                providers = Map(provider -> ProviderConfig.OAI("http://127.0.0.1:1/v1"))
+              )
             ),
             Chunk.empty,
             Some(root)
@@ -363,12 +368,11 @@ final class ServerApplicationSuite extends FunSuite {
         application <- ServerApplication
           .open(root, path, Some(workspace.resolve("..").resolve("workspace")))
           .provideSomeLayer[Scope](services.layer)
-        configured = application
         calls <- services.calls.get
       } yield {
-        assertEquals(configured.workspace, workspace.toRealPath())
+        assertEquals(application.workspace, workspace.toRealPath())
         assertEquals(
-          configured.application.context(None).functions.map(_.name).toSet,
+          application.application.context(None).functions.map(_.name).toSet,
           Set(
             FilesystemToolDefinition.ReadFile,
             FilesystemToolDefinition.ListFiles,
@@ -476,13 +480,14 @@ final class ServerApplicationSuite extends FunSuite {
     })
   }
 
-  test("capabilities are checked against available tools before the only filesystem master is opened") {
+  test("unavailable IDs on an unselected agent fail before orchestration storage opens") {
     run(ZIO.scoped {
       for {
         root <- temporaryRoot
         restricted = config.copy(agents =
-          Map(
-            first -> AgentConfig(
+          config.agents.updated(
+            second,
+            AgentConfig(
               "Unsupported",
               capabilities = AgentCapabilities(functions = Some(Set(ScalamodeToolDefinition.Execute)))
             )
@@ -490,31 +495,15 @@ final class ServerApplicationSuite extends FunSuite {
         )
         path <- writeConfig(root, restricted)
         services <- probes(scala = false)
-        _ <- (for {
-          rejected <- ServerApplication.open(root, path).either
-          _ = {
-            val error = rejected.swap.toOption.get
-            assert(error.isInstanceOf[IllegalStateException])
-            assert(error.getCause.isInstanceOf[YallmoError.InvalidConfig])
-            assert(error.getCause.getMessage.contains("capabilities.functions contains unknown IDs: scala"))
-            assert(error.getCause.getMessage.contains("Agent 'first'"))
-          }
-          _ = assert(!Files.exists(root.resolve("objects.jsonl")))
-          _ <- writeConfig(
-            root,
-            restricted.copy(agents =
-              Map(
-                first -> AgentConfig(
-                  "Unsupported",
-                  capabilities = AgentCapabilities(functions = Some(Set(FilesystemToolDefinition.ReadFile)))
-                )
-              )
-            )
-          )
-          application <- ServerApplication.open(root, path)
-        } yield assertEquals(application.application.agentSummaries.map(_.id), Vector(first)))
-          .provideSomeLayer[Scope](services.layer)
-      } yield ()
+        rejected <- ServerApplication.open(root, path).either.provideSomeLayer[Scope](services.layer)
+      } yield {
+        val error = rejected.swap.toOption.get
+        assert(error.isInstanceOf[IllegalStateException])
+        assert(error.getCause.isInstanceOf[YallmoError.InvalidConfig])
+        assert(error.getCause.getMessage.contains("capabilities.functions contains unknown IDs: scala"))
+        assert(error.getCause.getMessage.contains("Agent 'second'"))
+        assert(!Files.exists(root.resolve("objects.jsonl")))
+      }
     })
   }
 

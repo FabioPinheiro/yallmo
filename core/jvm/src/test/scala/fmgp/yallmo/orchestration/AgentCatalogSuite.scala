@@ -1,5 +1,7 @@
 package fmgp.yallmo.orchestration
 
+import fmgp.yallmo.orchestration.config.ConfigService
+
 import fmgp.yallmo.tool.FunctionKey
 import fmgp.yallmo.model.MessagePayload.AudioAttachment
 import fmgp.yallmo.model.{Agent, AgentId, AudioAgent, MessagePayload, YallmoError}
@@ -68,7 +70,9 @@ final class AgentCatalogSuite extends FunSuite {
     val result = run(for {
       registry <- AgentCatalog
         .make(
-          config.copy(agents = config.agents.updated(invalid, AgentConfig("IntentionallyUnsupported"))),
+          ConfigService.fixed(
+            config.copy(agents = config.agents.updated(invalid, AgentConfig("IntentionallyUnsupported")))
+          ),
           Chunk(supplied)
         )
         .provideEnvironment(ZEnvironment(noNetwork))
@@ -114,7 +118,9 @@ final class AgentCatalogSuite extends FunSuite {
     }
     run {
       for {
-        current <- AgentCatalog.make(config, Chunk(supplied)).provideEnvironment(ZEnvironment(noNetwork))
+        current <- AgentCatalog
+          .make(ConfigService.fixed(config), Chunk(supplied))
+          .provideEnvironment(ZEnvironment(noNetwork))
         before <- current.getAgent(bob)
         collisions <- ZIO.foreachPar(Chunk(bob, eve, supplied.id))(current.registerUser(_).either)
         after <- current.getAgent(bob)
@@ -167,7 +173,7 @@ final class AgentCatalogSuite extends FunSuite {
   )
 
   private def runtime(definition: Config = config, client: Client = noNetwork): AgentCatalog[Any] =
-    run(AgentCatalog.make(definition).provideEnvironment(ZEnvironment(client)))
+    run(AgentCatalog.make(ConfigService.fixed(definition)).provideEnvironment(ZEnvironment(client)))
 
   test("both agents and providers initialize lazily and repeated effects reuse cached instances") {
     val definition = config.copy(providers =
@@ -468,7 +474,7 @@ final class AgentCatalogSuite extends FunSuite {
               .as(subscriptionResponse)
           }
         )
-        current <- AgentCatalog.make(definition).provideEnvironment(ZEnvironment(client))
+        current <- AgentCatalog.make(ConfigService.fixed(definition)).provideEnvironment(ZEnvironment(client))
         agents <- current.getAgent(eve).zip(current.getAgent(charlie))
         _ <- agents._1.turn(request).zipPar(agents._2.turn(request))
         sent <- seen.get
@@ -498,7 +504,7 @@ final class AgentCatalogSuite extends FunSuite {
            else ZIO.unit)
             .as(subscriptionResponse)
       })
-      current <- AgentCatalog.make(config).provideEnvironment(ZEnvironment(client))
+      current <- AgentCatalog.make(ConfigService.fixed(config)).provideEnvironment(ZEnvironment(client))
       _ <- current.registerUser(AgentId("human"))
       old <- current.getAgent(eve)
       oldSibling <- current.getAgent(charlie)
@@ -581,8 +587,12 @@ final class AgentCatalogSuite extends FunSuite {
       )
       current <- AgentCatalog
         .make(
-          config
-            .copy(providers = config.providers.updated(chatId, ProviderConfig.ChatGPT(Some(credentials("first", 0L)))))
+          ConfigService.fixed(
+            config
+              .copy(providers =
+                config.providers.updated(chatId, ProviderConfig.ChatGPT(Some(credentials("first", 0L))))
+              )
+          )
         )
         .provideEnvironment(ZEnvironment(client))
       old <- current.getAgent(eve)
@@ -623,7 +633,7 @@ final class AgentCatalogSuite extends FunSuite {
       )
       catalog <- AgentCatalog
         .make(
-          definition,
+          ConfigService.fixed(definition),
           Chunk.empty[Agent[Any]],
           StaticContext[Any]("System"),
           _ => {
@@ -717,7 +727,7 @@ final class AgentCatalogSuite extends FunSuite {
               assertEquals(incoming.headers.get("Authorization"), Some(s"Bearer ${fresh.accessToken}"))
             } *> turns.update(_ + 1).as(subscriptionResponse)
         )
-        current <- AgentCatalog.make(definition).provideEnvironment(ZEnvironment(client))
+        current <- AgentCatalog.make(ConfigService.fixed(definition)).provideEnvironment(ZEnvironment(client))
         agents <- current.getAgent(eve).zipPar(current.getAgent(charlie))
         before <- refreshes.get
         _ <- ZIO.foreachPar(1 to 20)(i => (if i % 2 == 0 then agents._1 else agents._2).turn(request))
@@ -743,7 +753,9 @@ final class AgentCatalogSuite extends FunSuite {
         current <- AgentCatalog.fromAgents(Chunk(custom))
         resolved <- current.getAgent(custom.id)
         result <- resolved.turn(request).provideEnvironment(ZEnvironment("from environment"))
-        mixed <- AgentCatalog.make(config, Chunk(custom)).provideEnvironment(ZEnvironment(noNetwork))
+        mixed <- AgentCatalog
+          .make(ConfigService.fixed(config), Chunk(custom))
+          .provideEnvironment(ZEnvironment(noNetwork))
         mixedCustom <- mixed.getAgent(custom.id)
         native <- mixed.getAgent(bob)
         mixedResult <- mixedCustom.turn(request).provideEnvironment(ZEnvironment("mixed environment"))
@@ -768,7 +780,10 @@ final class AgentCatalogSuite extends FunSuite {
     run {
       for {
         duplicate <- AgentCatalog.fromAgents(Chunk(custom, custom)).either
-        collision <- AgentCatalog.make(config, Chunk(custom)).provideEnvironment(ZEnvironment(noNetwork)).either
+        collision <- AgentCatalog
+          .make(ConfigService.fixed(config), Chunk(custom))
+          .provideEnvironment(ZEnvironment(noNetwork))
+          .either
       } yield {
         assert(duplicate.swap.toOption.exists(_.isInstanceOf[YallmoError.InvalidConfig]))
         assert(collision.swap.toOption.exists(_.isInstanceOf[YallmoError.InvalidConfig]))
@@ -784,7 +799,9 @@ final class AgentCatalogSuite extends FunSuite {
     }
     run {
       for {
-        current <- AgentCatalog.make(config, Chunk(human)).provideEnvironment(ZEnvironment(noNetwork))
+        current <- AgentCatalog
+          .make(ConfigService.fixed(config), Chunk(human))
+          .provideEnvironment(ZEnvironment(noNetwork))
         first <- OrchestratorLive.inMemory(current)
         second <- OrchestratorLive.inMemory(current)
         assistant <- first.getAgent(eve)

@@ -1,5 +1,7 @@
 package fmgp.yallmo.server.application
 
+import fmgp.yallmo.orchestration.config.ConfigService
+
 import fmgp.yallmo.tool.scalamode.ScalamodeToolDefinition
 
 import fmgp.yallmo.tool.{
@@ -1003,7 +1005,7 @@ final class AgentsInvokeSuite extends FunSuite {
     for {
       runtime <- ServerApplication
         .make(
-          configuration,
+          ConfigService.fixed(configuration),
           Chunk.empty,
           root,
           tools,

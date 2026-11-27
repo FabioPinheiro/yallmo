@@ -3,7 +3,7 @@ package fmgp.yallmo.server.application
 import fmgp.yallmo.model.{Agent, AgentId, YallmoError}
 import fmgp.yallmo.model.llm.ProviderContinuation
 import fmgp.yallmo.orchestration.SessionId
-import fmgp.yallmo.orchestration.config.Config
+import fmgp.yallmo.orchestration.config.{Config, ConfigService}
 import fmgp.yallmo.provider.openai.OpenAiCodexAuth
 import java.nio.file.Path
 import scala.collection.immutable.VectorMap
@@ -19,7 +19,7 @@ private[server] object TestServerApplication {
   ): ZIO[Scope, YallmoError, ServerExecutionService] =
     for {
       client <- Client.default.build.orDie
-      application <- ServerApplication.make(config, agents, storageRoot).provideEnvironment(client)
+      application <- ServerApplication.make(ConfigService.fixed(config), agents, storageRoot).provideEnvironment(client)
       scope <- ZIO.service[Scope]
       inFlight <- Ref.make(Set.empty[SessionId])
       continuations <- Ref.make(Map.empty[SessionId, (AgentId, Set[ProviderContinuation])])

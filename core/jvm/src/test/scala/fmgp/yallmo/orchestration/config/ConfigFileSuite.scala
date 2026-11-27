@@ -24,25 +24,25 @@ final class ConfigFileSuite extends FunSuite {
     }
   }
 
-  test("missing config is initialized privately with empty catalogs and no terminal preferences") {
+  test("configuration service initializes a private file and retains one startup snapshot") {
     withDirectory { root =>
       val path = root.resolve("nested/yallmo.json")
-      val initial = run(ConfigFile.loadOrInitialize(path))
+      val service = run(ConfigService.load(path))
+      val initial = run(service.snapshot)
       assertEquals(initial, Config())
-      assertEquals(initial.agents, Map.empty)
-      assertEquals(initial.providers, Map.empty)
       assertEquals(
         initial.toJson.fromJson[zio.json.ast.Json.Obj].toOption.get.fields.map(_._1).toSet,
         Set("agents", "providers", "browserAudioPort", "users")
       )
-      assertEquals(initial.browserAudioPort, 5180)
-      assert("\"browserAudioPort\"\\s*:\\s*5180".r.findFirstIn(Files.readString(path)).nonEmpty)
       assertEquals(Files.readString(path).fromJson[Config], Right(initial))
       if Files.getFileStore(path).supportsFileAttributeView("posix") then
         assertEquals(Files.getPosixFilePermissions(path), PosixFilePermissions.fromString("rw-------"))
       val before = Files.readString(path)
       assertEquals(run(ConfigFile.loadOrInitialize(path)), initial)
       assertEquals(Files.readString(path), before)
+      Files.writeString(path, Config(browserAudioPort = 6190).toJson)
+      assertEquals(run(service.snapshot), initial)
+      assertEquals(run(ConfigService.fixed(initial).snapshot), initial)
     }
   }
 

@@ -353,17 +353,16 @@ final class AgentCapabilitiesSuite extends FunSuite {
     } finally java.nio.file.Files.delete(root)
   }
 
-  test("startup catalog validation catches unknown IDs on unselected agents without constructing adapters") {
-    import fmgp.yallmo.orchestration.config.{Config as AppConfig, ConfigFile}
-    val invalid = AppConfig(
-      agents = Map(id -> AgentConfig("OAIAgent", capabilities = AgentCapabilities(skills = Some(Set("typo")))))
-    )
-    val error = ConfigFile.validateCapabilities(invalid, available).swap.toOption.get
-    assert(error.getMessage.contains("policy-test") && error.getMessage.contains("capabilities.skills"))
-    assertEquals(
-      ConfigFile.validateCapabilities(AppConfig(agents = Map(id -> AgentConfig("OAIAgent"))), available),
-      Right(())
-    )
+  test("startup recognizes private declarations only for Coach without constructing adapters") {
+    import fmgp.yallmo.orchestration.config.Config as AppConfig
+    val policy = AgentCapabilities(tools = Some(Set(ToolKey.Coach)))
+    def validate(kind: String) =
+      AgentCatalog.validateCapabilities(
+        AppConfig(agents = Map(id -> AgentConfig(kind, capabilities = policy))),
+        available
+      )
+    assertEquals(validate("CoachAgent"), Right(()))
+    assert(validate("OAIAgent").isLeft)
   }
 
 }

@@ -1,5 +1,7 @@
 package fmgp.yallmo.agents
 
+import fmgp.yallmo.orchestration.config.ConfigService
+
 import fmgp.yallmo.tool.{BashToolDefinition, CoachToolDefinition, FunctionCall, FunctionCallId, FunctionToolDefinition}
 
 import fmgp.yallmo.fs.{FileSystem, WriteMode}
@@ -169,7 +171,7 @@ final class CoachAgentSuite extends FunSuite {
       val settings = AgentConfig("CoachAgent", Seq(provider), filesystem = Some(FileSystemConfig(root.toString)))
       for connection <- List(ProviderConfig.OAI("http://127.0.0.1:1/v1"), ProviderConfig.ChatGPT()) do {
         val config = Config(agents = Map(id -> settings), providers = Map(provider -> connection))
-        val registry = run(AgentCatalog.make(config).provide(Client.default))
+        val registry = run(AgentCatalog.make(ConfigService.fixed(config)).provide(Client.default))
         val agent = run(registry.getAgent(id))
         assert(run(registry.getAgent(id)) eq agent)
         assertEquals(agent.asInstanceOf[HasAgentCapabilities].capabilities, CoachAgent.Capabilities)
@@ -179,7 +181,7 @@ final class CoachAgentSuite extends FunSuite {
           agents = Map(id -> definition),
           providers = Map(provider -> ProviderConfig.OAI("http://127.0.0.1:1/v1"))
         )
-        val registry = run(AgentCatalog.make(config).provide(Client.default))
+        val registry = run(AgentCatalog.make(ConfigService.fixed(config)).provide(Client.default))
         assert(run(registry.getAgent(id).either).isLeft)
       }
     }

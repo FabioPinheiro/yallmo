@@ -1,5 +1,7 @@
 package fmgp.yallmo.server.application
 
+import fmgp.yallmo.orchestration.config.ConfigService
+
 import fmgp.yallmo.model.*
 import fmgp.yallmo.model.llm.AgentTurnRequest
 import fmgp.yallmo.orchestration.*
@@ -42,7 +44,7 @@ final class ReadSkillCompositionSuite extends ZSuite {
     testZ(s"$label application composition matches selected definitions and bound functions") {
       (for {
         application <- ServerApplication.make(
-          config,
+          ConfigService.fixed(config),
           Chunk.empty,
           availableFunctions = Chunk(file),
           selectedFunctions = _ => if selectedFiles then Chunk(file) else Chunk.empty,

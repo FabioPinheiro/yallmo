@@ -1,5 +1,7 @@
 package fmgp.yallmo.server.application
 
+import fmgp.yallmo.orchestration.config.ConfigService
+
 import fmgp.yallmo.model.*
 import fmgp.yallmo.orchestration.{AgentFunction, ExternalFunctionCall, ExternalFunctionResult}
 import fmgp.yallmo.orchestration.config.{AgentCapabilities, AgentConfig, Config, ProviderConfig, ProviderId}
@@ -55,7 +57,7 @@ final class SkillInspectionSuite extends ZSuite {
 
   testZ("catalog inspection preserves hidden skills, exact cached sections and application-only metadata") {
     (for {
-      application <- ServerApplication.make(config, Chunk.empty, skillService = Some(service))
+      application <- ServerApplication.make(ConfigService.fixed(config), Chunk.empty, skillService = Some(service))
       inspection = new SkillInspection(application)
       listed = inspection.list
       main <- inspection.read(SkillsRead.Params("guide"))
@@ -86,7 +88,7 @@ final class SkillInspectionSuite extends ZSuite {
 
   testZ("agent inspection uses effective contexts, reader binding and isolates configured-agent resolution errors") {
     (for {
-      application <- ServerApplication.make(config, Chunk.empty, skillService = Some(service))
+      application <- ServerApplication.make(ConfigService.fixed(config), Chunk.empty, skillService = Some(service))
       _ <- application.registerUser(AgentId("user-test"))
       inspection = new SkillInspection(application)
       inheritedSkills <- inspection.agentsSkills(inherited)
@@ -133,7 +135,7 @@ final class SkillInspectionSuite extends ZSuite {
       def readSkill(name: String): IO[YallmoError, Skill] = ZIO.dieMessage("Inspection uses the cached catalog")
     }
     (for {
-      application <- ServerApplication.make(config, Chunk.empty, skillService = Some(largeCatalog))
+      application <- ServerApplication.make(ConfigService.fixed(config), Chunk.empty, skillService = Some(largeCatalog))
       inspection = new SkillInspection(application)
       effective <- inspection.agentsSkills(inherited)
       detail <- inspection.read(SkillsRead.Params(entries.head.name))
@@ -160,7 +162,7 @@ final class SkillInspectionSuite extends ZSuite {
     }
     (for {
       application <- ServerApplication.make(
-        config,
+        ConfigService.fixed(config),
         Chunk.empty,
         availableFunctions = Chunk(file),
         selectedFunctions = _ => Chunk(file),

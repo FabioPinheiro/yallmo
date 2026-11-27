@@ -8,6 +8,7 @@ import fmgp.yallmo.model.som.SOMProvider
 import fmgp.yallmo.orchestration.config.{
   AgentConfig,
   Config,
+  ConfigService,
   OAuthCredentialsConfig,
   ProviderConfig,
   ProviderId,
@@ -37,18 +38,19 @@ import java.nio.file.Path
   *
   * @tparam R
   *   per-turn environment required by caller-supplied agents; configured agents require no extra services
-  * @param config
-  *   immutable definitions used to lazily construct agents/providers, not initialized instances
+  * @param configuration
+  *   read-only configuration dependency; the application shares its owned fixed service with this catalog. Focused
+  *   reads supply definitions when needed; successful runtime selections remain cached
   * @param httpClient
   *   shared client captured at registry creation; absent only for registries containing already-created agents alone
   * @param registeredAgents
   *   already-initialized agents supplied by the caller, such as HumanAgent or test agents; returned as-is, never
-  *   constructed by this registry. Their IDs must not overlap with config.agents or duplicate another supplied ID
+  *   constructed by this registry. Their IDs must not overlap with configured agents or duplicate another supplied ID
   * @param initializationLock
   *   registry-local semaphore protecting cache lookups, construction and insertion against concurrent initialization
   */
 final class AgentCatalog[-R] private (
-    config: Config,
+    val configuration: ConfigService,
     httpClient: Option[Client],
     registeredAgents: Map[AgentId, Agent[R]],
     initializationLock: Semaphore,
@@ -62,11 +64,11 @@ final class AgentCatalog[-R] private (
 
   private var resolvedAgents = Map.empty[AgentId, ResolvedAgent]
 
-  /** Environment-bound agents constructed lazily from config.agents; supplied agents retain R in registeredAgents. */
+  /** Environment-bound configured agents; supplied agents retain R in registeredAgents. */
   private var initializedAgents = Map.empty[AgentId, (Agent[Any], Option[FsRead])]
 
-  /** Only explicit credential replacement changes these definitions; other configuration remains a snapshot. */
-  private var providerDefinitions = config.providers
+  /** Existing explicit credential replacement overrides the read-only configured provider definition. */
+  private var providerOverrides = Map.empty[ProviderId, ProviderConfig.ChatGPT]
 
   /** Preserve rooted capabilities when dependent agents are rebound after login; never re-resolve their roots. */
   private var initializedFilesystems = Map.empty[AgentId, FileSystem]
@@ -80,9 +82,9 @@ final class AgentCatalog[-R] private (
   /** All configured, supplied and user IDs; does not initialize agents or inspect their workspaces. */
   def listAgentIds: UIO[Chunk[AgentId]] =
     initializationLock.withPermit {
-      ZIO.succeed(
+      configuration.agents.map(definitions =>
         Chunk.fromIterable(
-          (config.agents.keySet ++ registeredAgents.keySet ++ users).toList.sortBy(AgentId.value)
+          (definitions.keySet ++ registeredAgents.keySet ++ users).toList.sortBy(AgentId.value)
         )
       )
     }
@@ -94,8 +96,8 @@ final class AgentCatalog[-R] private (
     */
   def registerUser(id: AgentId): IO[YallmoError, Unit] =
     initializationLock.withPermit {
-      ZIO.suspendSucceed {
-        if config.agents.contains(id) || registeredAgents.contains(id) then
+      configuration.agents.flatMap { definitions =>
+        if definitions.contains(id) || registeredAgents.contains(id) then
           ZIO.fail(
             YallmoError.InvalidConfig(s"User id '${AgentId.value(id)}' conflicts with an existing agent")
           )
@@ -130,21 +132,22 @@ final class AgentCatalog[-R] private (
   def updateChatGptCredentials(id: ProviderId, credentials: OAuthCredentialsConfig): IO[YallmoError, Unit] =
     initializationLock.withPermit {
       for {
-        definition <- ZIO.suspendSucceed {
-          providerDefinitions.get(id) match {
-            case Some(value: ProviderConfig.ChatGPT) => ZIO.succeed(value.copy(credentials = Some(credentials)))
+        definition <- providerDefinition(id)
+          .orElseFail(YallmoError.InvalidConfig("Live login requires an existing ChatGPT runtime profile"))
+          .flatMap {
+            case value: ProviderConfig.ChatGPT => ZIO.succeed(value.copy(credentials = Some(credentials)))
             case _ => ZIO.fail(YallmoError.InvalidConfig("Live login requires an existing ChatGPT runtime profile"))
           }
-        }
         replacement <- initializeProvider(definition)
+        agents <- configuration.agents
         _ <- ZIO.succeed {
-          providerDefinitions = providerDefinitions.updated(id, definition)
+          providerOverrides = providerOverrides.updated(id, definition)
           initializedProviders = initializedProviders.updated(id, replacement)
           resolvedAgents = resolvedAgents.filterNot { case (agentId, _) =>
-            config.agents.get(agentId).exists(_.providerIds.contains(id))
+            agents.get(agentId).exists(_.providerIds.contains(id))
           }
           initializedAgents = initializedAgents.filterNot { case (agentId, _) =>
-            config.agents.get(agentId).exists(_.providerIds.contains(id))
+            agents.get(agentId).exists(_.providerIds.contains(id))
           }
         }
       } yield ()
@@ -155,7 +158,7 @@ final class AgentCatalog[-R] private (
     * Registered users have no executable agent and fail with UnknownAgent.
     *
     * @param id
-    *   ID of a supplied agent or definition in config.agents
+    *   ID of a supplied or configured agent
     */
   def getAgent(id: AgentId): IO[YallmoError, Agent[R]] =
     getAgentWithFilesystem(id).map(_._1)
@@ -166,11 +169,21 @@ final class AgentCatalog[-R] private (
 
   private def getAgentWithFilesystemNow(id: AgentId): IO[YallmoError, (Agent[R], Option[FsRead])] =
     ZIO.suspendSucceed {
-      registeredAgents.get(id).map(agent => (agent, None)).orElse(initializedAgents.get(id)) match {
+      registeredAgents.get(id) match {
+        case Some(agent) => ZIO.succeed((agent, None))
+        case None        => configuration.agent(id).flatMap(definition => configuredAgentNow(id, definition))
+      }
+    }
+
+  private def configuredAgentNow(
+      id: AgentId,
+      definition: AgentConfig
+  ): IO[YallmoError, (Agent[Any], Option[FsRead])] =
+    ZIO.suspendSucceed {
+      initializedAgents.get(id) match {
         case Some(entry) => ZIO.succeed(entry)
         case None        =>
           for {
-            definition <- ZIO.fromOption(config.agents.get(id)).orElseFail(YallmoError.UnknownAgent(id))
             fs <-
               if definition.filesystem.nonEmpty || Set("CoachAgent", "FolderStructureAgent").contains(
                   definition.agentType
@@ -196,10 +209,9 @@ final class AgentCatalog[-R] private (
           case Some(agent) => ZIO.succeed(agent)
           case None        =>
             for {
-              definition <- ZIO.fromOption(config.agents.get(id)).orElseFail(YallmoError.UnknownAgent(id))
-              entry <- getAgentWithFilesystemNow(id)
-              // Only configured adapters are environment-free; supplied agents remain on the generic core seam.
-              adapter = entry._1.asInstanceOf[Agent[Any]]
+              definition <- configuration.agent(id)
+              entry <- configuredAgentNow(id, definition)
+              adapter = entry._1
               filesystem = entry._2
               base = functionsFor(filesystem)
               settings <-
@@ -293,6 +305,12 @@ final class AgentCatalog[-R] private (
         )
     }
 
+  // Explicit credential replacement remains a runtime override, not a configuration-service update.
+  private def providerDefinition(id: ProviderId): IO[YallmoError, ProviderConfig] =
+    ZIO.suspendSucceed {
+      providerOverrides.get(id).fold(configuration.provider(id))(ZIO.succeed(_))
+    }
+
   // Called with the initialization permit already held, including from agent initialization (no recursive locking).
   private def getProviderNow(id: ProviderId): IO[YallmoError, LlmProvider | SOMProvider] =
     ZIO.suspendSucceed {
@@ -300,11 +318,7 @@ final class AgentCatalog[-R] private (
         case Some(provider) => ZIO.succeed(provider)
         case None           =>
           for {
-            definition <- ZIO
-              .fromOption(providerDefinitions.get(id))
-              .orElseFail(
-                YallmoError.InvalidConfig(s"No provider is configured with id '${ProviderId.value(id)}'")
-              )
+            definition <- providerDefinition(id)
             provider <- initializeProvider(definition)
             _ <- ZIO.succeed { initializedProviders = initializedProviders.updated(id, provider) }
           } yield provider
@@ -449,10 +463,10 @@ final class AgentCatalog[-R] private (
   ): IO[YallmoError, LlmProvider | SOMProvider] =
     definition.providerIds.toList match {
       case id :: Nil =>
-        providerDefinitions.get(id) match {
-          case Some(_: ProviderConfig.OAI) if expectedType != "OAI" =>
+        providerDefinition(id).flatMap {
+          case _: ProviderConfig.OAI if expectedType != "OAI" =>
             ZIO.fail(YallmoError.InvalidConfig("ChatGPTAgent requires a ChatGPT provider"))
-          case Some(_: ProviderConfig.ChatGPT) if expectedType != "ChatGPT" =>
+          case _: ProviderConfig.ChatGPT if expectedType != "ChatGPT" =>
             ZIO.fail(YallmoError.InvalidConfig("OAIAgent requires an OAI provider"))
           case _ => getProviderNow(id)
         }
@@ -462,13 +476,32 @@ final class AgentCatalog[-R] private (
 
 object AgentCatalog {
 
+  /** Checks a candidate snapshot against startup availability without initializing agents, roots or private tools.
+    * Private declarations are validation metadata only; resolution still validates the actual wired catalog.
+    */
+  def validateCapabilities(
+      candidate: Config,
+      available: StaticContext[Any]
+  ): Either[YallmoError, Unit] =
+    candidate.agents.toList.foldLeft[Either[YallmoError, Unit]](Right(())) { case (result, (id, definition)) =>
+      result.flatMap { _ =>
+        val declarations = if definition.agentType == "CoachAgent" then
+          available.copy(
+            tools = available.tools :+ fmgp.yallmo.tool.CoachToolDefinition,
+            functions = available.functions ++ fmgp.yallmo.tool.CoachToolDefinition.Definitions
+          )
+        else available
+        definition.capabilities.validateIds(id, declarations)
+      }
+    }
+
   /** Captures the shared HTTP client without eagerly initializing configured agents or providers.
     *
-    * @param config
-    *   immutable agent/provider definitions; this overload supplies no already-initialized agents
+    * @param configuration
+    *   configuration service; this overload supplies no already-initialized agents
     */
-  def make(config: Config): ZIO[Client, YallmoError, AgentCatalog[Any]] =
-    make(config, Chunk.empty[Agent[Any]])
+  def make(configuration: ConfigService): ZIO[Client, YallmoError, AgentCatalog[Any]] =
+    make(configuration, Chunk.empty[Agent[Any]])
 
   /** Adds already-created agents (e.g. a human input channel) alongside configured agents.
     *
@@ -476,16 +509,16 @@ object AgentCatalog {
     *
     * @tparam R
     *   per-turn environment required by the supplied agents
-    * @param config
-    *   immutable definitions for additional agents/providers to initialize lazily
+    * @param configuration
+    *   retained configuration dependency; focused reads supply definitions and successful lookups remain cached
     * @param agents
     *   already-initialized instances to register as-is, not configuration definitions; their IDs must be unique and
-    *   absent from config.agents
+    *   absent from the configured agent IDs
     * @param scalaCodeExecutor
     *   shared executor captured by configured ChatGPT agents for their resolution-time Scalamode service bindings
     */
   def make[R](
-      config: Config,
+      configuration: ConfigService,
       agents: Chunk[Agent[R]],
       context: StaticContext[Any] = StaticContext[Any](""),
       functionsFor: Option[FsRead] => Chunk[AgentFunction[Any]] = _ => Chunk.empty,
@@ -497,7 +530,7 @@ object AgentCatalog {
     for {
       client <- ZIO.service[Client]
       instances <- create(
-        config,
+        configuration,
         Some(client),
         agents,
         context,
@@ -519,10 +552,10 @@ object AgentCatalog {
     *   already-initialized instances to register as-is; duplicate IDs are rejected
     */
   def fromAgents[R](agents: Chunk[Agent[R]]): IO[YallmoError, AgentCatalog[R]] =
-    create(Config(), None, agents)
+    create(ConfigService.fixed(Config()), None, agents)
 
   private def create[R](
-      config: Config,
+      configuration: ConfigService,
       client: Option[Client],
       agents: Chunk[Agent[R]],
       context: StaticContext[Any] = StaticContext[Any](""),
@@ -533,10 +566,11 @@ object AgentCatalog {
       workspaceFilesystemWrite: Option[FsWrite] = None
   ): IO[YallmoError, AgentCatalog[R]] =
     for {
-      _ <- ZIO.fromEither(validateAgentIds(config, agents))
+      definitions <- configuration.agents
+      _ <- ZIO.fromEither(validateAgentIds(definitions.keySet, agents))
       lock <- Semaphore.make(1)
     } yield new AgentCatalog(
-      config,
+      configuration,
       client,
       agents.map(agent => agent.id -> agent).toMap,
       lock,
@@ -548,7 +582,7 @@ object AgentCatalog {
       workspaceFilesystemWrite
     )
 
-  private def validateAgentIds[R](config: Config, agents: Chunk[Agent[R]]): Either[YallmoError, Unit] = {
+  private def validateAgentIds[R](configuredIds: Set[AgentId], agents: Chunk[Agent[R]]): Either[YallmoError, Unit] = {
     val ids = agents.map(_.id)
     for {
       _ <- Either.cond(
@@ -557,7 +591,7 @@ object AgentCatalog {
         YallmoError.InvalidConfig("Duplicate already-created agent ids")
       )
       _ <- Either.cond(
-        !ids.exists(config.agents.contains),
+        !ids.exists(configuredIds.contains),
         (),
         YallmoError.InvalidConfig("Already-created agent id conflicts with a configured agent")
       )

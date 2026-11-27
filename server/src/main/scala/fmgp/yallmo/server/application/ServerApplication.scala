@@ -1,17 +1,17 @@
 package fmgp.yallmo.server.application
 
-import fmgp.yallmo.model.{Agent, AgentId, AudioAgent, Message, MessageId, YallmoError}
+import fmgp.yallmo.model.{Agent, AgentId, AudioAgent, Message, MessageId, User, UserId, YallmoError}
 import fmgp.yallmo.tool.ToolDefinition
 import fmgp.yallmo.tool.utpc.{UTPCTool, UTPCHttpProviderImp}
 
 import fmgp.yallmo.provider.openai.OpenAiCodexAuth
 import fmgp.yallmo.tool.sdlc.SdlcService
 import fmgp.yallmo.orchestration.*
-import fmgp.yallmo.orchestration.config.{Config, ConfiguredAgentSettings, ProviderId}
+import fmgp.yallmo.orchestration.config.{ConfiguredAgentSettings, ProviderId}
 import fmgp.yallmo.fs.{FsRead, FsWrite}
 import fmgp.yallmo.skill.{FileSkillService, SkillService, ReadSkillTool}
 import fmgp.yallmo.model.llm.ProviderContinuation
-import fmgp.yallmo.orchestration.config.ConfigFile
+import fmgp.yallmo.orchestration.config.ConfigService
 import java.nio.channels.{FileChannel, OverlappingFileLockException}
 import java.nio.file.{Files, LinkOption, Path, StandardOpenOption}
 import scala.collection.immutable.VectorMap
@@ -26,12 +26,15 @@ import zio.http.Client
   * This is the trusted in-process API for resolving agents and using core execution. The standalone factories
   * [[ServerApplication.open]] returns [[ServerExecutionService]], which adds server request policy and
   * application-owned execution lifetime around this same composition. Neither construction nor agent selection runs
-  * inference. Embedded factories do not acquire the standalone storage lease.
+  * inference. Embedded factories do not acquire the standalone storage lease. Ordinary configuration reads use the
+  * service; port and authentication projections are captured at construction for lifetime-bound adapters.
   */
 final class ServerApplication private (
     val master: OrchestratorLive[Any],
     val catalog: AgentCatalog[Any],
-    config: Config,
+    val configuration: ConfigService,
+    val browserAudioPort: Int,
+    private[server] val webUsers: Map[UserId, User],
     availableContext: StaticContext[Any],
     val availability: ToolAvailability,
     val manualJs: ScalaJsRuntime,
@@ -42,21 +45,19 @@ final class ServerApplication private (
   def registerUser(id: AgentId): IO[YallmoError, Unit] = catalog.registerUser(id)
   def isUser(id: AgentId): UIO[Boolean] = catalog.isUser(id)
 
-  val browserAudioPort: Int = config.browserAudioPort
-
-  private[server] val webUsers = config.users
-
   /** Display projection only: no provider definitions, credentials, prompts or filesystem roots. */
-  def agentSummaries: Vector[AgentSummary] =
-    config.agents.toVector.sortBy(pair => AgentId.value(pair._1)).map { case (id, definition) =>
-      AgentSummary(
-        id,
-        displayText(definition.agentType),
-        definition.providerIds.map(value => displayText(ProviderId.value(value))).toVector,
-        definition.config.fields.collectFirst {
-          case ("model", Json.Str(value)) if value.trim.nonEmpty => displayText(value.trim)
-        }
-      )
+  def agentSummaries: UIO[Vector[AgentSummary]] =
+    configuration.agents.map { definitions =>
+      definitions.toVector.sortBy(pair => AgentId.value(pair._1)).map { case (id, definition) =>
+        AgentSummary(
+          id,
+          displayText(definition.agentType),
+          definition.providerIds.map(value => displayText(ProviderId.value(value))).toVector,
+          definition.config.fields.collectFirst {
+            case ("model", Json.Str(value)) if value.trim.nonEmpty => displayText(value.trim)
+          }
+        )
+      }
     }
 
   /** Trusted in-process audio adapter only; this is not a wire value or remote execution API. */
@@ -65,8 +66,8 @@ final class ServerApplication private (
       available: StaticContext[R]
   ): IO[YallmoError, (AudioAgent[Any], ConfiguredAgentSettings)] = {
     val checked = for {
-      definition <- ZIO
-        .fromOption(config.agents.get(id))
+      definition <- configuration
+        .agent(id)
         .orElseFail(YallmoError.InvalidConfig("Transcriber must reference a configured agent"))
       settings <- ZIO.fromEither(ConfiguredAgentSettings.decode(definition))
       context <- ZIO.fromEither(definition.capabilities.resolve(id, available))
@@ -144,9 +145,11 @@ object ServerApplication {
   val DefaultSystemPrompt =
     "You are Yallmo, a concise terminal assistant. Answer the user's request concisely. Use an advertised tool only when it is needed."
 
-  /** Trusted embedded construction. Opens one storage owner; selection stays lazy. No standalone lease is claimed. */
+  /** Captures the injected source once in an application-owned fixed service, shared with the catalog. Opens one
+    * storage owner; selection stays lazy. No standalone lease is claimed.
+    */
   def make(
-      config: Config,
+      configuration: ConfigService,
       registeredAgents: Chunk[Agent[Any]],
       storageRoot: Option[Path] = None,
       availableFunctions: Chunk[AgentFunction[Any]] = Chunk.empty,
@@ -159,6 +162,10 @@ object ServerApplication {
       skillService: Option[SkillService] = None
   ): ZIO[Client, YallmoError, ServerApplication] =
     for {
+      snapshot <- configuration.snapshot
+      ownedConfiguration = ConfigService.fixed(snapshot)
+      browserAudioPort <- ownedConfiguration.browserAudioPort
+      webUsers <- ownedConfiguration.users
       skills <- skillService.fold(FileSkillService.make(storageRoot))(ZIO.succeed(_))
       skillFunctions =
         if skills.catalog.exists(!_.disableModelInvocation) && toolDefinitions.exists(
@@ -177,18 +184,10 @@ object ServerApplication {
         tools = ToolDefinition
           .available(toolDefinitions, functions.map(_.definition))
       )
-      _ <- ZIO.foreachDiscard(config.agents.toList) { case (id, definition) =>
-        val available = if definition.agentType == "CoachAgent" then
-          context.copy(
-            functions = context.functions ++ fmgp.yallmo.agents.CoachApplicationTools.Definitions,
-            tools = context.tools :+ fmgp.yallmo.tool.CoachToolDefinition
-          )
-        else context
-        ZIO.fromEither(definition.capabilities.resolve(id, available))
-      }
+      _ <- ZIO.fromEither(AgentCatalog.validateCapabilities(snapshot, context))
       reader <- Promise.make[Nothing, OrchestratorLive[Any]]
       catalog <- AgentCatalog.make(
-        config,
+        ownedConfiguration,
         registeredAgents,
         context,
         fs => {
@@ -209,7 +208,9 @@ object ServerApplication {
     } yield new ServerApplication(
       master,
       catalog,
-      config,
+      ownedConfiguration,
+      browserAudioPort,
+      webUsers,
       context,
       ToolAvailability.from(functions.map(_.definition), Chunk.empty, toolDefinitions),
       manualJs,
@@ -223,14 +224,14 @@ object ServerApplication {
       storageRoot: Option[Path] = None
   ): ZIO[Client, YallmoError, (ServerApplication, ProviderCatalog)] =
     for {
-      config <- ConfigFile.loadOrInitialize(configPath)
-      application <- make(config, registeredAgents, storageRoot)
+      configuration <- ConfigService.load(configPath)
+      application <- make(configuration, registeredAgents, storageRoot)
       providers <- ProviderCatalog.make(configPath)
     } yield (application, providers)
 
   /** Bind startup services and selection-specific read tools once per cached agent generation. */
   def workspace(
-      config: Config,
+      configuration: ConfigService,
       registeredAgents: Chunk[Agent[Any]],
       storageRoot: Option[Path],
       workspace: Path,
@@ -253,7 +254,7 @@ object ServerApplication {
         }
       }
       application <- make(
-        config,
+        configuration,
         registeredAgents,
         storageRoot,
         tools,
@@ -267,7 +268,9 @@ object ServerApplication {
     } yield new ServerApplication(
       application.master,
       application.catalog,
-      config,
+      application.configuration,
+      application.browserAudioPort,
+      application.webUsers,
       application.context(None),
       startup.availability,
       manualJs,
@@ -331,11 +334,11 @@ object ServerApplication {
         workspace.getOrElse(Path.of("")),
         "Workspace directory must already exist and be accessible"
       )
-      config <- ConfigFile.loadOrInitialize(configPath)
+      configuration <- ConfigService.load(configPath)
       environment <- ZIO.environment[ToolEnvironment]
       opened <- ServerApplication
         .workspace(
-          config,
+          configuration,
           Chunk.empty,
           Some(root),
           selectedWorkspace,

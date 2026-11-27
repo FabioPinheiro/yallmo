@@ -31,9 +31,9 @@ adapter/provider for one turn. Programs propose actions, while the runner author
 
 | Component | Owns | Does not own |
 | --- | --- | --- |
-| [`ServerApplication`][app] | Configuration, startup tools, one catalog/master, standalone storage lease and execution scope construction | Server request policy, provider protocols or the tool loop |
+| [`ServerApplication`][app] | Owned fixed configuration service shared with its catalog, startup tools, one catalog/master, standalone storage lease and execution scope construction | Server request policy, provider protocols or the tool loop |
 | [`ServerExecutionService`][execution] | Author/session/Busy/expected-head/continuation policy, application-owned execution, sanitized outcomes and request diagnostics over the shared application | Composition, storage lease ownership, provider protocols or the tool loop |
-| [`AgentCatalog`][catalog] · core JVM | Lazy successful adapter/provider and complete executable-agent caches, registered human authors, rooted agent filesystems, explicit live credential replacement | Session storage, admission, inference during lookup, or server dependencies |
+| [`AgentCatalog`][catalog] · core JVM | Declaration-only validation of candidate capability IDs, lazy adapter/provider and complete executable-agent caches, registered human authors, rooted agent filesystems, explicit live credential replacement | Session storage, admission, inference during lookup, or server dependencies |
 | [`ResolvedAgent`][resolved] · core shared | One immutable generation's bound program, effective `StaticContext`, executable tools, adapter/read capability and selection metadata | Session selection or persistence |
 | [`ApplicationTools`][tools] · server | Ordinary startup probes and tool-binding functions; availability and omission reasons | Per-agent authorization or another runtime layer |
 | [`AgentRunner`][runner] · core shared | Decision loop, budgets, fences, permission/schema checks and sequential action execution | Message identities, storage, session-head publication or provider transport |
@@ -54,16 +54,28 @@ in `fmgp.yallmo.server`; moving the website classes does not change HTTP paths, 
 2. `ServerApplication.open` canonicalizes the existing storage root and acquires the scoped process/OS lease.
    Failed composition releases the lease immediately. Both entrypoints require a configuration path and return a
    `ServerExecutionService` backend; the RPC/WebSocket host derives its master from that backend.
-3. Configured startup loads the configuration snapshot and evaluates workspace tool availability. Captured HTTP/tool
-   services surround the whole application lifetime (`Client.default ++ ApplicationTools.live`).
-4. All configured allowlists validate against available definitions before orchestration storage opens. This is not eager
-   validation of every model setting, provider credential or agent root.
+3. Configured startup loads a `ConfigService` through the existing `ConfigFile` loader and passes it to application
+   composition. `ServerApplication.make` reads the injected source once and owns a fixed service for that snapshot,
+   shared by identity with its `AgentCatalog`. Workspace composition retains the same owned service. Factories take
+   `ConfigService` only; embedded/test callers wrap explicit data with `ConfigService.fixed(config)`. No union input or
+   forwarding factory overloads are needed. Ordinary lookups use focused service reads (`agent`, `agents`, `provider`,
+   `users`, `browserAudioPort`); neither the application nor catalog retains the whole `Config`. Whole-snapshot reads
+   remain in construction/validation only. The implementation stays fixed: no updates, reload or new cache invalidation.
+   Captured HTTP/tool services surround the application lifetime (`Client.default ++ ApplicationTools.live`).
+4. `ServerApplication.make` calls `AgentCatalog.validateCapabilities` for all configured allowlists before orchestration
+   storage opens. The catalog owns private declaration availability; this does not eagerly validate every model setting,
+   provider credential or agent root.
 5. One `AgentCatalog` and one `OrchestratorLive` are retained. The catalog receives a server-bound tool-selection function
    and a read-only blob reader for that same master. A promise closes this construction dependency before returning;
    lookup does not use the blob reader or run tools/providers.
 6. `catalog.resolve(agentId)` lazily constructs and caches a **complete** `ResolvedAgent`: decode native settings (except
    folder agents), bind the program/blob reader, select tools, add agent-private tools, and resolve effective context.
    Subsequent resolutions reuse the same complete object, not merely its adapter.
+
+Agent summaries are effectful (`UIO[Vector[AgentSummary]]`) and read `configuration.agents`; RPC, skill inspection
+and embedded REPL callers sequence that read. Transcriber selection reads one agent definition. Port and authentication
+projections are captured via focused accessors at construction for lifetime-bound adapters, not dynamically refreshed.
+Explicit credential replacement remains a separate runtime override; it does not update the configuration service.
 
 Initialization and credential publication share a catalog-local semaphore; inference is not serialized by it.
 Failed construction is not cached as a successful resolution. Already-opened agent filesystems can remain cached after

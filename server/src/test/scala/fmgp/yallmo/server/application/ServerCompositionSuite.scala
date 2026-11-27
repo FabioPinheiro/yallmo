@@ -1,5 +1,7 @@
 package fmgp.yallmo.server.application
 
+import fmgp.yallmo.orchestration.config.ConfigService
+
 import fmgp.yallmo.skill.Skill
 import fmgp.yallmo.tool.scalamode.{
   HelloWorldService,
@@ -73,12 +75,11 @@ final class ServerCompositionSuite extends FunSuite {
               ZIO.dieMessage("Assembly must not execute snippets")
           }
           services = toolServices(events, alive).map(_.add[ScalaCodeExecutor](executor))
-          runtime <- ServerApplication.workspace(Config(), Chunk.empty, None, root, services)
-          opened = (runtime, runtime.availability)
+          runtime <- ServerApplication.workspace(ConfigService.fixed(Config()), Chunk.empty, None, root, services)
         } yield {
-          val definition = opened._1.context(None).functions.find(_.name == ScalamodeToolDefinition.Execute).get
+          val definition = runtime.context(None).functions.find(_.name == ScalamodeToolDefinition.Execute).get
           assertEquals(definition, ScalaTool.definition)
-          assert(opened._2.availableFunctions.contains(ScalamodeToolDefinition.Execute))
+          assert(runtime.availability.availableFunctions.contains(ScalamodeToolDefinition.Execute))
         }
       }
     }
@@ -109,16 +110,18 @@ final class ServerCompositionSuite extends FunSuite {
         }
         sol = AgentId("sol")
         runtime <- ServerApplication.workspace(
-          Config(
-            agents = Map(
-              sol -> AgentConfig(
-                "ChatGPTAgent",
-                Seq(provider),
-                Json.Obj("model" -> Json.Str("test-model")),
-                capabilities = AgentCapabilities(tools = Some(Set(ToolKey.Scalamode)))
-              )
-            ),
-            providers = Map(provider -> ProviderConfig.ChatGPT())
+          ConfigService.fixed(
+            Config(
+              agents = Map(
+                sol -> AgentConfig(
+                  "ChatGPTAgent",
+                  Seq(provider),
+                  Json.Obj("model" -> Json.Str("test-model")),
+                  capabilities = AgentCapabilities(tools = Some(Set(ToolKey.Scalamode)))
+                )
+              ),
+              providers = Map(provider -> ProviderConfig.ChatGPT())
+            )
           ),
           Chunk(human),
           None,
@@ -205,19 +208,21 @@ final class ServerCompositionSuite extends FunSuite {
       disabled = AgentId("disabled-defaults")
       chat = AgentConfig("ChatGPTAgent", Seq(provider), Json.Obj("model" -> Json.Str("test-model")))
       runtime <- ServerApplication.workspace(
-        Config(
-          agents = Map(
-            first -> chat.copy(filesystem = Some(FileSystemConfig(oneRoot.toString))),
-            second -> chat.copy(filesystem = Some(FileSystemConfig(twoRoot.toString))),
-            fallback -> chat,
-            partial -> chat.copy(capabilities =
-              AgentCapabilities(functions =
-                Some(Set(FilesystemToolDefinition.ReadFile, ScalamodeToolDefinition.Execute))
-              )
+        ConfigService.fixed(
+          Config(
+            agents = Map(
+              first -> chat.copy(filesystem = Some(FileSystemConfig(oneRoot.toString))),
+              second -> chat.copy(filesystem = Some(FileSystemConfig(twoRoot.toString))),
+              fallback -> chat,
+              partial -> chat.copy(capabilities =
+                AgentCapabilities(functions =
+                  Some(Set(FilesystemToolDefinition.ReadFile, ScalamodeToolDefinition.Execute))
+                )
+              ),
+              disabled -> chat.copy(capabilities = AgentCapabilities(tools = Some(Set(ToolKey.Filesystem))))
             ),
-            disabled -> chat.copy(capabilities = AgentCapabilities(tools = Some(Set(ToolKey.Filesystem))))
-          ),
-          providers = Map(provider -> ProviderConfig.ChatGPT())
+            providers = Map(provider -> ProviderConfig.ChatGPT())
+          )
         ),
         Chunk(human),
         None,
@@ -293,15 +298,20 @@ final class ServerCompositionSuite extends FunSuite {
         invalid = AgentId("invalid")
         runtime <- ServerApplication
           .workspace(
-            config.copy(agents =
-              Map(
-                first -> definition().copy(filesystem = Some(FileSystemConfig(oneRoot.toString))),
-                second -> definition().copy(filesystem = Some(FileSystemConfig(twoRoot.toString))),
-                fallback -> definition(),
-                coachId -> definition()
-                  .copy(agentType = "CoachAgent", filesystem = Some(FileSystemConfig(oneRoot.toString))),
-                folderId -> AgentConfig("FolderStructureAgent", filesystem = Some(FileSystemConfig(twoRoot.toString))),
-                invalid -> definition().copy(filesystem = Some(FileSystemConfig(root.resolve("absent").toString)))
+            ConfigService.fixed(
+              config.copy(agents =
+                Map(
+                  first -> definition().copy(filesystem = Some(FileSystemConfig(oneRoot.toString))),
+                  second -> definition().copy(filesystem = Some(FileSystemConfig(twoRoot.toString))),
+                  fallback -> definition(),
+                  coachId -> definition()
+                    .copy(agentType = "CoachAgent", filesystem = Some(FileSystemConfig(oneRoot.toString))),
+                  folderId -> AgentConfig(
+                    "FolderStructureAgent",
+                    filesystem = Some(FileSystemConfig(twoRoot.toString))
+                  ),
+                  invalid -> definition().copy(filesystem = Some(FileSystemConfig(root.resolve("absent").toString)))
+                )
               )
             ),
             Chunk(human),
@@ -310,7 +320,6 @@ final class ServerCompositionSuite extends FunSuite {
             toolServices(events, alive).map(_.add[ScalaCodeExecutor](executor))
           )
           .provideSomeEnvironment[Scope](_.add[Client](selectedFilesystemClient))
-        opened = (runtime, runtime.availability)
         one <- runtime.resolve(first)
         two <- runtime.resolve(second)
         workspace <- runtime.resolve(fallback)
@@ -330,7 +339,7 @@ final class ServerCompositionSuite extends FunSuite {
             )
           )
         )
-        savedPlan <- opened._1.invoke(setRequest, one)
+        savedPlan <- runtime.invoke(setRequest, one)
         readRequest = Message(
           MessageData(
             human.id,
@@ -345,7 +354,7 @@ final class ServerCompositionSuite extends FunSuite {
             )
           )
         )
-        sharedPlan <- opened._1.invoke(readRequest, two)
+        sharedPlan <- runtime.invoke(readRequest, two)
         results <- ZIO.foreachPar(List(one -> "one", two -> "two", workspace -> "workspace")) { (binding, expected) =>
           def input(key: FunctionKey, arguments: String): Message = Message(
             MessageData(
@@ -358,17 +367,17 @@ final class ServerCompositionSuite extends FunSuite {
             )
           )
           for {
-            read <- opened._1.invoke(input(FilesystemToolDefinition.ReadFile, """{"path":"notes.txt"}"""), binding)
-            listing <- opened._1.invoke(input(FilesystemToolDefinition.ListFiles, """{"path":"."}"""), binding)
-            escaped <- opened._1
+            read <- runtime.invoke(input(FilesystemToolDefinition.ReadFile, """{"path":"notes.txt"}"""), binding)
+            listing <- runtime.invoke(input(FilesystemToolDefinition.ListFiles, """{"path":"."}"""), binding)
+            escaped <- runtime
               .invoke(input(FilesystemToolDefinition.ReadFile, """{"path":"../notes.txt"}"""), binding)
             missing <-
               if expected == "workspace" then ZIO.none
               else
-                opened._1
+                runtime
                   .invoke(input(FilesystemToolDefinition.ReadFile, """{"path":"workspace-only.txt"}"""), binding)
                   .asSome
-            computed <- opened._1.invoke(input(ScalamodeToolDefinition.Execute, """{"code":"1 + 1"}"""), binding)
+            computed <- runtime.invoke(input(ScalamodeToolDefinition.Execute, """{"code":"1 + 1"}"""), binding)
             session <- runtime.master.createSession(SessionId.unsafe(s"private-$expected"), Chunk(human.id, binding.id))
             turn <- runtime.master.submit(session.id, human.id, AgentTask("read"), AgentRunner.execution(binding))
           } yield {
@@ -386,7 +395,7 @@ final class ServerCompositionSuite extends FunSuite {
         coach <- runtime.resolve(coachId)
         folder <- runtime.resolve(folderId)
         input = Message(MessageData(human.id, None, java.time.Instant.EPOCH, MessagePayload.User("review")))
-        folderReply <- opened._1.invoke(input, folder)
+        folderReply <- runtime.invoke(input, folder)
       } yield {
         assert(!coach.adapter.asInstanceOf[HasAgentCapabilities].capabilities.allowsTool(ToolKey.Scalamode))
         assert(folderReply.payload.contentStr.contains("notes.txt"))
@@ -399,10 +408,10 @@ final class ServerCompositionSuite extends FunSuite {
         assert(failed.isLeft, "An invalid explicit private root must not fall back to workspace")
         assert(one eq again, "Complete executable selection, not just its adapter or filesystem, is cached")
         assert(one.filesystem.get eq again.filesystem.get)
-        val keys = opened._1.context(Some(one)).functions.map(_.name)
+        val keys = runtime.context(Some(one)).functions.map(_.name)
         assertEquals(keys.distinct, keys)
         assertEquals(
-          opened._1.context(Some(one)).functions.find(_.name == ScalamodeToolDefinition.Execute).get,
+          runtime.context(Some(one)).functions.find(_.name == ScalamodeToolDefinition.Execute).get,
           ScalaTool.definition
         )
       }
@@ -430,8 +439,10 @@ final class ServerCompositionSuite extends FunSuite {
           otherRoot <- ZIO.attempt(Files.createDirectory(root.resolve("other-coach")))
           runtime <- ServerApplication
             .make(
-              config.copy(agents =
-                Map(first -> coach, second -> coach.copy(filesystem = Some(FileSystemConfig(otherRoot.toString))))
+              ConfigService.fixed(
+                config.copy(agents =
+                  Map(first -> coach, second -> coach.copy(filesystem = Some(FileSystemConfig(otherRoot.toString))))
+                )
               ),
               Chunk(human)
             )
@@ -448,8 +459,7 @@ final class ServerCompositionSuite extends FunSuite {
           binding <- runtime.resolve(first)
           cached <- runtime.resolve(first)
           before <- requests.get
-          assembled = runtime
-          submission = assembled.submission(human.id, Some(binding))
+          submission = runtime.submission(human.id, Some(binding))
           session <- submission.create(Some("coach-session"))
           result <- submission.submit(Some(session.id.value), "Help me plan my next career move")
           after <- requests.get
@@ -483,9 +493,9 @@ final class ServerCompositionSuite extends FunSuite {
             Some(Set(ToolKey.Coach))
           )
           assert(Files.readString(root.resolve("applications.jsonl")).contains("Tuesday works."))
-          assert(assembled.context(None).functions.isEmpty)
+          assert(runtime.context(None).functions.isEmpty)
           assertEquals(
-            assembled.context(Some(binding)).functions.map(_.name).toSet,
+            runtime.context(Some(binding)).functions.map(_.name).toSet,
             fmgp.yallmo.agents.CoachApplicationTools.Definitions.map(_.name).toSet
           )
           assert(!Files.exists(root.resolve("state.jsonl")))
@@ -503,29 +513,37 @@ final class ServerCompositionSuite extends FunSuite {
           coach = AgentConfig("CoachAgent", Seq(provider), filesystem = Some(FileSystemConfig(root.toString)))
           runtime <- ServerApplication
             .make(
-              config.copy(agents = Map(first -> coach), providers = Map(provider -> ProviderConfig.ChatGPT())),
+              ConfigService.fixed(
+                config.copy(agents = Map(first -> coach), providers = Map(provider -> ProviderConfig.ChatGPT()))
+              ),
               Chunk.empty
             )
             .provideEnvironment(ZEnvironment(responseClient(requests)))
           selected <- runtime.resolve(first)
           explicitRuntime <- ServerApplication
             .make(
-              config.copy(
-                agents = Map(first -> coach.copy(config = Json.Obj("model" -> Json.Str("explicit-model")))),
-                providers = Map(provider -> ProviderConfig.ChatGPT())
+              ConfigService.fixed(
+                config.copy(
+                  agents = Map(first -> coach.copy(config = Json.Obj("model" -> Json.Str("explicit-model")))),
+                  providers = Map(provider -> ProviderConfig.ChatGPT())
+                )
               ),
               Chunk.empty
             )
             .provideEnvironment(ZEnvironment(responseClient(requests)))
           explicit <- explicitRuntime.resolve(first)
-          oaiRuntime <- ServerApplication.make(config.copy(agents = Map(first -> coach)), Chunk.empty)
+          oaiRuntime <- ServerApplication.make(
+            ConfigService.fixed(config.copy(agents = Map(first -> coach))),
+            Chunk.empty
+          )
           missing <- oaiRuntime.resolve(first).either
+          summaries <- runtime.agentSummaries
           calls <- requests.get
         } yield {
           def model(binding: ResolvedAgent): String = binding.settings.get.model
           assertEquals(model(selected), fmgp.yallmo.provider.openai.OpenAiCodexConfig.Model)
           assertEquals(model(explicit), "explicit-model")
-          assertEquals(runtime.agentSummaries.head.model, None)
+          assertEquals(summaries.head.model, None)
           assert(missing.swap.toOption.get.getMessage.contains("provider has no default model"))
           assertEquals(calls, 0)
         }
@@ -539,7 +557,7 @@ final class ServerCompositionSuite extends FunSuite {
     run(ZIO.scoped {
       for {
         _ <- (Runtime.removeDefaultLoggers >>> Runtime.addLogger(capture)).build
-        runtime <- ServerApplication.make(config, Chunk(human))
+        runtime <- ServerApplication.make(ConfigService.fixed(config), Chunk(human))
         _ <- runtime.resolve(first)
         _ <- runtime.resolve(first)
         _ <- ZIO.succeed(assert(logs.isEmpty))
@@ -562,22 +580,23 @@ final class ServerCompositionSuite extends FunSuite {
     run {
       for {
         runtime <- ServerApplication.make(
-          config.copy(agents = config.agents.updated(AgentId("unrelated"), AgentConfig("Unsupported"))),
+          ConfigService.fixed(
+            config.copy(agents = config.agents.updated(AgentId("unrelated"), AgentConfig("Unsupported")))
+          ),
           Chunk(human)
         )
         one <- runtime.resolve(first)
-        opened = runtime
-        saved <- opened.master.createSession(SessionId.unsafe("shared"), Chunk(human.id, first))
+        saved <- runtime.master.createSession(SessionId.unsafe("shared"), Chunk(human.id, first))
         two <- runtime.resolve(second)
         again <- runtime.resolve(first)
-        loaded <- opened.master.loadSession(saved.id)
+        loaded <- runtime.master.loadSession(saved.id)
         unknown <- runtime.resolve(AgentId("missing")).either
       } yield {
         assert(one.adapter eq again.adapter)
         assert(one.adapter.id != two.adapter.id)
-        assertEquals(opened.context(Some(one)).systemPrompt, "First prompt")
-        assertEquals(opened.context(Some(two)).systemPrompt, ServerApplication.DefaultSystemPrompt)
-        assertEquals(opened.context(None).systemPrompt, ServerApplication.DefaultSystemPrompt)
+        assertEquals(runtime.context(Some(one)).systemPrompt, "First prompt")
+        assertEquals(runtime.context(Some(two)).systemPrompt, ServerApplication.DefaultSystemPrompt)
+        assertEquals(runtime.context(None).systemPrompt, ServerApplication.DefaultSystemPrompt)
         assertEquals(loaded, saved)
         assertEquals(unknown, Left(YallmoError.UnknownAgent(AgentId("missing"))))
       }
@@ -592,7 +611,7 @@ final class ServerCompositionSuite extends FunSuite {
           capabilities = AgentCapabilities(functions = Some(Set(FunctionKey.unsafe("unselected_typo"))))
         )
         outcome <- ServerApplication
-          .make(config.copy(agents = config.agents.updated(second, unselected)), Chunk(human))
+          .make(ConfigService.fixed(config.copy(agents = config.agents.updated(second, unselected))), Chunk(human))
           .provideEnvironment(ZEnvironment(responseClient(requests)))
           .either
         calls <- requests.get
@@ -618,12 +637,12 @@ final class ServerCompositionSuite extends FunSuite {
               )
             )
           )
-          rejected <- ServerApplication.make(restricted, Chunk(human), Some(target)).either
+          rejected <- ServerApplication.make(ConfigService.fixed(restricted), Chunk(human), Some(target)).either
           _ = {
             assert(rejected.isLeft)
             assert(!Files.exists(target), "Invalid capability configuration must not create storage")
           }
-          opened <- ServerApplication.make(config, Chunk(human), Some(target))
+          opened <- ServerApplication.make(ConfigService.fixed(config), Chunk(human), Some(target))
           session <- opened.master.createSession(SessionId.unsafe("persisted"), Chunk(human.id))
         } yield {
           assertEquals(session.id, SessionId.unsafe("persisted"))
@@ -642,15 +661,20 @@ final class ServerCompositionSuite extends FunSuite {
           overrideStorage = root.resolve("override")
           path = root.resolve("server.json")
           _ <- ZIO.attempt(Files.writeString(path, Config().toJson))
-          first <- ServerApplication.workspace(Config(), Chunk(human), None, root)
+          first <- ServerApplication.workspace(ConfigService.fixed(Config()), Chunk(human), None, root)
           _ <- first.master.createSession(SessionId.unsafe("memory"), Chunk(human.id))
-          reopened <- ServerApplication.workspace(Config(), Chunk(human), None, root)
+          reopened <- ServerApplication.workspace(ConfigService.fixed(Config()), Chunk(human), None, root)
           empty <- reopened.master.listSessions
-          persisted <- ServerApplication.workspace(Config(), Chunk(human), Some(storage), root)
+          persisted <- ServerApplication.workspace(ConfigService.fixed(Config()), Chunk(human), Some(storage), root)
           _ <- persisted.master.createSession(SessionId.unsafe("persisted"), Chunk(human.id))
-          again <- ServerApplication.workspace(Config(), Chunk(human), Some(storage), root)
+          again <- ServerApplication.workspace(ConfigService.fixed(Config()), Chunk(human), Some(storage), root)
           saved <- again.master.loadSession(SessionId.unsafe("persisted"))
-          explicit <- ServerApplication.workspace(Config(), Chunk(human), Some(overrideStorage), root)
+          explicit <- ServerApplication.workspace(
+            ConfigService.fixed(Config()),
+            Chunk(human),
+            Some(overrideStorage),
+            root
+          )
           separate <- explicit.master.listSessions
         } yield {
           assertEquals(empty, Chunk.empty)
@@ -678,19 +702,24 @@ final class ServerCompositionSuite extends FunSuite {
             _ <- ZIO.attempt(Files.writeString(workspace.resolve("notes.txt"), "fake content"))
             client = toolClient(requests)
             runtime <- ServerApplication
-              .workspace(config, Chunk(human), Some(root.resolve("storage")), workspace, toolServices(events, alive))
+              .workspace(
+                ConfigService.fixed(config),
+                Chunk(human),
+                Some(root.resolve("storage")),
+                workspace,
+                toolServices(events, alive)
+              )
               .provideSomeEnvironment[Scope](_.add[Client](client))
-            assembled = runtime
             availability = runtime.availability
             one <- runtime.resolve(first)
-            selected = assembled.submission(human.id, Some(one))
+            selected = runtime.submission(human.id, Some(one))
             session <- selected.create(Some("shared-tools"))
             // No tool services are present at either submission call site.
             firstSubmission: IO[SessionSubmitFailure, SessionTurn] =
               selected.submit(Some(session.id.value), "read once")
             firstTurn <- firstSubmission
             two <- runtime.resolve(second)
-            switched = assembled.submission(human.id, Some(two))
+            switched = runtime.submission(human.id, Some(two))
             secondSubmission: IO[SessionSubmitFailure, SessionTurn] =
               switched.submit(Some(session.id.value), "read again")
             secondTurn <- secondSubmission
@@ -713,7 +742,7 @@ final class ServerCompositionSuite extends FunSuite {
               )
             )
             assertEquals(
-              assembled.context(None).functions,
+              runtime.context(None).functions,
               Chunk(ReadFileTool.definition, ListFilesTool.definition) ++ fmgp.yallmo.tool.sdlc.SdlcTools.Definitions
             )
             assertEquals(firstTurn.result, AgentResult(first, "read successfully"))
@@ -771,10 +800,10 @@ final class ServerCompositionSuite extends FunSuite {
           ids <- runtime.catalog.listAgentIds
           registered <- runtime.catalog.getAgent(human.id)
           entries <- catalog.list
+          summaries <- runtime.agentSummaries
           binding <- runtime.resolve(first)
-          opened = runtime
           before <- requests.get
-          submission = opened.submission(human.id, Some(binding))
+          submission = runtime.submission(human.id, Some(binding))
           session <- submission.create(Some("local-author"))
           turn <- submission.submit(Some(session.id.value), "supplied author")
           // Reopen the durable store to prove authorship is not just an in-memory UI value.
@@ -788,13 +817,13 @@ final class ServerCompositionSuite extends FunSuite {
           assert(ids.contains(human.id))
           assertEquals(runtime.browserAudioPort, 5123)
           assertEquals(ServerApplication.DefaultConfigPath, Path.of("yallmo.json"))
-          assertEquals(runtime.agentSummaries.map(_.id), Vector(AgentId("account-agent"), first, folder, second))
+          assertEquals(summaries.map(_.id), Vector(AgentId("account-agent"), first, folder, second))
           assertEquals(
-            runtime.agentSummaries.find(_.id == first).get,
+            summaries.find(_.id == first).get,
             ServerApplication.AgentSummary(first, "OAIAgent", Vector("local"), Some("test-model"))
           )
-          assertEquals(runtime.agentSummaries.find(_.id == folder).get.model, None)
-          val display = runtime.agentSummaries.toString + entries.toString
+          assertEquals(summaries.find(_.id == folder).get.model, None)
+          val display = summaries.toString + entries.toString
           List("PRIVATE_ACCESS", "PRIVATE_REFRESH", "PRIVATE_ROOT", "First prompt").foreach(value =>
             assert(!display.contains(value))
           )
@@ -818,10 +847,10 @@ final class ServerCompositionSuite extends FunSuite {
           startup <- ServerApplication.load(Chunk(human), path)
           (runtime, _) = startup
           ids <- runtime.catalog.listAgentIds
+          summaries <- runtime.agentSummaries
           initialized <- ZIO.attemptBlocking(Files.readString(path).fromJson[Config].toOption.get)
-          opened = runtime
-          rejected <- opened.submission(human.id, None).submit(None, "no fallback").either
-          sessions <- opened.master.listSessions
+          rejected <- runtime.submission(human.id, None).submit(None, "no fallback").either
+          sessions <- runtime.master.listSessions
           duplicate <- ServerApplication.load(Chunk(human, human), path).either
           _ <- ZIO.attemptBlocking(Files.writeString(path, config.copy(agents = Map(human.id -> definition())).toJson))
           collision <- ServerApplication.load(Chunk(human), path).either
@@ -829,7 +858,7 @@ final class ServerCompositionSuite extends FunSuite {
           assertEquals(initialized, Config())
           assertEquals(Files.readString(path).fromJson[Config].toOption.get.agents.keySet, Set(human.id))
           assertEquals(ids, Chunk(human.id))
-          assertEquals(runtime.agentSummaries, Vector.empty)
+          assertEquals(summaries, Vector.empty)
           assert(rejected.isLeft)
           assertEquals(sessions, Chunk.empty)
           assert(duplicate.isLeft)
@@ -849,12 +878,12 @@ final class ServerCompositionSuite extends FunSuite {
           )
         )
       )
-      ServerApplication.make(configured, Chunk.empty).map { runtime =>
+      ServerApplication.make(ConfigService.fixed(configured), Chunk.empty).flatMap(_.agentSummaries).map { summaries =>
         assertEquals(
-          runtime.agentSummaries,
+          summaries,
           Vector(ServerApplication.AgentSummary(first, "OAIAgent??", Vector("local"), Some("display?model")))
         )
-        assert(!runtime.agentSummaries.toString.contains("PRIVATE_SETTING"))
+        assert(!summaries.toString.contains("PRIVATE_SETTING"))
       }
     }
   }
@@ -876,11 +905,13 @@ final class ServerCompositionSuite extends FunSuite {
         requests <- Ref.make(0)
         runtime <- ServerApplication
           .make(
-            Config(agents = definitions.map { case (id, definition, _) => id -> definition }.toMap),
+            ConfigService.fixed(
+              Config(agents = definitions.map { case (id, definition, _) => id -> definition }.toMap)
+            ),
             Chunk.empty
           )
           .provideEnvironment(ZEnvironment(responseClient(requests)))
-        summaries = runtime.agentSummaries.map(summary => summary.id -> summary.model).toMap
+        summaries <- runtime.agentSummaries.map(_.map(summary => summary.id -> summary.model).toMap)
         calls <- requests.get
       } yield {
         definitions.foreach { case (id, _, expected) => assertEquals(summaries(id), expected) }
@@ -899,7 +930,7 @@ final class ServerCompositionSuite extends FunSuite {
       for {
         requests <- Ref.make(0)
         runtime <- ServerApplication
-          .make(config.copy(agents = Map(voiceId -> voiceDefinition)), Chunk(human))
+          .make(ConfigService.fixed(config.copy(agents = Map(voiceId -> voiceDefinition))), Chunk(human))
           .provideEnvironment(ZEnvironment(responseClient(requests)))
         selected <- runtime.resolveTranscriber(voiceId, StaticContext[Any]("chat"))
         calls <- requests.get
@@ -931,12 +962,12 @@ final class ServerCompositionSuite extends FunSuite {
         errors <- ZIO.foreach(invalid) { definition =>
           for {
             runtime <- ServerApplication
-              .make(config.copy(agents = Map(unsafeId -> definition)), Chunk.empty)
+              .make(ConfigService.fixed(config.copy(agents = Map(unsafeId -> definition))), Chunk.empty)
               .provideEnvironment(ZEnvironment(responseClient(requests)))
             result <- runtime.resolveTranscriber(unsafeId, StaticContext[Any]("chat")).either
           } yield result.swap.toOption.get.getMessage
         }
-        runtime <- ServerApplication.make(config, Chunk(human))
+        runtime <- ServerApplication.make(ConfigService.fixed(config), Chunk(human))
         missing <- runtime.resolveTranscriber(AgentId("missing"), StaticContext[Any]("chat")).either
         registeredOnly <- runtime.resolveTranscriber(human.id, StaticContext[Any]("chat")).either
         calls <- requests.get
@@ -961,7 +992,10 @@ final class ServerCompositionSuite extends FunSuite {
       val skill = StaticContext[Any]("chat", skills = Chunk(Skill("brief", "brief", "be brief")))
       def check(policy: AgentCapabilities, context: StaticContext[Any]) =
         ServerApplication
-          .make(config.copy(agents = Map(voiceId -> voiceDefinition.copy(capabilities = policy))), Chunk.empty)
+          .make(
+            ConfigService.fixed(config.copy(agents = Map(voiceId -> voiceDefinition.copy(capabilities = policy)))),
+            Chunk.empty
+          )
           .flatMap(_.resolveTranscriber(voiceId, context))
           .either
       for {

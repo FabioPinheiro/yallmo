@@ -93,14 +93,16 @@ private[server] final class SkillInspection(application: ServerApplication) {
       }
 
   def availability(name: String): IO[JsonRpc.Error, SkillsAvailability.Result] =
-    find(name) *> ZIO
-      .foreach(application.agentSummaries) { agent =>
-        application
-          .resolve(agent.id)
-          .fold(
-            _ => SkillAgentAvailability(agent.id, false, Some("Agent skill context unavailable")),
-            selection => SkillAgentAvailability(agent.id, selection.context.skills.exists(_.name == name), None)
-          )
-      }
-      .map(values => SkillsAvailability.Result(Chunk.fromIterable(values)))
+    find(name) *> application.agentSummaries.flatMap { agents =>
+      ZIO
+        .foreach(agents) { agent =>
+          application
+            .resolve(agent.id)
+            .fold(
+              _ => SkillAgentAvailability(agent.id, false, Some("Agent skill context unavailable")),
+              selection => SkillAgentAvailability(agent.id, selection.context.skills.exists(_.name == name), None)
+            )
+        }
+        .map(values => SkillsAvailability.Result(Chunk.fromIterable(values)))
+    }
 }

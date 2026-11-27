@@ -1,5 +1,7 @@
 package fmgp.yallmo.repl
 
+import fmgp.yallmo.orchestration.config.ConfigService
+
 import fmgp.yallmo.skill.Skill
 import fmgp.yallmo.model.{AgentId, AudioFormat, MessageId, MessagePayload, YallmoError}
 import fmgp.yallmo.tool.{FunctionToolDefinition, FunctionKey}
@@ -116,7 +118,7 @@ final class ReplStartupSuite extends FunSuite {
               .attempt(Files.writeString(path, definition.toJson))
               .mapError(error => YallmoError.InvalidConfig(error.getMessage))
             application <- ServerApplication.workspace(
-              definition,
+              ConfigService.fixed(definition),
               Chunk(human),
               Some(root),
               Path.of("").toAbsolutePath.normalize
@@ -126,7 +128,12 @@ final class ReplStartupSuite extends FunSuite {
           } yield loaded
         case None =>
           for {
-            runtime <- ServerApplication.workspace(definition, Chunk(human), None, Path.of("").toAbsolutePath.normalize)
+            runtime <- ServerApplication.workspace(
+              ConfigService.fixed(definition),
+              Chunk(human),
+              None,
+              Path.of("").toAbsolutePath.normalize
+            )
             catalog <- ProviderCatalog.make(Paths.get("unused-test-catalog.json"))
           } yield (runtime, catalog)
       }
@@ -463,7 +470,9 @@ final class ReplStartupSuite extends FunSuite {
       selectedVoice: Option[AgentId] = Some(voiceId)
   ): IO[YallmoError, Option[Transcriber]] =
     for {
-      runtime <- ServerApplication.make(definition, Chunk.empty).provideEnvironment(ZEnvironment(noNetwork))
+      runtime <- ServerApplication
+        .make(ConfigService.fixed(definition), Chunk.empty)
+        .provideEnvironment(ZEnvironment(noNetwork))
       orchestrator <- OrchestratorLive.inMemory(runtime.catalog)
       voice <- ReplStartup.voice(runtime, selectedVoice, available, orchestrator, AgentId("operator"))
     } yield voice

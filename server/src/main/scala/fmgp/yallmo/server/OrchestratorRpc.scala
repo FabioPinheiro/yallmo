@@ -161,6 +161,7 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
                   .unless(known)
               } yield ()
             }
+            summaries <- configured.application.agentSummaries
             result <- encode(
               Initialize.Result(
                 instanceId,
@@ -186,7 +187,7 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
                 else methods,
                 List(EventsUpdate.method),
                 MaxBlobChunkBytes,
-                Some(Chunk.fromIterable(configured.application.agentSummaries.map(_.id)))
+                Some(Chunk.fromIterable(summaries.map(_.id)))
               )
             )
             _ <- ZIO.when(current == ConnectionState.Uninitialized) {

@@ -144,6 +144,77 @@ final class StorageAudioSuite extends FunSuite {
       }
     }
 
+    test(s"$backend: failed message persistence never submits a blob or consumes its ID") {
+      directory { root =>
+        run(for {
+          base <- if filesystem then StorageFS.open(root) else StorageInMemory.make
+          rejectAppend <- Ref.make(true)
+          submitted <- Ref.make(Chunk.empty[Blob])
+          produced <- Ref.make(false)
+          failure = YallmoError.InvalidConfig("message persistence failed")
+          storage = new Storage {
+            export base.{
+              listMessages,
+              putMessage,
+              listBlobIds,
+              listSessions,
+              createSession,
+              updateSessionInfo,
+              setSessionArchived,
+              loadSession,
+              addSessionAgent,
+              compareAndSetSessionHead,
+              fork,
+              getBlob,
+              readBlob,
+              beginBlobUpload
+            }
+            def putMessagesAndUpdateSession(id: SessionId, head: Option[MessageId], messages: Seq[Message]) =
+              rejectAppend.get.flatMap { reject =>
+                if reject then ZIO.fail(failure) else base.putMessagesAndUpdateSession(id, head, messages)
+              }
+            def putBlob(blob: Blob) = submitted.update(_ :+ blob) *> base.putBlob(blob)
+          }
+          instances <- AgentCatalog.fromAgents[Any](Chunk.empty)
+          _ <- instances.registerUser(human)
+          store <- OrchestratorLive.make(storage, instances)
+          _ <- store.createSession(sessionId, Chunk(human))
+          input = audio
+          rejected <- store
+            .appendWithBlobWriter(
+              sessionId,
+              human,
+              input,
+              writer => produced.set(true) *> writer(bytes)
+            )
+            .either
+          calls <- submitted.get
+          ran <- produced.get
+          missing <- store.readBlob(input.blobId).either
+          ids <- store.listBlobIds
+          unchanged <- store.loadSession(sessionId)
+          messages <- store.listMessages
+          _ <- ZIO.succeed {
+            assertEquals(rejected, Left(YallmoError.StorageFailed(failure)))
+            assertEquals(calls, Chunk.empty, "failed message persistence must not call putBlob, even with empty bytes")
+            assertEquals(ran, false)
+            assertEquals(missing, Left(YallmoError.BlobMissing(input.blobId)))
+            assertEquals(ids, Chunk.empty)
+            assertEquals(unchanged.messages, Chunk.empty)
+            assertEquals(messages, Chunk.empty)
+          }
+          _ <- rejectAppend.set(false)
+          saved <- store.appendWithBlobBytes(sessionId, human, input, bytes)
+          blob <- store.readBlob(input.blobId)
+          submissions <- submitted.get
+        } yield {
+          assertEquals(saved.messages.map(_.payload), Chunk(input))
+          assertEquals(blob, Blob(input.blobId, bytes))
+          assertEquals(submissions, Chunk(blob), "the same blob ID must remain available for retry")
+        })
+      }
+    }
+
     test(s"$backend: failures, cancellation and defects preserve the message and collected bytes") {
       fixture { store =>
         val failed = audio

@@ -563,6 +563,8 @@ final class OrchestratorLive[-R] private[orchestration] (
       }
       result <- ZIO.uninterruptibleMask { restore =>
         for {
+          // Only a persisted message may trigger production and blob submission.
+          appended <- append(id, agentId, Chunk(message))
           // A closed buffer also closes the scoped writer. Each write and close is atomic.
           buffer <- Ref.make[Option[Chunk[Byte]]](Some(Chunk.empty))
           write = (bytes: Chunk[Byte]) =>
@@ -572,10 +574,10 @@ final class OrchestratorLive[-R] private[orchestration] (
                 case None          => (Left(YallmoError.BlobWriterClosed(blobId)), None)
               }
               .flatMap(ZIO.fromEither)
-          exit <- (append(id, agentId, Chunk(message)) <* restore(ZIO.suspendSucceed(produce(write)))).exit
+          exit <- restore(ZIO.suspendSucceed(produce(write))).exit
           bytes <- buffer.getAndSet(None).map(_.getOrElse(Chunk.empty))
           _ <- storage.putBlob(Blob(blobId, bytes))
-          appended <- exit
+          _ <- exit
         } yield appended
       }
     } yield result

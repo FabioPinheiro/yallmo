@@ -8,7 +8,7 @@
 
 Implemented plan records now live in `lixo/completed/`; moving them does not close these items.
 
-- [ ] **Blob append failure:** in `core/jvm/src/main/scala/fmgp/yallmo/orchestration/OrchestratorLive.scala`, append the message successfully before capturing the producer exit/finalizing its buffer. Add a permanent regression proving failed message persistence never submits an empty blob or consumes its ID; preserve partial bytes when production fails after a successful append.
+- [x] **Blob append failure:** in `core/jvm/src/main/scala/fmgp/yallmo/orchestration/OrchestratorLive.scala`, append the message successfully before capturing the producer exit/finalizing its buffer. Permanent regression coverage in `StorageAudioSuite` proves failed message persistence never submits an empty blob or consumes its ID on either storage backend; producer failure, cancellation and defects still preserve collected bytes after a successful append.
 - [ ] **Managed history acceptance:** manually inspect a synthetic rewritten session in the graph; run the opt-in synthetic-data live System One + conversational-provider smoke only with explicit consent; disposition qualified full-server/REPL failures. Automated validation is not live acceptance.
 
 ### TODO other

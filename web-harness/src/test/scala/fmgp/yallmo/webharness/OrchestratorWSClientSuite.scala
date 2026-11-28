@@ -1,5 +1,7 @@
 package fmgp.yallmo.webharness
 
+import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
+
 import fmgp.yallmo.model.UserId
 import fmgp.yallmo.model.{AgentId, BlobId, Message, MessageData, MessageId}
 import java.time.Instant
@@ -335,13 +337,13 @@ final class OrchestratorWSClientSuite extends FunSuite {
       _ = h.reply(capability, ScalamodeCapabilities.Result(true, "pure only"))
       available <- discovery
       invoked = h.client.invokeAgent(
-        AgentsInvoke.Params(AgentId("assistant"), input, input.agentId, Some(ScalamodeExecution.JsNode))
+        AgentsInvoke.Params(AgentId("assistant"), input, input.agentId, Some(ScalaExecutionEnvironment.JsNode))
       )
       request <- h.awaitRequest(AgentsInvoke.method)
       _ = assertEquals(decode[AgentsInvoke.Params](request.params.toJson).input, input)
       _ = assertEquals(
         decode[AgentsInvoke.Params](request.params.toJson).scalamodeExecution,
-        Some(ScalamodeExecution.JsNode)
+        Some(ScalaExecutionEnvironment.JsNode)
       )
       _ = h.client.close()
       _ <- invoked.failed

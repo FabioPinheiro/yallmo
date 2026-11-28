@@ -1,6 +1,7 @@
 package fmgp.yallmo.server.application
 
-import fmgp.yallmo.tool.scalamode.{ScalaCodeExecutor, ScalaTool, ScalamodeToolDefinition}
+import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
+import fmgp.yallmo.tool.scalamode.{ScalamodeTool, ScalamodeToolDefinition}
 
 import fmgp.yallmo.tool.{
   FilesystemToolDefinition,
@@ -115,7 +116,7 @@ final class ConfiguredProgramSuite extends ZSuite {
             zio.stream.ZStream.fromZIO(used.set(true).as(1.toByte))
           def list(path: String): IO[FsError, Chunk[String]] = used.set(true).as(Chunk.empty)
         }
-        executor = new ScalaCodeExecutor {
+        executor = new ScalaExecutor {
           def isAvailable = ZIO.succeed(true)
           def execute(
               code: String,
@@ -125,7 +126,7 @@ final class ConfiguredProgramSuite extends ZSuite {
           ): Task[ExternalFunctionResult.ScalaMode] =
             used.set(true).as(ExternalFunctionResult.ScalaMode(ScalaModeResult.Executed("unexpected")))
         }
-        scalaTool = new ScalaTool()
+        scalaTool = new ScalamodeTool()
         tools = Chunk[AgentFunction[Any]](
           ApplicationTools.bindFilesystem(new ReadFileTool, fs),
           new AgentFunction[Any] {
@@ -133,7 +134,7 @@ final class ConfiguredProgramSuite extends ZSuite {
             def execute(call: ExternalFunctionCall): IO[YallmoError, ExternalFunctionResult] =
               scalaTool
                 .execute(call)
-                .provideEnvironment(ZEnvironment[ScalaCodeExecutor](executor))
+                .provideEnvironment(ZEnvironment[ScalaExecutor](executor))
           }
         )
         adapter = new Agent[Any] {

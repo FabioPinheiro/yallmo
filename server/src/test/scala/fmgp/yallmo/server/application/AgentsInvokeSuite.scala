@@ -1,8 +1,11 @@
 package fmgp.yallmo.server.application
 
+import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
+
+import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
 import fmgp.yallmo.orchestration.config.ConfigService
 
-import fmgp.yallmo.tool.scalamode.ScalamodeToolDefinition
+import fmgp.yallmo.tool.scalamode.{ScalamodeToolDefinition, ScalamodeTool, ScalaCodeExecutorServices, ScalamodeService}
 
 import fmgp.yallmo.tool.{
   BashToolDefinition,
@@ -241,7 +244,7 @@ final class AgentsInvokeSuite extends FunSuite {
         providers <- Ref.make(0)
         executions <- Ref.make(Chunk.empty[ExternalFunctionCall])
         tool = new AgentFunction[Any] {
-          val definition = fmgp.yallmo.tool.scalamode.ScalaTool.definition
+          val definition = fmgp.yallmo.tool.scalamode.ScalamodeTool.definition
           def execute(call: ExternalFunctionCall): IO[YallmoError, ExternalFunctionResult] =
             executions
               .update(_ :+ call)
@@ -293,7 +296,7 @@ final class AgentsInvokeSuite extends FunSuite {
   }
 
   for (toolDefinition, arguments) <- List(
-      fmgp.yallmo.tool.scalamode.ScalaTool.definition -> """{"code":"42"}""",
+      fmgp.yallmo.tool.scalamode.ScalamodeTool.definition -> """{"code":"42"}""",
       fmgp.yallmo.tool.sdlc.SdlcTools.SetDefinition -> """{"tasksJson":[]}""",
       fmgp.yallmo.tool.sdlc.SdlcTools.ReadTaskDefinition -> """{"taskIds":[]}""",
       fmgp.yallmo.tool.sdlc.SdlcTools.SetIntentsDefinition -> """{"intentsJson":[]}""",
@@ -611,7 +614,7 @@ final class AgentsInvokeSuite extends FunSuite {
       fixture.rpc,
       fixture.connection,
       AgentsInvoke.method,
-      AgentsInvoke.Params(assistant, message, human, Some(ScalamodeExecution.JsNode))
+      AgentsInvoke.Params(assistant, message, human, Some(ScalaExecutionEnvironment.JsNode))
     )
 
   private def scalaConfiguration(serviceBound: Boolean, permitted: Boolean = true): Config = {
@@ -638,6 +641,198 @@ final class AgentsInvokeSuite extends FunSuite {
     }
   }
 
+  for serviceBound <- List(false, true) do
+    test(
+      s"configured unrestricted environment, checked JVM override and actual result metadata remain coherent (services=$serviceBound)"
+    ) {
+      run(ZIO.scoped {
+        var approvals = Vector.empty[FunctionToolDefinition]
+        var executed = Vector.empty[ScalaExecutionEnvironment]
+        def engine(selected: ScalaExecutionEnvironment): ScalaExecutor =
+          new ScalaExecutor with ScalaCodeExecutorServices {
+            override val executionEnvironment = selected
+            override def forEnvironment(value: ScalaExecutionEnvironment) =
+              if value == ScalaExecutionEnvironment.JsNode then None else Some(engine(value))
+            def isAvailable = ZIO.succeed(true)
+            def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) = ZIO.succeed {
+              assert(!serviceBound, "Service binding was stripped")
+              executed :+= selected
+              ExternalFunctionResult.ScalaMode(ScalaModeResult.Executed(code))
+            }
+            def executeWithServices[R <: ScalamodeService](
+                code: String,
+                services: R,
+                timeout: Duration,
+                maxOutputBytes: Int,
+                dependencies: Seq[String]
+            ) = ZIO.succeed {
+              assertEquals(services.inspections.map(_.parameter), List("hello"))
+              executed :+= selected
+              ExternalFunctionResult.ScalaMode(ScalaModeResult.Executed(code))
+            }
+          }
+        val executor = engine(ScalaExecutionEnvironment.Jvm)
+        val bound = AgentFunction.provideEnvironment(new ScalamodeTool(), ZEnvironment[ScalaExecutor](executor))
+        val guarded = FunctionApproval.guard(
+          bound,
+          new FunctionApproval[Any] {
+            def approve(definition: FunctionToolDefinition, call: ExternalFunctionCall) = ZIO.succeed {
+              approvals :+= definition
+            }
+          }
+        )
+        val base = scalaConfiguration(serviceBound)
+        val configuration = base.copy(agents =
+          base.agents
+            .updated(
+              assistant,
+              base.agents(assistant).copy(scalamodeExecution = ScalaExecutionEnvironment.JvmUnrestricted)
+            )
+        )
+        for {
+          fixture <- make(
+            _ => ZIO.dieMessage("No inference"),
+            configuration = configuration,
+            tools = Chunk(guarded),
+            scalaExecutor = executor
+          )
+          binding <- fixture.runtime.resolve(assistant)
+          overridden <- fixture.runtime.resolve(assistant, executor.forEnvironment(ScalaExecutionEnvironment.Jvm))
+          normal <- invoke(fixture, scalaRequest("42"))
+          checked <- call(
+            fixture.rpc,
+            fixture.connection,
+            AgentsInvoke.method,
+            AgentsInvoke.Params(assistant, scalaRequest("43"), human, Some(ScalaExecutionEnvironment.Jvm))
+          )
+          malformed <- invoke(fixture, scalaRequest(arguments = Some("{}")))
+          again <- fixture.runtime.resolve(assistant)
+        } yield {
+          def output(json: String) = decode[JsonRpc.Success[Message]](json).result.payload
+            .asInstanceOf[MessagePayload.ToolOutput]
+            .output
+            .asInstanceOf[ScalaModeOutput]
+          assertEquals(output(normal).executionEnvironment, Some(ScalaExecutionEnvironment.JvmUnrestricted))
+          assertEquals(output(checked).executionEnvironment, Some(ScalaExecutionEnvironment.Jvm))
+          assertEquals(output(malformed).executionEnvironment, Some(ScalaExecutionEnvironment.JvmUnrestricted))
+          assertEquals(executed, Vector(ScalaExecutionEnvironment.JvmUnrestricted, ScalaExecutionEnvironment.Jvm))
+          assert(approvals.head.description.contains("real zio.*"))
+          assert(approvals(1).description.startsWith("Checked JVM"))
+          assert(binding eq again)
+          assert(!(binding.adapter eq overridden.adapter))
+          assert(overridden.functions.head.definition.description.startsWith("Checked JVM"))
+          assert(binding.functions.head.definition.description.contains("real zio.*"))
+        }
+      })
+    }
+
+  for serviceBound <- List(false, true) do
+    test(
+      s"unavailable configured Node does not block explicit JVM overrides or change the default (services=$serviceBound)"
+    ) {
+      run(ZIO.scoped {
+        var approvals = Vector.empty[FunctionToolDefinition]
+        var executed = Vector.empty[ScalaExecutionEnvironment]
+        val grants = Seq("reviewed::helper:1.0")
+        def engine(selected: ScalaExecutionEnvironment): ScalaExecutor =
+          new ScalaExecutor with ScalaCodeExecutorServices {
+            override val executionEnvironment = selected
+            override def forEnvironment(value: ScalaExecutionEnvironment) =
+              if value == ScalaExecutionEnvironment.JsNode then None else Some(engine(value))
+            def isAvailable = ZIO.succeed(true)
+            private def result(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
+              ZIO.succeed {
+                assertEquals(timeout, 7.seconds)
+                assertEquals(maxOutputBytes, 1234)
+                assertEquals(dependencies, grants)
+                assertEquals(approvals.size, executed.size + 1, "Approval must precede execution")
+                executed :+= selected
+                ExternalFunctionResult.ScalaMode(ScalaModeResult.Executed(code))
+              }
+            def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) = {
+              assert(!serviceBound, "Service binding was stripped")
+              result(code, timeout, maxOutputBytes, dependencies)
+            }
+            def executeWithServices[R <: ScalamodeService](
+                code: String,
+                services: R,
+                timeout: Duration,
+                maxOutputBytes: Int,
+                dependencies: Seq[String]
+            ) = {
+              assertEquals(services.inspections.map(_.parameter), List("hello"))
+              result(code, timeout, maxOutputBytes, dependencies)
+            }
+          }
+        val executor = engine(ScalaExecutionEnvironment.Jvm)
+        val bound = AgentFunction.provideEnvironment(
+          new ScalamodeTool(7.seconds, 1234, grants),
+          ZEnvironment[ScalaExecutor](executor)
+        )
+        val guarded = FunctionApproval.guard(
+          bound,
+          new FunctionApproval[Any] {
+            def approve(definition: FunctionToolDefinition, call: ExternalFunctionCall) = ZIO.succeed {
+              approvals :+= definition
+            }
+          }
+        )
+        val base = scalaConfiguration(serviceBound)
+        val configuration = base.copy(agents =
+          base.agents
+            .updated(assistant, base.agents(assistant).copy(scalamodeExecution = ScalaExecutionEnvironment.JsNode))
+        )
+        for {
+          fixture <- make(
+            _ => ZIO.dieMessage("No inference"),
+            configuration = configuration,
+            tools = Chunk(guarded),
+            scalaExecutor = executor
+          )
+          before <- fixture.runtime.resolve(assistant).either
+          omittedBefore <- invoke(fixture, scalaRequest("omitted before"))
+          responses <- ZIO.foreach(List(ScalaExecutionEnvironment.Jvm, ScalaExecutionEnvironment.JvmUnrestricted)) {
+            selected =>
+              call(
+                fixture.rpc,
+                fixture.connection,
+                AgentsInvoke.method,
+                AgentsInvoke.Params(assistant, scalaRequest(selected.wire), human, Some(selected))
+              )
+          }
+          after <- fixture.runtime.resolve(assistant).either
+          omittedAfter <- invoke(fixture, scalaRequest("omitted after"))
+          stored <- fixture.live.listMessages
+        } yield {
+          for failure <- List(before, after) do
+            assert(
+              failure.left.toOption.exists(
+                _.getMessage.contains("Scalamode environment js-node is unavailable; no fallback")
+              )
+            )
+          for failure <- List(omittedBefore, omittedAfter) do
+            assertEquals(decode[JsonRpc.Failure](failure).error.code, ErrorCode.Rejected)
+          for (response, selected) <- responses.zip(
+              List(ScalaExecutionEnvironment.Jvm, ScalaExecutionEnvironment.JvmUnrestricted)
+            )
+          do {
+            val message = decode[JsonRpc.Success[Message]](response).result
+            assertEquals(message.agentId, assistant)
+            assert(stored.contains(message), "Override response must persist with its resolved target author")
+            val output = message.payload.asInstanceOf[MessagePayload.ToolOutput].output.asInstanceOf[ScalaModeOutput]
+            assertEquals(output.executionEnvironment, Some(selected))
+            assertEquals(output.output, selected.wire)
+          }
+          assertEquals(executed, Vector(ScalaExecutionEnvironment.Jvm, ScalaExecutionEnvironment.JvmUnrestricted))
+          assertEquals(approvals.size, 2)
+          assert(approvals.head.description.startsWith("Checked JVM"))
+          assert(approvals.last.description.contains("real zio.*"))
+          assert(approvals.forall(_.scalamode.get.services.nonEmpty == serviceBound))
+          assert(!stored.exists(message => message.payload.contentStr.contains("omitted")))
+        }
+      })
+    }
+
   test("manual selector rejects inapplicable and unconfigured requests before persistence, without inference") {
     run(ZIO.scoped(for {
       fixture <- make(_ => ZIO.dieMessage("No inference"))
@@ -652,7 +847,7 @@ final class AgentsInvokeSuite extends FunSuite {
           Message(input.data.copy(payload = Message.Assistant("answer")))
         )
       ) { message =>
-        ZIO.foreach(ScalamodeExecution.values.toList)(mode =>
+        ZIO.foreach(ScalaExecutionEnvironment.values.toList)(mode =>
           call(
             fixture.rpc,
             fixture.connection,
@@ -666,7 +861,7 @@ final class AgentsInvokeSuite extends FunSuite {
         fixture.rpc,
         fixture.connection,
         AgentsInvoke.method,
-        AgentsInvoke.Params(assistant, scalaRequest(), AgentId("foreign"), Some(ScalamodeExecution.JsNode))
+        AgentsInvoke.Params(assistant, scalaRequest(), AgentId("foreign"), Some(ScalaExecutionEnvironment.JsNode))
       )
       unconfigured <- pure(fixture, scalaRequest())
       capability <- call(fixture.rpc, fixture.connection, ScalamodeCapabilities.method, Empty())
@@ -677,7 +872,7 @@ final class AgentsInvokeSuite extends FunSuite {
         fixture.rpc,
         viewer,
         AgentsInvoke.method,
-        AgentsInvoke.Params(assistant, scalaRequest(), human, Some(ScalamodeExecution.JsNode))
+        AgentsInvoke.Params(assistant, scalaRequest(), human, Some(ScalaExecutionEnvironment.JsNode))
       )
       _ <- fixture.rpc.disconnect(viewer)
     } yield {
@@ -700,7 +895,7 @@ final class AgentsInvokeSuite extends FunSuite {
         pureCalls <- Ref.make(Vector.empty[String])
         jvmCalls <- Ref.make(0)
         deny <- Ref.make(false)
-        jvm: fmgp.yallmo.tool.scalamode.ScalaCodeExecutor = new fmgp.yallmo.tool.scalamode.ScalaCodeExecutor
+        jvm: fmgp.yallmo.tool.scalamode.execution.ScalaExecutor = new fmgp.yallmo.tool.scalamode.execution.ScalaExecutor
           with fmgp.yallmo.tool.scalamode.ScalaCodeExecutorServices {
           def isAvailable = ZIO.succeed(true)
           def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
@@ -714,24 +909,28 @@ final class AgentsInvokeSuite extends FunSuite {
           ) =
             jvmCalls.update(_ + 1).as(ExternalFunctionResult.ScalaMode(ScalaModeResult.Executed("jvm-services")))
         }
-        node: fmgp.yallmo.tool.scalamode.ScalaCodeExecutor = new fmgp.yallmo.tool.scalamode.ScalaCodeExecutor
-          with fmgp.yallmo.tool.scalamode.ScalaCodeExecutorServices {
-          def isAvailable = ZIO.succeed(true)
-          def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
-            pureCalls.update(_ :+ code).as(ExternalFunctionResult.ScalaMode(ScalaModeResult.Executed("42")))
-          override def executeWithServices[R <: fmgp.yallmo.tool.scalamode.ScalamodeService](
-              code: String,
-              service: R,
-              timeout: Duration,
-              maxOutputBytes: Int,
-              dependencies: Seq[String]
-          ) = {
-            assertEquals(service.inspections.map(_.parameter), List("hello"))
-            execute(code, timeout, maxOutputBytes, dependencies)
+        node: fmgp.yallmo.tool.scalamode.execution.ScalaExecutor =
+          new fmgp.yallmo.tool.scalamode.execution.ScalaExecutor
+            with fmgp.yallmo.tool.scalamode.ScalaCodeExecutorServices {
+            def isAvailable = ZIO.succeed(true)
+            def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
+              pureCalls.update(_ :+ code).as(ExternalFunctionResult.ScalaMode(ScalaModeResult.Executed("42")))
+            override def executeWithServices[R <: fmgp.yallmo.tool.scalamode.ScalamodeService](
+                code: String,
+                service: R,
+                timeout: Duration,
+                maxOutputBytes: Int,
+                dependencies: Seq[String]
+            ) = {
+              assertEquals(service.inspections.map(_.parameter), List("hello"))
+              execute(code, timeout, maxOutputBytes, dependencies)
+            }
           }
-        }
         manual <- ScalaJsRuntime.checked(node)
-        builtin = AgentFunction.provideEnvironment(new fmgp.yallmo.tool.scalamode.ScalaTool(), ZEnvironment(jvm))
+        builtin = AgentFunction.provideEnvironment(
+          new fmgp.yallmo.tool.scalamode.ScalamodeTool(),
+          ZEnvironment(jvm)
+        )
         guarded = FunctionApproval.guard(
           builtin,
           new FunctionApproval[Any] {
@@ -796,14 +995,14 @@ final class AgentsInvokeSuite extends FunSuite {
   test("custom default-looking closures and opaque wrappers are never substituted") {
     run(ZIO.scoped(for {
       calls <- Ref.make(0)
-      executor = new fmgp.yallmo.tool.scalamode.ScalaCodeExecutor {
+      executor = new fmgp.yallmo.tool.scalamode.execution.ScalaExecutor {
         def isAvailable = ZIO.succeed(true)
         def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
           ZIO.dieMessage("No pure execution")
       }
       manual <- ScalaJsRuntime.checked(executor)
       custom = new AgentFunction[Any] {
-        val definition = fmgp.yallmo.tool.scalamode.ScalaTool.definition
+        val definition = fmgp.yallmo.tool.scalamode.ScalamodeTool.definition
         def execute(call: ExternalFunctionCall) = calls.update(_ + 1).as(ExternalFunctionResult("custom JVM"))
       }
       _ <- ZIO.foreachDiscard(
@@ -824,7 +1023,7 @@ final class AgentsInvokeSuite extends FunSuite {
             scalaExecutor = executor
           )
           result <- pure(fixture, scalaRequest())
-        } yield assert(result.contains("does not support executor rebinding"))
+        } yield assert(result.contains("does not support execution environment selection"))
       }
       fixture <- make(
         _ => ZIO.dieMessage("No inference"),
@@ -844,7 +1043,7 @@ final class AgentsInvokeSuite extends FunSuite {
       started <- Promise.make[Nothing, Unit]
       release <- Promise.make[Nothing, Unit]
       stopped <- Promise.make[Nothing, Unit]
-      node = new fmgp.yallmo.tool.scalamode.ScalaCodeExecutor
+      node = new fmgp.yallmo.tool.scalamode.execution.ScalaExecutor
         with fmgp.yallmo.tool.scalamode.ScalaCodeExecutorServices {
         def isAvailable = ZIO.succeed(true)
         def executeWithServices[R <: fmgp.yallmo.tool.scalamode.ScalamodeService](
@@ -858,7 +1057,7 @@ final class AgentsInvokeSuite extends FunSuite {
           (started.succeed(()) *> release.await.as(ExternalFunctionResult.ScalaMode(ScalaModeResult.Executed(code))))
             .ensuring(stopped.succeed(()))
       }
-      jvm: fmgp.yallmo.tool.scalamode.ScalaCodeExecutor = new fmgp.yallmo.tool.scalamode.ScalaCodeExecutor
+      jvm: fmgp.yallmo.tool.scalamode.execution.ScalaExecutor = new fmgp.yallmo.tool.scalamode.execution.ScalaExecutor
         with fmgp.yallmo.tool.scalamode.ScalaCodeExecutorServices {
         def isAvailable = ZIO.succeed(true)
         def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
@@ -873,7 +1072,10 @@ final class AgentsInvokeSuite extends FunSuite {
           execute(code, timeout, maxOutputBytes, Seq.empty)
       }
       manual <- ScalaJsRuntime.checked(node)
-      builtin = AgentFunction.provideEnvironment(new fmgp.yallmo.tool.scalamode.ScalaTool(), ZEnvironment(jvm))
+      builtin = AgentFunction.provideEnvironment(
+        new fmgp.yallmo.tool.scalamode.ScalamodeTool(),
+        ZEnvironment(jvm)
+      )
       fixture <- make(
         _ => ZIO.dieMessage("No inference"),
         configuration = scalaConfiguration(true),
@@ -897,7 +1099,7 @@ final class AgentsInvokeSuite extends FunSuite {
       shutdown <- Scope.make
       entered <- Promise.make[Nothing, Unit]
       finalized <- Promise.make[Nothing, Unit]
-      blocking = new fmgp.yallmo.tool.scalamode.ScalaCodeExecutor {
+      blocking = new fmgp.yallmo.tool.scalamode.execution.ScalaExecutor {
         def isAvailable = ZIO.succeed(true)
         def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
           (entered.succeed(()) *> ZIO.never).ensuring(finalized.succeed(()))
@@ -921,13 +1123,16 @@ final class AgentsInvokeSuite extends FunSuite {
 
   test("runtime failure is sanitized and never silently falls back to JVM") {
     run(ZIO.scoped(for {
-      node = new fmgp.yallmo.tool.scalamode.ScalaCodeExecutor {
+      node = new fmgp.yallmo.tool.scalamode.execution.ScalaExecutor {
         def isAvailable = ZIO.succeed(true)
         def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
           ZIO.fail(new IllegalStateException("/private/artifacts credentials"))
       }
       manual <- ScalaJsRuntime.checked(node)
-      builtin = AgentFunction.provideEnvironment(new fmgp.yallmo.tool.scalamode.ScalaTool(), ZEnvironment(node))
+      builtin = AgentFunction.provideEnvironment(
+        new fmgp.yallmo.tool.scalamode.ScalamodeTool(),
+        ZEnvironment(node)
+      )
       fixture <- make(
         _ => ZIO.dieMessage("No inference"),
         configuration = scalaConfiguration(false),
@@ -950,8 +1155,11 @@ final class AgentsInvokeSuite extends FunSuite {
     run(ZIO.scoped(for {
       manual <- ScalaJsRuntime.provision(Path.of(sys.env("YALLMO_TEST_JS_ROOT")))
       _ = assert(manual.capabilities.jsNodeAvailable, manual.capabilities.reason)
-      jvm = fmgp.yallmo.tool.scalamode.ScalaCodeExecutors.make()
-      builtin = AgentFunction.provideEnvironment(new fmgp.yallmo.tool.scalamode.ScalaTool(), ZEnvironment(jvm))
+      jvm = fmgp.yallmo.tool.scalamode.execution.ScalaCodeExecutors.make()
+      builtin = AgentFunction.provideEnvironment(
+        new fmgp.yallmo.tool.scalamode.ScalamodeTool(),
+        ZEnvironment(jvm)
+      )
       fixture <- make(
         _ => ZIO.dieMessage("No inference"),
         configuration = scalaConfiguration(true),
@@ -998,8 +1206,8 @@ final class AgentsInvokeSuite extends FunSuite {
       configuration: Config = config,
       tools: Chunk[AgentFunction[Any]] = Chunk.empty,
       manualJs: ScalaJsRuntime = ScalaJsRuntime.disabled,
-      scalaExecutor: fmgp.yallmo.tool.scalamode.ScalaCodeExecutor =
-        fmgp.yallmo.tool.scalamode.ScalaCodeExecutors.make(),
+      scalaExecutor: fmgp.yallmo.tool.scalamode.execution.ScalaExecutor =
+        fmgp.yallmo.tool.scalamode.execution.ScalaCodeExecutors.make(),
       toolDefinitions: Chunk[fmgp.yallmo.tool.ToolDefinition] = ApplicationTools.ToolDefinitions
   ): ZIO[Scope, YallmoError, Fixture] =
     for {

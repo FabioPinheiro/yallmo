@@ -17,7 +17,8 @@ import java.nio.file.{Files, LinkOption, Path, StandardOpenOption}
 import scala.collection.immutable.VectorMap
 import zio.json.ast.Json
 import java.util.concurrent.ConcurrentHashMap
-import fmgp.yallmo.tool.scalamode.{ScalaCodeExecutor, ScalaCodeExecutors}
+import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
+import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor, ScalaCodeExecutors}
 import zio.*
 import zio.http.Client
 
@@ -91,24 +92,29 @@ final class ServerApplication private (
 
   def context(selection: Option[ResolvedAgent]): StaticContext[Any] = selection.fold(availableContext)(_.context)
 
-  def resolve(id: AgentId): IO[YallmoError, ResolvedAgent] =
+  def resolve(id: AgentId): IO[YallmoError, ResolvedAgent] = resolve(id, None)
+
+  def resolve(id: AgentId, scalamodeOverride: Option[ScalaExecutor]): IO[YallmoError, ResolvedAgent] =
     catalog
-      .resolve(id)
+      .resolve(id, scalamodeOverride)
       .tapError(error =>
         ZIO.logError(s"Unable to load agent '${displayText(AgentId.value(id))}': ${displayText(error.getMessage)}")
       )
 
+  def scalamodeExecutor(selected: ScalaExecutionEnvironment): IO[YallmoError, ScalaExecutor] =
+    catalog.scalamodeExecutor(selected)
+
   def invoke(
       input: Message,
       selection: ResolvedAgent,
-      manual: Option[ScalaCodeExecutor] = None
+      manual: Option[ScalaExecutor] = None
   ): IO[YallmoError, Message] =
     (ZIO
       .fail(YallmoError.InvalidMessage("Backend-selected execution requires an explicit Scalamode ToolCall"))
       .when(manual.nonEmpty && !(input.payload match {
         case fmgp.yallmo.model.MessagePayload.ToolCall(call) => call.name == fmgp.yallmo.tool.FunctionKey.scalamode
         case _                                               => false
-      })) *> master.invoke(input, AgentRunner.invocation(selection, manual)))
+      })) *> master.invoke(input, AgentRunner.invocation(selection, manual), manual))
 
   def submitBranch(
       author: AgentId,
@@ -156,7 +162,7 @@ object ServerApplication {
       workspaceFilesystem: Option[FsRead] = None,
       selectedFunctions: Option[FsRead] => Chunk[AgentFunction[Any]] = _ => Chunk.empty,
       toolDefinitions: Chunk[ToolDefinition] = ApplicationTools.ToolDefinitions,
-      scalaCodeExecutor: ScalaCodeExecutor = ScalaCodeExecutors.make(),
+      scalaCodeExecutor: ScalaExecutor = ScalaCodeExecutors.make(),
       workspaceFilesystemWrite: Option[FsWrite] = None,
       manualJs: ScalaJsRuntime = ScalaJsRuntime.disabled,
       skillService: Option[SkillService] = None
@@ -198,7 +204,8 @@ object ServerApplication {
         id => reader.await.flatMap(_.readBlob(id)),
         scalaCodeExecutor,
         workspaceFilesystem,
-        workspaceFilesystemWrite
+        workspaceFilesystemWrite,
+        scalaJsExecutor = manualJs.executor
       )
       master <- storageRoot match {
         case None       => OrchestratorLive.inMemory(catalog)
@@ -260,7 +267,7 @@ object ServerApplication {
         tools,
         startup.filesystem,
         fs => ApplicationTools.selected(tools, fs),
-        scalaCodeExecutor = environment.get[ScalaCodeExecutor],
+        scalaCodeExecutor = environment.get[ScalaExecutor],
         workspaceFilesystemWrite = startup.filesystemWrite,
         manualJs = manualJs,
         skillService = Some(skills)

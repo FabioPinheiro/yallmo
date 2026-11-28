@@ -543,6 +543,14 @@ object App {
   }
 
   private def messageBody(message: MessageSnapshot): HtmlElement =
+    div(
+      message.executionEnvironment.fold[HtmlElement](span())(environment =>
+        p(cls := "muted", s"Scala execution environment: ${environment.wire}")
+      ),
+      messageContent(message)
+    )
+
+  private def messageContent(message: MessageSnapshot): HtmlElement =
     ToolCallContent.scalaSource(message.role, message.toolName, message.content) match {
       case Some(source) =>
         div(

@@ -1,5 +1,7 @@
 package fmgp.yallmo.webharness
 
+import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
+
 import fmgp.yallmo.tool.{FunctionCall, FunctionCallId, ScalaModeOutput, ScalaModeResult, FunctionKey}
 
 import com.raquo.laminar.api.L.Var
@@ -12,13 +14,13 @@ import scala.util.{Failure, Success, Try}
 import zio.json.*
 import zio.json.ast.Json
 private[webharness] final case class ScalamodeResult(
-    message: Message,
-    execution: ScalamodeExecution = ScalamodeExecution.JVM
+    message: Message
 ) {
   private val scalaOutput = message.payload match {
     case MessagePayload.ToolOutput(output: ScalaModeOutput) => Some(output)
     case _                                                  => None
   }
+  val execution: Option[ScalaExecutionEnvironment] = scalaOutput.flatMap(_.executionEnvironment)
   val logs: Seq[String] = scalaOutput.toSeq.flatMap(_.logs)
   val output: String = message.payload.contentStr
   val title: String = scalaOutput
@@ -33,6 +35,7 @@ private[webharness] final case class ScalamodeResult(
       import ToolResultContent.{Field, Result}
       Result(
         List(
+          Field("executionEnvironment", value.executionEnvironment.fold("Unknown (legacy output)")(_.wire)),
           Field("compilationTime", s"${value.compilationTime} ms"),
           Field("executionTime", s"${value.executionTime} ms"),
           Field("executionSetupTime", value.executionSetupTime.fold("Not measured")(ms => s"$ms ms")),
@@ -59,7 +62,7 @@ private[webharness] final case class ScalamodeState(
     pending: Boolean = false,
     branchBusy: Boolean = false,
     result: Option[ScalamodeResult] = None,
-    execution: ScalamodeExecution = ScalamodeExecution.JVM,
+    execution: Option[ScalaExecutionEnvironment] = None,
     jsNodeAvailable: Boolean = false,
     jsReason: String = "Server does not advertise JS / Node backend support (JVM only).",
     notice: String = ""
@@ -68,7 +71,7 @@ private[webharness] final case class ScalamodeState(
     if !enabled then Some("Connect as an operator to a server supporting agents.invoke.")
     else if branchBusy then Some("Wait for the unnamed branch execution.")
     else if pending then Some("Waiting for scalamode. Execution is not cancelled by leaving this page.")
-    else if execution == ScalamodeExecution.JsNode && !jsNodeAvailable then Some(jsReason)
+    else if execution.contains(ScalaExecutionEnvironment.JsNode) && !jsNodeAvailable then Some(jsReason)
     else if !agent.exists(agents.contains) then Some("Choose a configured agent in the toolbar.")
     else if code.trim.isEmpty then Some("Enter a Scala block.")
     else if code.length > 65536 then Some("Scala code exceeds 65,536 characters.")
@@ -103,7 +106,7 @@ private[webharness] final class ScalamodeModel(
         enabled =
           identity.nonEmpty && info.identity.role == Role.Operator && info.methods.contains(AgentsInvoke.method),
         pending = false,
-        execution = ScalamodeExecution.JVM,
+        execution = None,
         jsNodeAvailable = false,
         jsReason =
           if info.methods.contains(ScalamodeCapabilities.method) then "Checking JS / Node backend availability…"
@@ -134,7 +137,7 @@ private[webharness] final class ScalamodeModel(
       s.copy(
         enabled = false,
         pending = false,
-        execution = ScalamodeExecution.JVM,
+        execution = None,
         jsNodeAvailable = false,
         notice =
           if s.pending then "Execution outcome unknown. Reconnect and inspect All messages before a manual repeat."
@@ -143,8 +146,13 @@ private[webharness] final class ScalamodeModel(
     )
   }
 
-  def execution(value: ScalamodeExecution): Unit = state.update { current =>
-    if current.pending || current.branchBusy || !current.enabled || (value == ScalamodeExecution.JsNode && !current.jsNodeAvailable)
+  def execution(value: ScalaExecutionEnvironment): Unit = selectExecution(Some(value))
+  def useAgentConfiguration(): Unit = selectExecution(None)
+
+  private def selectExecution(value: Option[ScalaExecutionEnvironment]): Unit = state.update { current =>
+    if current.pending || current.branchBusy || !current.enabled || (value.contains(
+        ScalaExecutionEnvironment.JsNode
+      ) && !current.jsNodeAvailable)
     then current
     else current.copy(execution = value)
   }
@@ -173,7 +181,7 @@ private[webharness] final class ScalamodeModel(
               agent,
               input,
               input.agentId,
-              Option.when(current.execution == ScalamodeExecution.JsNode)(current.execution)
+              current.execution
             )
           )
         ).fold(Future.failed, value => value).onComplete {
@@ -182,8 +190,7 @@ private[webharness] final class ScalamodeModel(
               case MessagePayload.ToolOutput(output) => output.callId == call.id && output.name == call.name
               case _                                 => false
             })
-            if correlated then
-              state.update(_.copy(pending = false, result = Some(ScalamodeResult(message, current.execution))))
+            if correlated then state.update(_.copy(pending = false, result = Some(ScalamodeResult(message))))
             else
               state.update(
                 _.copy(pending = false, notice = "Uncorrelated tool response. Inspect All messages before repeating.")

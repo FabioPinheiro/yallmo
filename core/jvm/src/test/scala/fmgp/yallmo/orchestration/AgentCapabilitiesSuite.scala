@@ -1,5 +1,6 @@
 package fmgp.yallmo.orchestration
 
+import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 import fmgp.yallmo.skill.Skill
 import fmgp.yallmo.tool.{FunctionCall, FunctionCallId, FunctionKey, FunctionToolDefinition, ToolKey}
 
@@ -42,6 +43,17 @@ final class AgentCapabilitiesSuite extends FunSuite {
     ),
     parallelToolCalls = true
   )
+
+  test("agent Scalamode environment is trusted typed configuration with a checked JVM default") {
+    val default = """{"agentType":"OAIAgent"}""".fromJson[AgentConfig].toOption.get
+    assertEquals(default.scalamodeExecution, ScalaExecutionEnvironment.Jvm)
+    for selected <- ScalaExecutionEnvironment.values do {
+      val definition = default.copy(scalamodeExecution = selected)
+      assertEquals(definition.toJson.fromJson[AgentConfig], Right(definition))
+    }
+    for value <- List("null", "\"jvm-unsafe\"", "\"js-unrestricted\"") do
+      assert(s"""{"agentType":"OAIAgent","scalamodeExecution":$value}""".fromJson[AgentConfig].isLeft)
+  }
 
   test("omitted, empty object, explicit empties and partial capability objects decode distinctly") {
     def decode(suffix: String) = s"""{"agentType":"OAIAgent"$suffix}""".fromJson[AgentConfig].toOption.get

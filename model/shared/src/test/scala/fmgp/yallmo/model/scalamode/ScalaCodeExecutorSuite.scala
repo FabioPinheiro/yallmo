@@ -1,6 +1,6 @@
 package fmgp.yallmo.model.scalamode
 
-import fmgp.yallmo.tool.scalamode.ScalaCodeExecutor
+import fmgp.yallmo.tool.scalamode.execution.ScalaExecutor
 
 import fmgp.yallmo.orchestration.ExternalFunctionResult
 import fmgp.yallmo.tool.ScalaModeResult
@@ -10,7 +10,7 @@ import zio.*
 /** Model-only consumers implement the canonical boundary on JVM and JS without the service API. */
 final class ScalaCodeExecutorSuite extends ZSuite {
   testZ("canonical executor preserves the pure dependency default and compiler pin") {
-    val executor: ScalaCodeExecutor = new ScalaCodeExecutor {
+    val executor: ScalaExecutor = new ScalaExecutor {
       def isAvailable = ZIO.succeed(true)
       def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) = ZIO.succeed {
         assertEquals(dependencies, Seq("dev.zio::zio:2.1.27"))
@@ -26,7 +26,7 @@ final class ScalaCodeExecutorSuite extends ZSuite {
     } yield {
       assert(available)
       assertEquals(output.text, "42")
-      assertEquals(ScalaCodeExecutor.ScalaVersion, "3.10.1")
+      assertEquals(ScalaExecutor.ScalaVersion, "3.10.1")
     }
   }
 }

@@ -29,12 +29,12 @@ unsupported-configuration error before execution; they must not silently change 
 | Location | Implementation |
 | --- | --- |
 | `model/.../ScalamodeFunction.scala` | Explicit `withExecutor` and default-binding integration, forwarded through environment and approval wrappers. |
-| `scalacode-api/.../ScalamodePlan.scala` | Immutable original settings and optional exact descriptor; default wiring and rebinding invoke one operation. |
+| `scalamode/.../ScalamodePlan.scala` | Immutable original settings and optional exact descriptor; default wiring and rebinding invoke one operation. |
 | `core/jvm/.../ScalaCodeExecutors.scala` | JVM host factory with JVM engine and scoped Node provisioning; no second production Node engine. |
-| `core/jvm/.../ScalamodeInvocation.scala`, `ScalamodeProcess.scala`, `ScalamodeProgram.scala` | Shared validation, service authority/deadline, bounded child lifecycle, source generation and diagnostic/result handling. |
+| `core/jvm/.../ScalamodeInvocation.scala`, `ScalaProcess.scala`, `ScalaProgram.scala` | Shared validation, service authority/deadline, bounded child lifecycle, source generation and diagnostic/result handling. |
 | `core/jvm/.../ScalaJsCompiler.scala` | Retained compiler/linker, original queue-inclusive deadline, invocation-scoped RPC and fresh Node children. |
 | `rpc/shared`, `rpc/jvm`, `rpc/js` | Shared client protocol/state and token parsing; JVM/JS adapters; host-only ticket registry and dispatcher. |
-| `scalacode-api/.../ScalamodeService.scala` | Portable metadata with explicit reviewed per-platform products; JVM transport dependency pins moved to the runner. |
+| `scalamode/.../ScalamodeService.scala` | Portable metadata with explicit reviewed per-platform products; JVM transport dependency pins moved to the runner. |
 | `server/.../ScalaJsRuntime.scala` | Startup probe and service-preserving sanitized failure boundary, no JVM fallback. |
 | `scalamode-test-fixtures/src/main/scala` | Unpublished `CrossType.Pure` reviewed helper/runner products shared by JVM and JS, independent of API suites and framework dependencies. |
 
@@ -67,7 +67,7 @@ metadata or capture a broader filesystem capability.
 
 Capture an immutable `ScalamodePlan` in the API module: original limits/dependency grants plus optional services.
 Replace `bindDefaultScalamode(replacementFunction)` with a plan-preserving service-binding transformation; default binding
-eligibility remains explicit and idempotent. `ScalaTool.withServices` must create an integrated Scalamode function, not
+eligibility remains explicit and idempotent. `ScalamodeTool.withServices` must create an integrated Scalamode function, not
 an opaque `AgentFunction`, so reviewed service tools can explicitly support backend substitution too.
 
 Make the original configured tool limits authoritative for both normal service execution and alternate execution.
@@ -78,13 +78,13 @@ erase it. Unsupported service execution must fail closed. Moving it into the mod
 
 ### 2. Separate shared execution mechanics from backend compilation
 
-Keep `ScalaCodeExecutor` as the public host contract. Rename the concrete factory `ScalaCodeExecutorJVM` to
+Keep `ScalaExecutor` as the public host contract. Rename the concrete factory `ScalaCodeExecutorJVM` to
 `ScalaCodeExecutors`: both runtime choices are hosted by the JVM application.
 Extract only meaningful internal units:
 
-- `ScalamodeProgram`: generated pure/service sources and submitted-code positions.
+- `ScalaProgram`: generated pure/service sources and submitted-code positions.
 - `ScalamodeInvocation`: validation, scoped service preparation, deadline/output budget, execution and result assembly.
-- `ScalamodeProcess`: bounded child processes, injection-variable filtering, descendant cleanup and log collection.
+- `ScalaProcess`: bounded child processes, injection-variable filtering, descendant cleanup and log collection.
 - Backend compiler implementations for JVM and Scala.js; Node owns retained compiler/linker state, not tool semantics.
 
 Keep diagnostics/redaction in a single implementation used by both backends. Share log record encoding while leaving
@@ -168,7 +168,7 @@ JVM-only dependencies clearly rather than pretending arbitrary JVM libraries wor
 | `ManualJsScalamode` | `ScalaJsRuntime` (provisioning and service-preserving failure boundary) |
 | `purePlayground` | Remove; backend selection is not a service policy |
 
-Keep public tool name `scalamode`, argument schema, protocol backend identifiers and `ScalaCodeExecutor` stable.
+Keep public tool name `scalamode`, argument schema, protocol backend identifiers and `ScalaExecutor` stable.
 Update internal source references directly rather than leaving deprecated forwarding objects. Call out source/API
 breakage for users of the removed host integration hooks; this is not a wire-level tool schema change.
 
@@ -211,21 +211,21 @@ This is not evidence for the minimum supported Node release, zio-http protocol n
 ### Recovery checkpoint (2026-11-19)
 
 The implementation retry preserved all partial work and user `NOTES.md` edits. It diagnosed the JS validation stall
-before any suite started: filtering `scalaCodeApi / Test / packageBin / mappings` to fixture-only entries removed
+before any suite started: filtering `scalamode / Test / packageBin / mappings` to fixture-only entries removed
 suite IR from sbt 2's linked test artifact. The linked `main.js` had no `ScalaToolSuite`. This was a build artifact
 problem, not a hanging test body. Removing the filter restored all five JS suites. The reviewed compiled helpers
 now live in the separate unpublished `scalamodeTestFixtures` crossProject, used only by core tests. An inspection
-test that relied on replacing an opaque default-looking function was corrected to opt in through `ScalaTool`.
+test that relied on replacing an opaque default-looking function was corrected to opt in through `ScalamodeTool`.
 A regression test also verifies that a pure JVM invocation's deadline starts when its effect runs, not at construction.
 
 Use explicit `testOnly *` for whole-suite evidence: sbt 2's `test` currently invokes `testQuick`, which can report
 **zero tests** for unchanged suites. Earlier `/tmp/yallmo-parity-wide-modules.log` contains such zero-test API/RPC
 entries; they are not whole-module acceptance evidence. Fresh explicit runs are recorded below.
 
-- `sbt ';scalaCodeApi/testOnly *;rpc/testOnly *;rpcJS/testOnly *;coreJS/testOnly *;webHarness/testOnly *;server/compile'`:
+- `sbt ';scalamode/testOnly *;rpc/testOnly *;rpcJS/testOnly *;coreJS/testOnly *;webHarness/testOnly *;server/compile'`:
   **43 API JVM, 87 RPC JVM, 34 RPC JS, 115 core JS, 179 web tests passed**, zero failures/skips. Native JS RPC tests
   include a real Node-to-JVM host and binary streams. Log: `/tmp/yallmo-parity-recovery-wide.log`.
-- `sbt 'scalaCodeApiJS/test'`: **21 passed**, all five suites discovered, no failures/skips after the fix.
+- `sbt 'scalamodeJS/test'`: **21 passed**, all five suites discovered, no failures/skips after the fix.
   API/core JVM and JS, web and server test compilation also passed. Log: `/tmp/yallmo-parity-recovery-build.log`.
 - Prior real-child evidence: `/tmp/yallmo-parity-native-final.log` **11 passed**, including services, typed failures,
   binary streaming, cancellation/finalizers and 64-call worker rotation; `/tmp/yallmo-parity-jvm-compiler.log`
@@ -334,7 +334,7 @@ remaining deployed/operator acceptance matrix.
 Parent spot checks after the final fixes also passed:
 
 - `sbt 'core/testOnly *ScalamodeRebindingSuite'`: **5 passed**; `/tmp/yallmo-parity-parent-check.log`.
-- `sbt 'scalaCodeApiJS/testOnly *ScalamodeSharedSuite'`: **7 passed**; `/tmp/yallmo-parity-parent-js-check.log`.
+- `sbt 'scalamodeJS/testOnly *ScalamodeSharedSuite'`: **7 passed**; `/tmp/yallmo-parity-parent-js-check.log`.
 - `git diff --check -- . ':!NOTES.md'`: passed. No files were staged or committed; user `NOTES.md` edits remain untouched.
 
 ### Retired linker lab

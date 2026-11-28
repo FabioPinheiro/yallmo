@@ -1,6 +1,7 @@
 package fmgp.yallmo.orchestration
 
 import fmgp.yallmo.tool.scalamode.ScalamodeToolDefinition
+import fmgp.yallmo.tool.scalamode.execution.ScalaExecutor
 
 import fmgp.yallmo.tool.{FunctionCall, FunctionCallId, FunctionGenericOutput, FunctionKey, FunctionToolDefinition}
 
@@ -140,16 +141,25 @@ final class OrchestratorInvokeSuite extends FunSuite {
             Message(input.data.copy(agentId = AgentId("unknown")))
           )
           results <- ZIO.foreach(invalid)(live.invoke(_, execution).either)
+          executor = new ScalaExecutor {
+            def isAvailable = ZIO.succeed(true)
+            def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
+              ZIO.dieMessage("Invalid invocation must not execute Scala")
+          }
+          manualResults <- ZIO.foreach(invalid)(live.invoke(_, execution, Some(executor)).either)
           unknown = new AgentInvocation[Any] {
             val agentId = AgentId("unknown")
             def invoke(input: MessagePayload): IO[YallmoError, MessagePayload] = ZIO.never
           }
           invalidAgent <- live.invoke(input, unknown).either
+          invalidManualAgent <- live.invoke(input, unknown, Some(executor)).either
           stored <- live.listMessages
           sessions <- live.listSessions
         } yield {
           assert(results.forall(_.isLeft))
+          assert(manualResults.forall(_.isLeft))
           assertEquals(invalidAgent, Left(YallmoError.UnknownAgent(AgentId("unknown"))))
+          assertEquals(invalidManualAgent, Left(YallmoError.UnknownAgent(AgentId("unknown"))))
           assertEquals(stored, Chunk.empty)
           assertEquals(sessions, Chunk.empty)
         })

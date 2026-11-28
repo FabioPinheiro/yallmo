@@ -1,6 +1,7 @@
 package fmgp.yallmo.server.application
 
-import fmgp.yallmo.tool.scalamode.{ScalaCodeExecutor, ScalamodeToolDefinition}
+import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
+import fmgp.yallmo.tool.scalamode.{ScalamodeToolDefinition}
 
 import fmgp.yallmo.tool.*
 import fmgp.yallmo.tool.utpc.UTPCToolDefinition
@@ -840,7 +841,7 @@ final class ServerApplicationSuite extends FunSuite {
       def unstagedDiff(workspace: Path): IO[GitError, CommandOutput] = unexpected
       def stagedDiff(workspace: Path): IO[GitError, CommandOutput] = unexpected
     }
-    val compiler = new ScalaCodeExecutor {
+    val compiler = new ScalaExecutor {
       def isAvailable: UIO[Boolean] = record("scala.available").as(scala)
       def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String])
           : Task[ExternalFunctionResult.ScalaMode] = unexpected
@@ -848,7 +849,7 @@ final class ServerApplicationSuite extends FunSuite {
     Probes(
       calls,
       ZLayer.succeed[BashExecutor](shell) ++
-        ZLayer.succeed[GitClient](repository) ++ ZLayer.succeed[ScalaCodeExecutor](compiler)
+        ZLayer.succeed[GitClient](repository) ++ ZLayer.succeed[ScalaExecutor](compiler)
     )
   }
 

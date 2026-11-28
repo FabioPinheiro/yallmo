@@ -49,8 +49,8 @@ lazy val root = project
     modelJS,
     filesystemJVM,
     filesystemJS,
-    scalaCodeApiJVM,
-    scalaCodeApiJS,
+    scalamodeJVM,
+    scalamodeJS,
     coreJVM,
     coreJS,
     protocolJVM,
@@ -132,14 +132,14 @@ lazy val model = crossProject(JSPlatform, JVMPlatform)
 lazy val modelJVM = model.jvm
 lazy val modelJS = model.js
 
-/** Runtime API for restricted Scala snippets; compilation and execution remain JVM-only. */
-lazy val scalaCodeApi = crossProject(JSPlatform, JVMPlatform)
+/** Shared Scalamode tool, service APIs and child runtime; host compiler/process execution stays in core. */
+lazy val scalamode = crossProject(JSPlatform, JVMPlatform)
   .withoutSuffixFor(JVMPlatform)
   .crossType(CrossType.Full)
-  .in(file("scalacode-api"))
+  .in(file("scalamode"))
   .dependsOn(model, filesystem, rpc)
   .settings(
-    name := "yallmo-scalacode-api",
+    name := "yallmo-scalamode",
     libraryDependencies ++= Seq(
       "dev.zio" %% "zio" % "2.1.27",
       "com.lihaoyi" %% "upickle" % "4.3.2",
@@ -151,14 +151,14 @@ lazy val scalaCodeApi = crossProject(JSPlatform, JVMPlatform)
   .jsSettings(
     libraryDependencies += "io.github.cquiroz" %% "scala-java-time" % "2.8.0",
   )
-lazy val scalaCodeApiJVM = scalaCodeApi.jvm
-lazy val scalaCodeApiJS = scalaCodeApi.js
+lazy val scalamodeJVM = scalamode.jvm
+lazy val scalamodeJS = scalamode.js
 
 /** Reviewed custom helper products for compiler integration tests, never production or test-framework artifacts. */
 lazy val scalamodeTestFixtures = crossProject(JSPlatform, JVMPlatform)
   .crossType(CrossType.Pure)
   .in(file("scalamode-test-fixtures"))
-  .dependsOn(scalaCodeApi)
+  .dependsOn(scalamode)
   .settings(
     name := "yallmo-scalamode-test-fixtures",
     publish / skip := true,
@@ -189,7 +189,7 @@ lazy val core = crossProject(JSPlatform, JVMPlatform)
   .withoutSuffixFor(JVMPlatform)
   .crossType(CrossType.Full)
   .in(file("core"))
-  .dependsOn(model, filesystem, scalaCodeApi, scalamodeTestFixtures % "test->compile", rpc)
+  .dependsOn(model, filesystem, scalamode, scalamodeTestFixtures % "test->compile", rpc)
   .settings(
     name := "yallmo-core",
     libraryDependencies ++= Seq(
@@ -402,7 +402,7 @@ lazy val server = project
       Def.uncached {
         val converter = fileConverter.value
         val products = Seq(
-          (scalaCodeApiJS / Compile / packageBin).value,
+          (scalamodeJS / Compile / packageBin).value,
           (filesystemJS / Compile / packageBin).value,
           (rpcJS / Compile / packageBin).value,
           (modelJS / Compile / packageBin).value,

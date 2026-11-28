@@ -1,6 +1,7 @@
 package fmgp.yallmo.orchestration
 
 import fmgp.yallmo.model.*
+import fmgp.yallmo.tool.scalamode.execution.ScalaExecutor
 import fmgp.yallmo.model.llm.{AgentTurnRequest, AgentTurnResponse}
 import fmgp.yallmo.orchestration.storage.{StorageFS, StorageEvents, StorageInMemory, StoreageUtils}
 import java.nio.file.Path
@@ -353,8 +354,13 @@ final class OrchestratorLive[-R] private[orchestration] (
     }
   }
 
-  private def persistMessage(message: Message): IO[YallmoError, Message] =
-    catalog.validateAuthor(message.agentId) *>
+  private def persistMessage(message: Message): IO[YallmoError, Message] = persistMessage(message, None)
+
+  private def persistMessage(
+      message: Message,
+      scalamodeOverride: Option[ScalaExecutor]
+  ): IO[YallmoError, Message] =
+    catalog.validateAuthor(message.agentId, scalamodeOverride) *>
       storage.putMessage(message).mapError(YallmoError.StorageFailed.apply)
 
   private def isReasoning(message: Message): Boolean = message.payload.isInstanceOf[MessagePayload.Reasoning]
@@ -464,11 +470,19 @@ final class OrchestratorLive[-R] private[orchestration] (
     } yield rewritten
 
   override def invoke[R1](input: Message, execution: AgentInvocation[R1]): ZIO[R1, YallmoError, Message] =
+    invoke(input, execution, None)
+
+  /** A trusted manual selection applies only to the target and its response author, never to the input author. */
+  def invoke[R1](
+      input: Message,
+      execution: AgentInvocation[R1],
+      scalamodeOverride: Option[ScalaExecutor]
+  ): ZIO[R1, YallmoError, Message] =
     events.executionOrigin.locally(None)(for {
       _ <- ZIO
         .fail(YallmoError.InvalidMessage("Message id does not match data"))
         .unless(input.id == MessageId.from(input.data))
-      _ <- getAgent(execution.agentId)
+      _ <- catalog.getAgent(execution.agentId, scalamodeOverride)
       accepted <- persistMessage(input)
       _ <- ZIO.foreachDiscard(accepted.payload.blobIds.distinct)(id => readBlob(id, BlobUploadLimits.AwaitTimeout))
       payload <- execution.invoke(accepted.payload)
@@ -481,7 +495,8 @@ final class OrchestratorLive[-R] private[orchestration] (
             timestamp,
             payload
           )
-        )
+        ),
+        scalamodeOverride
       )
     } yield response)
 

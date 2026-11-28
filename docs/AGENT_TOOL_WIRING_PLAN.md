@@ -15,16 +15,16 @@
   declaration availability and checks all configured agents without initializing them. It uses canonical Coach
   declarations only for Coach; later-stage support does not bypass the eager check. Lower-level configured turns require
   supplied membership metadata and do not execute wiring per turn. Trusted closures are not an authority sandbox.
-- Canonical pure `ScalaCodeExecutor`, defaults and compiler pin belong to shared model. Shared
-  `ScalamodeToolDefinition`, `ScalaTool`, `ScalamodeService`, `ScalaCodeExecutorServices` capability/extension and
-  `AgentToolWirings` belong to scalacode-api. The package remains `fmgp.yallmo.tool.scalamode`.
+- Canonical pure `ScalaExecutor`, defaults and compiler pin belong to shared model. Shared
+  `ScalamodeToolDefinition`, `ScalamodeTool`, `ScalamodeService`, `ScalaCodeExecutorServices` capability/extension and
+  `AgentToolWirings` belong to scalamode. The package remains `fmgp.yallmo.tool.scalamode`.
   API depends on model/filesystem/rpc, never core/server (including tests). Core alone owns `ScalaCodeExecutors`,
   process/source/classpath/diagnostic machinery and general host execution helpers.
 - Services select compiled `Binding(parameter, apiTypes, runner, products, errorType, dependencies)` metadata,
   not implementation source. Fixed safe glue preserves inferred value/effect types and calls compiled runners.
   Service classpaths include reviewed API/model/filesystem/rpc anchors and explicit narrow artifacts, never the
   application classpath. The compiler/dependencies stay pinned and offline; HTTP services retain host security pins.
-- `ScalaTool.withServices(service)` is non-generic and code-only; executor `executeWithServices[R <: ScalamodeService]`
+- `ScalamodeTool.withServices(service)` is non-generic and code-only; executor `executeWithServices[R <: ScalamodeService]`
   is an API extension dispatching only to opted-in `ScalaCodeExecutorServices` implementations. Custom service
   overrides need that mixin; selective external callers import the extension explicitly. Base-only executors fail
   unsupported without pure fallback. Optional concrete `RpcBinding` is caller-owned, scoped and independently authorized.
@@ -87,7 +87,7 @@ Final post-format validation passed in `/tmp/scalamode-removal-final.log`:
   OrchestratorWebHost **6**: **56 passed**, zero skips. These include real UI WebSocket/host checks, not a replacement
   filesystem-mode application test; native-root composition uses mocked providers/executor.
 - Web `ScalamodeModelSuite`: **14 passed**. Combined final run: **206 passed**, zero failures/skips.
-- `modelJS/compile`, `scalaCodeApiJS/compile`, `coreJS/compile`, `webHarness/compile`: **passed**, with all four
+- `modelJS/compile`, `scalamodeJS/compile`, `coreJS/compile`, `webHarness/compile`: **passed**, with all four
   module products printed. No tracked generated/minified assets needed rebuilding or hand editing.
 - Exact-file formatting after initial validation: **17 Scala files**, no broad task. Full command in
   `/tmp/scalamode-removal-format-command`, output `/tmp/scalamode-removal-format.log`. The final run above followed it.
@@ -99,7 +99,7 @@ Final post-format validation passed in `/tmp/scalamode-removal-final.log`:
 The actual final sequence was one semicolon-separated sbt invocation:
 
 ```sh
-sbt 'scalaCodeApi/testOnly fmgp.yallmo.tool.scalamode.ScalaToolSuite fmgp.yallmo.tool.scalamode.ScalaToolRuntimeSuite; set coreJVM / Test / envVars += ("YALLMO_TEST_SCALA_CLI" -> "/usr/local/bin/scala-cli"); core/testOnly fmgp.yallmo.tool.scalamode.ScalaCodeExecutorSuite fmgp.yallmo.tool.scalamode.ScalamodeServiceSuite fmgp.yallmo.orchestration.ToolFunctionsSuite; set coreJVM / Test / envVars -= "YALLMO_TEST_SCALA_CLI"; show core / Test / envVars; core/testOnly fmgp.yallmo.orchestration.ToolWiringSuite fmgp.yallmo.orchestration.AgentCapabilitiesSuite fmgp.yallmo.agents.CoachAgentSuite fmgp.yallmo.orchestration.AgentCatalogSuite; server/testOnly fmgp.yallmo.server.application.ApplicationToolsSuite fmgp.yallmo.server.application.ConfiguredProgramSuite fmgp.yallmo.server.application.ServerCompositionSuite fmgp.yallmo.server.application.ServerApplicationSuite fmgp.yallmo.server.website.OrchestratorWebHostSuite; webHarness/testOnly fmgp.yallmo.webharness.ScalamodeModelSuite; modelJS/compile; show modelJS/Compile/products; scalaCodeApiJS/compile; show scalaCodeApiJS/Compile/products; coreJS/compile; show coreJS/Compile/products; webHarness/compile; show webHarness/Compile/products'
+sbt 'scalamode/testOnly fmgp.yallmo.tool.scalamode.ScalaToolSuite fmgp.yallmo.tool.scalamode.runtime.ScalaToolRuntimeSuite; set coreJVM / Test / envVars += ("YALLMO_TEST_SCALA_CLI" -> "/usr/local/bin/scala-cli"); core/testOnly fmgp.yallmo.tool.scalamode.execution.ScalaCodeExecutorSuite fmgp.yallmo.tool.scalamode.ScalamodeServiceSuite fmgp.yallmo.orchestration.ToolFunctionsSuite; set coreJVM / Test / envVars -= "YALLMO_TEST_SCALA_CLI"; show core / Test / envVars; core/testOnly fmgp.yallmo.orchestration.ToolWiringSuite fmgp.yallmo.orchestration.AgentCapabilitiesSuite fmgp.yallmo.agents.CoachAgentSuite fmgp.yallmo.orchestration.AgentCatalogSuite; server/testOnly fmgp.yallmo.server.application.ApplicationToolsSuite fmgp.yallmo.server.application.ConfiguredProgramSuite fmgp.yallmo.server.application.ServerCompositionSuite fmgp.yallmo.server.application.ServerApplicationSuite fmgp.yallmo.server.website.OrchestratorWebHostSuite; webHarness/testOnly fmgp.yallmo.webharness.ScalamodeModelSuite; modelJS/compile; show modelJS/Compile/products; scalamodeJS/compile; show scalamodeJS/Compile/products; coreJS/compile; show coreJS/Compile/products; webHarness/compile; show webHarness/Compile/products'
 ```
 
 Earlier cleanup runs: `/tmp/scalamode-removal-unit.log` passed 13 API, 51 core plus **10 explicit integration skips**,
@@ -123,7 +123,7 @@ record was updated; all 56 other existing uncommitted files remained byte-identi
 Fresh bounded finalization validation:
 
 ```sh
-sbt 'scalaCodeApi/testOnly fmgp.yallmo.tool.scalamode.ScalaToolSuite; set coreJVM / Test / envVars += ("YALLMO_TEST_SCALA_CLI" -> "/usr/local/bin/scala-cli"); core/testOnly fmgp.yallmo.tool.scalamode.ScalaCodeExecutorSuite fmgp.yallmo.tool.scalamode.ScalamodeServiceSuite; set coreJVM / Test / envVars -= "YALLMO_TEST_SCALA_CLI"; show core / Test / envVars'
+sbt 'scalamode/testOnly fmgp.yallmo.tool.scalamode.ScalaToolSuite; set coreJVM / Test / envVars += ("YALLMO_TEST_SCALA_CLI" -> "/usr/local/bin/scala-cli"); core/testOnly fmgp.yallmo.tool.scalamode.execution.ScalaCodeExecutorSuite fmgp.yallmo.tool.scalamode.ScalamodeServiceSuite; set coreJVM / Test / envVars -= "YALLMO_TEST_SCALA_CLI"; show core / Test / envVars'
 bash /tmp/scalamode-removal-format-command
 git diff --check; git diff --cached --name-only
 ```
@@ -209,13 +209,13 @@ bash /tmp/agent-utilities/format-command.sh
 bash /tmp/agent-utilities/validation-command.sh
 ```
 
-- **104 passed, zero failures/skips**: API utility **6**, inspection **4**, ScalaTool **5**, runtime **8**;
+- **104 passed, zero failures/skips**: API utility **6**, inspection **4**, ScalamodeTool **5**, runtime **8**;
   core ToolWiring **11**, capabilities **18**; subscription/provider **19**, Codex **21**; service **12**.
 - All **12 service tests** used the explicit real pinned/offline compiler opt-in via
   `coreJVM / Test / envVars += ("YALLMO_TEST_SCALA_CLI" -> "/usr/local/bin/scala-cli")`, then reset it;
   the final environment display was `Map()`. Exact selected delegation/schema/text, partial APIs/docs,
   independent host denial, rooted child RPC, cancellation and compiler-negative probes remain covered.
-- `modelJS/compile`, `scalaCodeApiJS/compile` and `coreJS/compile` passed in that same fresh invocation.
+- `modelJS/compile`, `scalamodeJS/compile` and `coreJS/compile` passed in that same fresh invocation.
   Complete command: `/tmp/agent-utilities/validation-command.sh`;
   output: `/tmp/agent-utilities/finalization-validation.log`.
 - Exact-file scalafmt on the same **seven** Scala sources passed without changing any source/test bytes.
@@ -261,7 +261,7 @@ executing both greeting forms. JVM/server compilation and shared Scala.js test c
 
 The current integration uses explicit `ScalamodeFunction.withExecutor`, an immutable API `ScalamodePlan` and
 plan-preserving default binding. JVM and Scala.js / Node execute the same selected operation with original limits,
-services, rooted grants and approval. `ScalaTool.withServices` explicitly opts in; opaque default-looking closures
+services, rooted grants and approval. `ScalamodeTool.withServices` explicitly opts in; opaque default-looking closures
 remain unsupported for backend substitution. Custom helper products are platform-reviewed, and the unpublished
 `scalamodeTestFixtures` crossProject keeps compiler fixtures outside API suites/frameworks and production bundles.
 See [the parity delivery record](tools/SCALAMODE-BACKEND-PARITY-PLAN.md) for fresh nonzero suite counts, the recovered

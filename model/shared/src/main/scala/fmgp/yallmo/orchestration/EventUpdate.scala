@@ -1,5 +1,7 @@
 package fmgp.yallmo.orchestration
 
+import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
+
 import fmgp.yallmo.model.{AgentId, BlobId, Message, MessageId, MessagePayload}
 import fmgp.yallmo.tool.FunctionKey
 import java.time.Instant
@@ -50,7 +52,8 @@ final case class EventMessage(
     role: String,
     content: String,
     blobIds: Chunk[BlobId],
-    toolName: Option[FunctionKey]
+    toolName: Option[FunctionKey],
+    executionEnvironment: Option[ScalaExecutionEnvironment] = None
 )
 
 object EventMessage {
@@ -66,6 +69,10 @@ object EventMessage {
       case MessagePayload.ToolCall(call)     => Some(call.name)
       case MessagePayload.ToolOutput(output) => Some(output.name)
       case _                                 => None
+    },
+    message.payload match {
+      case MessagePayload.ToolOutput(output: fmgp.yallmo.tool.ScalaModeOutput) => output.executionEnvironment
+      case _                                                                   => None
     }
   )
 }

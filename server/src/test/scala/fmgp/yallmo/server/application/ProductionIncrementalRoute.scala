@@ -6,6 +6,7 @@ import fmgp.yallmo.server.OrchestratorRpc
 import fmgp.yallmo.server.jsonrpc.JsonRpc
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import fmgp.yallmo.tool.*
+import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.time.Instant
@@ -104,7 +105,7 @@ private[application] object ProductionIncrementalRoute {
         .Request(
           Json.Str("run"),
           AgentsInvoke.method,
-          AgentsInvoke.Params(assistant, input, human, if js then Some(ScalamodeExecution.JsNode) else None)
+          AgentsInvoke.Params(assistant, input, human, if js then Some(ScalaExecutionEnvironment.JsNode) else None)
         )
         .toJson,
       connection

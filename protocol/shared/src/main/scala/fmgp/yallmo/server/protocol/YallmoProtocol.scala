@@ -1,5 +1,7 @@
 package fmgp.yallmo.server.protocol
 
+import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
+
 import fmgp.yallmo.model.{AgentId, BlobId, BlobUploadLimits, Message, MessageId, UserId}
 import fmgp.yallmo.tool.{FunctionToolDefinition, FunctionKey, ToolDefinition, ToolKey}
 
@@ -47,7 +49,8 @@ object YallmoProtocol {
       role: String,
       content: String,
       blobIds: Chunk[BlobId],
-      toolName: Option[FunctionKey] = None
+      toolName: Option[FunctionKey] = None,
+      executionEnvironment: Option[ScalaExecutionEnvironment] = None
   ) derives JsonCodec
 
   object MessageSnapshot {
@@ -59,7 +62,8 @@ object YallmoProtocol {
       message.role,
       message.content,
       message.blobIds,
-      message.toolName
+      message.toolName,
+      message.executionEnvironment
     )
 
     def from(message: Message): MessageSnapshot = from(EventMessage.from(message))
@@ -340,20 +344,6 @@ object YallmoProtocol {
     type Result = Empty
   }
 
-  enum ScalamodeExecution(val wire: String) {
-    case JVM extends ScalamodeExecution("jvm")
-    case JsNode extends ScalamodeExecution("js-node")
-  }
-  object ScalamodeExecution {
-    given JsonCodec[ScalamodeExecution] = JsonCodec.string.transformOrFail(
-      value =>
-        ScalamodeExecution.values
-          .find(_.wire == value)
-          .toRight("scalamodeExecution must be jvm or js-node when supplied"),
-      _.wire
-    )
-  }
-
   /** Read-only operator capability discovery, separate from strict legacy initialize codecs. */
   object ScalamodeCapabilities {
     val method = "scalamode.capabilities"
@@ -374,7 +364,7 @@ object YallmoProtocol {
         agentId: AgentId,
         input: Message,
         actingAgentId: AgentId,
-        scalamodeExecution: Option[ScalamodeExecution] = None
+        scalamodeExecution: Option[ScalaExecutionEnvironment] = None
     )
     object Params {
       private val derived = DeriveJsonCodec.gen[Params]
@@ -384,7 +374,7 @@ object YallmoProtocol {
           case value: Json.Obj if value.fields.exists { case (key, field) =>
                 key == "scalamodeExecution" && field == Json.Null
               } =>
-            Left("scalamodeExecution must be jvm or js-node when supplied")
+            Left("scalamodeExecution must be jvm, js-node or jvm-unrestricted when supplied")
           case value => derived.decoder.fromJsonAST(value)
         }
       )

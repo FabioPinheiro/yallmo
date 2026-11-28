@@ -1,5 +1,7 @@
 package fmgp.yallmo.tool
 
+import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
+
 import zio.json.*
 import zio.json.ast.Json
 
@@ -72,7 +74,8 @@ final case class ScalaModeOutput(
     compilationTime: Long = 0L,
     executionTime: Long = 0L,
     totalTime: Long = 0L,
-    executionSetupTime: Option[Long] = None
+    executionSetupTime: Option[Long] = None,
+    executionEnvironment: Option[ScalaExecutionEnvironment] = None
 ) extends FunctionCallOutput {
   def name: FunctionKey = FunctionKey.scalamode
   def output: String = result.output
@@ -105,7 +108,8 @@ object ScalaModeOutput {
       compilationTime: Long = 0L,
       executionTime: Long = 0L,
       totalTime: Long = 0L,
-      executionSetupTime: Option[Long] = None
+      executionSetupTime: Option[Long] = None,
+      executionEnvironment: Option[ScalaExecutionEnvironment] = None
   ) derives JsonCodec
 
   given JsonCodec[ScalaModeOutput] = summon[JsonCodec[Fields]].transformOrFail(
@@ -122,7 +126,8 @@ object ScalaModeOutput {
           fields.compilationTime,
           fields.executionTime,
           fields.totalTime,
-          fields.executionSetupTime
+          fields.executionSetupTime,
+          fields.executionEnvironment
         ),
         "ScalaModeOutput requires name=scalamode"
       ),
@@ -138,7 +143,8 @@ object ScalaModeOutput {
         output.compilationTime,
         output.executionTime,
         output.totalTime,
-        output.executionSetupTime
+        output.executionSetupTime,
+        output.executionEnvironment
       )
   )
 }

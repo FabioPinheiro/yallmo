@@ -17,7 +17,8 @@ import fmgp.yallmo.orchestration.config.{
 }
 import fmgp.yallmo.provider.oai.{OAIAgent, OAIConfig, OAILlmProvider}
 import fmgp.yallmo.provider.openai.{ChatGPTAgent, OpenAiCodexClient}
-import fmgp.yallmo.tool.scalamode.{ScalaCodeExecutor, ScalaCodeExecutors}
+import fmgp.yallmo.tool.scalamode.{ScalaExecutionEnvironment, AgentToolWirings}
+import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor, ScalaCodeExecutors}
 import zio.*
 import zio.http.Client
 
@@ -57,9 +58,10 @@ final class AgentCatalog[-R] private (
     context: StaticContext[Any],
     functionsFor: Option[FsRead] => Chunk[AgentFunction[Any]],
     readBlob: BlobId => IO[YallmoError, Blob],
-    scalaCodeExecutor: ScalaCodeExecutor,
+    scalaCodeExecutor: ScalaExecutor,
     workspaceFilesystem: Option[FsRead],
-    workspaceFilesystemWrite: Option[FsWrite]
+    workspaceFilesystemWrite: Option[FsWrite],
+    scalaJsExecutor: Option[ScalaExecutor]
 ) {
 
   private var resolvedAgents = Map.empty[AgentId, ResolvedAgent]
@@ -110,10 +112,15 @@ final class AgentCatalog[-R] private (
     initializationLock.withPermit(ZIO.succeed(users.contains(id)))
 
   /** Accepts registered users as authors without an agent; executable agents retain normal lookup validation. */
-  def validateAuthor(id: AgentId): IO[YallmoError, Unit] =
+  def validateAuthor(id: AgentId): IO[YallmoError, Unit] = validateAuthor(id, None)
+
+  private[orchestration] def validateAuthor(
+      id: AgentId,
+      scalamodeOverride: Option[ScalaExecutor]
+  ): IO[YallmoError, Unit] =
     isUser(id).flatMap {
       case true  => ZIO.unit
-      case false => getAgent(id).unit
+      case false => getAgent(id, scalamodeOverride).unit
     }
 
   /** Resolves one connection, without authenticating or contacting its endpoint.
@@ -163,24 +170,39 @@ final class AgentCatalog[-R] private (
   def getAgent(id: AgentId): IO[YallmoError, Agent[R]] =
     getAgentWithFilesystem(id).map(_._1)
 
+  private[orchestration] def getAgent(
+      id: AgentId,
+      scalamodeOverride: Option[ScalaExecutor]
+  ): IO[YallmoError, Agent[R]] =
+    initializationLock.withPermit(getAgentWithFilesystemNow(id, scalamodeOverride)).map(_._1)
+
   /** Retains the exact configured capability; None means no private root, not a failed open. */
   def getAgentWithFilesystem(id: AgentId): IO[YallmoError, (Agent[R], Option[FsRead])] =
     initializationLock.withPermit(getAgentWithFilesystemNow(id))
 
-  private def getAgentWithFilesystemNow(id: AgentId): IO[YallmoError, (Agent[R], Option[FsRead])] =
+  private def getAgentWithFilesystemNow(
+      id: AgentId,
+      scalamodeOverride: Option[ScalaExecutor] = None
+  ): IO[YallmoError, (Agent[R], Option[FsRead])] =
     ZIO.suspendSucceed {
       registeredAgents.get(id) match {
         case Some(agent) => ZIO.succeed((agent, None))
-        case None        => configuration.agent(id).flatMap(definition => configuredAgentNow(id, definition))
+        case None        =>
+          configuration.agent(id).flatMap { definition =>
+            val selected = scalamodeOverride
+              .fold(definition)(executor => definition.copy(scalamodeExecution = executor.executionEnvironment))
+            configuredAgentNow(id, selected, scalamodeOverride)
+          }
       }
     }
 
   private def configuredAgentNow(
       id: AgentId,
-      definition: AgentConfig
+      definition: AgentConfig,
+      scalamodeOverride: Option[ScalaExecutor]
   ): IO[YallmoError, (Agent[Any], Option[FsRead])] =
     ZIO.suspendSucceed {
-      initializedAgents.get(id) match {
+      initializedAgents.get(id).filter(_ => scalamodeOverride.isEmpty) match {
         case Some(entry) => ZIO.succeed(entry)
         case None        =>
           for {
@@ -190,27 +212,40 @@ final class AgentCatalog[-R] private (
                 )
               then openAgentFileSystem(id, definition).map(Some(_))
               else ZIO.none
-            underlying <- initializeAgent(id, definition, fs)
+            executor <- scalamodeOverride.fold(scalamodeExecutor(definition.scalamodeExecution))(ZIO.succeed(_))
+            underlying <- initializeAgent(id, definition, fs, executor)
             policy =
               if definition.agentType == "CoachAgent" then CoachAgent.Capabilities.intersect(definition.capabilities)
               else definition.capabilities
             agent = ConfiguredAgent(underlying, policy)
             entry = (agent, fs)
-            _ <- ZIO.succeed { initializedAgents = initializedAgents.updated(id, entry) }
+            _ <- ZIO.when(scalamodeOverride.isEmpty)(ZIO.succeed {
+              initializedAgents = initializedAgents.updated(id, entry)
+            })
           } yield entry
       }
     }
 
-  /** Complete executable selections are cached under the same generation lock as adapters/providers. */
-  def resolve(id: AgentId): IO[YallmoError, ResolvedAgent] =
+  /** Complete default selections are cached under the same generation lock as adapters/providers. Explicit invocation
+    * overrides bypass both agent caches, so an unavailable default is not consulted or replaced by the override.
+    */
+  def resolve(id: AgentId): IO[YallmoError, ResolvedAgent] = resolve(id, None)
+
+  def resolve(id: AgentId, scalamodeOverride: Option[ScalaExecutor]): IO[YallmoError, ResolvedAgent] =
     initializationLock.withPermit {
       ZIO.suspendSucceed {
-        resolvedAgents.get(id) match {
+        resolvedAgents.get(id).filter(_ => scalamodeOverride.isEmpty) match {
           case Some(agent) => ZIO.succeed(agent)
           case None        =>
             for {
-              definition <- configuration.agent(id)
-              entry <- configuredAgentNow(id, definition)
+              definition <- configuration
+                .agent(id)
+                .map(value =>
+                  scalamodeOverride.fold(value)(executor =>
+                    value.copy(scalamodeExecution = executor.executionEnvironment)
+                  )
+                )
+              entry <- configuredAgentNow(id, definition, scalamodeOverride)
               adapter = entry._1
               filesystem = entry._2
               base = functionsFor(filesystem)
@@ -256,11 +291,15 @@ final class AgentCatalog[-R] private (
                 case configured: HasAgentCapabilities => Chunk(configured.capabilities)
                 case _                                => Chunk.empty
               }
+              executor <- scalamodeOverride.fold(scalamodeExecutor(definition.scalamodeExecution))(ZIO.succeed(_))
               wired <- ToolWiringResolver.resolve(
                 id,
                 context.copy(systemPrompt = settings.fold("")(_.systemPrompt)),
                 base,
-                adapter.toolWirings,
+                tools =>
+                  adapter
+                    .toolWirings(tools)
+                    .flatMap(AgentToolWirings.withExecutionEnvironment(definition.scalamodeExecution, executor)),
                 selected.capabilities,
                 Chunk(definition.capabilities) ++ adapterPolicies
               )
@@ -286,7 +325,9 @@ final class AgentCatalog[-R] private (
                 definition.providerIds.headOption,
                 settings
               )
-              _ <- ZIO.succeed { resolvedAgents = resolvedAgents.updated(id, resolved) }
+              _ <- ZIO.when(scalamodeOverride.isEmpty)(ZIO.succeed {
+                resolvedAgents = resolvedAgents.updated(id, resolved)
+              })
             } yield resolved
         }
       }
@@ -358,10 +399,19 @@ final class AgentCatalog[-R] private (
       }
     } yield provider
 
+  def scalamodeExecutor(selected: ScalaExecutionEnvironment): IO[YallmoError, ScalaExecutor] =
+    ZIO
+      .fromOption(selected match {
+        case ScalaExecutionEnvironment.JsNode => scalaJsExecutor
+        case _                                => scalaCodeExecutor.forEnvironment(selected)
+      })
+      .orElseFail(YallmoError.InvalidConfig(s"Scalamode environment ${selected.wire} is unavailable; no fallback"))
+
   private def initializeAgent(
       id: AgentId,
       definition: AgentConfig,
-      filesystem: Option[FileSystem]
+      filesystem: Option[FileSystem],
+      executor: ScalaExecutor
   ): IO[YallmoError, Agent[Any]] =
     definition.agentType match {
       case "OAIAgent" => // TODO make it type safe
@@ -381,7 +431,7 @@ final class AgentCatalog[-R] private (
                 new ChatGPTAgent(
                   id,
                   connection,
-                  scalaCodeExecutor = scalaCodeExecutor,
+                  scalaCodeExecutor = executor,
                   filesystem = filesystem.orElse(workspaceFilesystem),
                   filesystemWrite = if filesystem.nonEmpty then filesystem else workspaceFilesystemWrite
                 )
@@ -402,7 +452,7 @@ final class AgentCatalog[-R] private (
                 new ChatGPTAgent(
                   id,
                   connection,
-                  scalaCodeExecutor = scalaCodeExecutor,
+                  scalaCodeExecutor = executor,
                   filesystem = filesystem.orElse(workspaceFilesystem),
                   filesystemWrite = if filesystem.nonEmpty then filesystem else workspaceFilesystemWrite
                 )
@@ -523,9 +573,10 @@ object AgentCatalog {
       context: StaticContext[Any] = StaticContext[Any](""),
       functionsFor: Option[FsRead] => Chunk[AgentFunction[Any]] = _ => Chunk.empty,
       readBlob: BlobId => IO[YallmoError, Blob] = Blob.unavailable,
-      scalaCodeExecutor: ScalaCodeExecutor = ScalaCodeExecutors.make(),
+      scalaCodeExecutor: ScalaExecutor = ScalaCodeExecutors.make(),
       workspaceFilesystem: Option[FsRead] = None,
-      workspaceFilesystemWrite: Option[FsWrite] = None
+      workspaceFilesystemWrite: Option[FsWrite] = None,
+      scalaJsExecutor: Option[ScalaExecutor] = None
   ): ZIO[Client, YallmoError, AgentCatalog[R]] =
     for {
       client <- ZIO.service[Client]
@@ -538,7 +589,8 @@ object AgentCatalog {
         readBlob,
         scalaCodeExecutor,
         workspaceFilesystem,
-        workspaceFilesystemWrite
+        workspaceFilesystemWrite,
+        scalaJsExecutor
       )
     } yield instances
 
@@ -561,9 +613,10 @@ object AgentCatalog {
       context: StaticContext[Any] = StaticContext[Any](""),
       functionsFor: Option[FsRead] => Chunk[AgentFunction[Any]] = _ => Chunk.empty,
       readBlob: BlobId => IO[YallmoError, Blob] = Blob.unavailable,
-      scalaCodeExecutor: ScalaCodeExecutor = ScalaCodeExecutors.make(),
+      scalaCodeExecutor: ScalaExecutor = ScalaCodeExecutors.make(),
       workspaceFilesystem: Option[FsRead] = None,
-      workspaceFilesystemWrite: Option[FsWrite] = None
+      workspaceFilesystemWrite: Option[FsWrite] = None,
+      scalaJsExecutor: Option[ScalaExecutor] = None
   ): IO[YallmoError, AgentCatalog[R]] =
     for {
       definitions <- configuration.agents
@@ -579,7 +632,8 @@ object AgentCatalog {
       readBlob,
       scalaCodeExecutor,
       workspaceFilesystem,
-      workspaceFilesystemWrite
+      workspaceFilesystemWrite,
+      scalaJsExecutor
     )
 
   private def validateAgentIds[R](configuredIds: Set[AgentId], agents: Chunk[Agent[R]]): Either[YallmoError, Unit] = {

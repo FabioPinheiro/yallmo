@@ -42,6 +42,15 @@ agents:
     config:
       model: ai/gemma4:E4B
       systemPrompt: You are Gemma, a concise assistant.
+  Ananse:
+    agentType: ChatGPTAgent
+    scalamodeExecution: jvm-unrestricted
+    providerIds:
+    - sbx-openai
+    config:
+      model: gpt-6.1-sol
+      systemPrompt: You are Ananse, a concise assistant with full access to the machine.
+      thinkingLevel: high
   sol:
     agentType: ChatGPTAgent
     providerIds:

@@ -1,5 +1,7 @@
 package fmgp.yallmo.server.jsonrpc
 
+import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
+
 import fmgp.yallmo.tool.{
   FunctionKey,
   FunctionToolDefinition,
@@ -85,11 +87,13 @@ final class YallmoProtocolSuite extends FunSuite {
     val expected = s"""{"agentId":${agentId.toJson},"input":${message.toJson},"actingAgentId":${agentId.toJson}}"""
     assertEquals(legacy.toJson, expected)
     assertEquals(expected.fromJson[AgentsInvoke.Params], Right(legacy))
-    assertEquals(ScalamodeExecution.JsNode.toJson, "\"js-node\"")
-    assertEquals(ScalamodeExecution.JVM.toJson, "\"jvm\"")
+    assertEquals(ScalaExecutionEnvironment.JsNode.toJson, "\"js-node\"")
+    assertEquals(ScalaExecutionEnvironment.Jvm.toJson, "\"jvm\"")
     for value <- List("js", "js-pure", "js-browser") do
-      assert(value.toJson.fromJson[ScalamodeExecution].left.toOption.get.contains("jvm or js-node"))
-    for mode <- ScalamodeExecution.values do {
+      assert(
+        value.toJson.fromJson[ScalaExecutionEnvironment].left.toOption.get.contains("jvm, js-node or jvm-unrestricted")
+      )
+    for mode <- ScalaExecutionEnvironment.values do {
       val params = legacy.copy(scalamodeExecution = Some(mode))
       assertEquals(params.toJson.fromJson[AgentsInvoke.Params], Right(params))
       assertEquals(params.toJson.fromJson[AgentsInvoke.Params].toOption.get.input, message)
@@ -102,7 +106,7 @@ final class YallmoProtocolSuite extends FunSuite {
         .left
         .toOption
         .get
-        .contains("jvm or js-node")
+        .contains("jvm, js-node or jvm-unrestricted")
     )
     assert((expected.dropRight(1) + """, "extra":true}""").fromJson[AgentsInvoke.Params].isLeft)
     assertEquals(

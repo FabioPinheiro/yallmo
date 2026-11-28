@@ -1,7 +1,8 @@
 package fmgp.yallmo.orchestration
 
 import fmgp.yallmo.skill.ReadSkillTool
-import fmgp.yallmo.tool.scalamode.{ScalaCodeExecutor, ScalamodeFunction}
+import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
+import fmgp.yallmo.tool.scalamode.{ScalamodeFunction, ScalaExecutionEnvironment}
 import fmgp.yallmo.tool.{
   FunctionCall,
   FunctionCallId,
@@ -76,7 +77,7 @@ final class AgentRunner[R](
       staticContext: StaticContext[R],
       budget: AgentBudget,
       resolved: Boolean,
-      scalamodeExecutor: Option[ScalaCodeExecutor] = None
+      scalamodeExecutor: Option[ScalaExecutor] = None
   ): AgentInvocation[R] =
     new AgentInvocation[R] {
       override val agentId: AgentId = agent.id
@@ -255,7 +256,7 @@ final class AgentRunner[R](
       agent: AgentInstance[R],
       functionCall: FunctionCall,
       staticContext: StaticContext[R],
-      scalamodeExecutor: Option[ScalaCodeExecutor] = None
+      scalamodeExecutor: Option[ScalaExecutor] = None
   ): ZIO[R, YallmoError, MessagePayload] = {
     val call = ExternalFunctionCall(functionCall.name, functionCall.argumentsJson, Some(functionCall.id))
     val execute =
@@ -280,11 +281,15 @@ final class AgentRunner[R](
                   }
                 case Some(executor) =>
                   ZIO
-                    .fromOption(ScalamodeFunction.from(function).flatMap(_.withExecutor(executor)))
+                    .fromOption(
+                      ScalamodeFunction
+                        .from(function)
+                        .flatMap(_.withExecutionEnvironment(executor.executionEnvironment, executor))
+                    )
                     .orElseFail(
                       YallmoError.ToolExecutionFailed(
                         call.functionKey,
-                        "Selected Scalamode implementation does not support executor rebinding; use JVM",
+                        "Selected Scalamode implementation does not support execution environment selection",
                         new UnsupportedOperationException("executor rebinding unsupported")
                       )
                     )
@@ -293,13 +298,22 @@ final class AgentRunner[R](
             }
         )
 
+    val selected = scalamodeExecutor
+      .map(_.executionEnvironment)
+      .orElse(
+        functions.get(call.functionKey).flatMap(ScalamodeFunction.from).flatMap(_.executionEnvironment)
+      )
     execute.fold(
-      error => toolMessage(functionCall, ExternalFunctionResult(toolErrorOutput(error))),
-      output => toolMessage(functionCall, output)
+      error => toolMessage(functionCall, ExternalFunctionResult(toolErrorOutput(error)), selected),
+      output => toolMessage(functionCall, output, selected)
     )
   }
 
-  private def toolMessage(call: FunctionCall, result: ExternalFunctionResult): MessagePayload = {
+  private def toolMessage(
+      call: FunctionCall,
+      result: ExternalFunctionResult,
+      selected: Option[ScalaExecutionEnvironment]
+  ): MessagePayload = {
     val output = if call.name == FunctionKey.scalamode then
       result match {
         case value: ExternalFunctionResult.ScalaMode =>
@@ -312,10 +326,11 @@ final class AgentRunner[R](
             value.compilationTime,
             value.executionTime,
             value.totalTime,
-            value.executionSetupTime
+            value.executionSetupTime,
+            value.executionEnvironment
           )
         case ExternalFunctionResult.Generic(text) =>
-          ScalaModeOutput(call.id, ScalaModeResult.Executed(text), exitCode = 1)
+          ScalaModeOutput(call.id, ScalaModeResult.Executed(text), exitCode = 1, executionEnvironment = selected)
       }
     else FunctionGenericOutput(call.id, call.name, result.text)
     MessagePayload.ToolOutput(output)
@@ -342,7 +357,7 @@ object AgentRunner {
     new AgentRunner[Any](agent.functions.map(tool => tool.definition.name -> tool).toMap)
       .executionWithContext(requestProgram(agent.program), agent.context, AgentBudget.default, resolved = true)
 
-  def invocation(agent: ResolvedAgent, scalamodeExecutor: Option[ScalaCodeExecutor] = None): AgentInvocation[Any] =
+  def invocation(agent: ResolvedAgent, scalamodeExecutor: Option[ScalaExecutor] = None): AgentInvocation[Any] =
     new AgentRunner[Any](agent.functions.map(tool => tool.definition.name -> tool).toMap)
       .invocationWithContext(agent.program, agent.context, AgentBudget.default, resolved = true, scalamodeExecutor)
 

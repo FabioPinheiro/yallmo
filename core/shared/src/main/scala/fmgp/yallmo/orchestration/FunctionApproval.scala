@@ -1,6 +1,7 @@
 package fmgp.yallmo.orchestration
 
-import fmgp.yallmo.tool.scalamode.{ScalaCodeExecutor, ScalamodeFunction}
+import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
+import fmgp.yallmo.tool.scalamode.{ScalamodeFunction, ScalaExecutionEnvironment}
 import fmgp.yallmo.model.YallmoError
 import fmgp.yallmo.tool.FunctionToolDefinition
 
@@ -36,10 +37,15 @@ object FunctionApproval {
   ): ScalamodeFunction[R] = new ScalamodeFunction[R] {
     override val definition: FunctionToolDefinition = tool.definition
 
+    override def executionEnvironment = tool.executionEnvironment
+
     override def bindDefaultScalamode(binding: ScalamodeFunction.DefaultBinding): Option[ScalamodeFunction[R]] =
       tool.bindDefaultScalamode(binding).map(guardScalamode(_, approval))
 
-    override def withExecutor(executor: ScalaCodeExecutor) =
+    override def withExecutionEnvironment(selected: ScalaExecutionEnvironment, executor: ScalaExecutor) =
+      tool.withExecutionEnvironment(selected, executor).map(guardScalamode(_, approval))
+
+    override def withExecutor(executor: ScalaExecutor) =
       tool.withExecutor(executor).map(guardScalamode(_, approval))
 
     override def execute(call: ExternalFunctionCall): ZIO[R, YallmoError, ExternalFunctionResult] =

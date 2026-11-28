@@ -1,15 +1,10 @@
 package fmgp.yallmo.provider.openai
 
+import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
 import fmgp.yallmo.orchestration.config.OAuthCredentialsConfig
 import fmgp.yallmo.model.{AgentId, MessagePayload}
 import fmgp.yallmo.tool.FunctionGenericOutput
-import fmgp.yallmo.tool.scalamode.{
-  HelloWorldService,
-  ScalaCodeExecutor,
-  ScalaTool,
-  ScalamodeService,
-  ScalamodeToolDefinition
-}
+import fmgp.yallmo.tool.scalamode.{HelloWorldService, ScalamodeTool, ScalamodeService, ScalamodeToolDefinition}
 import fmgp.yallmo.orchestration.{AgentFunction, AgentTool, ExternalFunctionCall, ExternalFunctionResult, ToolWiring}
 import fmgp.yallmo.model.llm.{AgentTurnRequest, LlmStopReason, ProviderGenerateOptions}
 import munit.FunSuite
@@ -427,7 +422,7 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
             )
         )
         provider <- OpenAiCodexClient.make(Some(inferenceCredentials)).provideEnvironment(ZEnvironment(client))
-        executor: ScalaCodeExecutor = new ScalaCodeExecutor with fmgp.yallmo.tool.scalamode.ScalaCodeExecutorServices {
+        executor: ScalaExecutor = new ScalaExecutor with fmgp.yallmo.tool.scalamode.ScalaCodeExecutorServices {
           def isAvailable = ZIO.succeed(true)
           def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
             ZIO.dieMessage("Expected service execution")
@@ -443,7 +438,7 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
             ExternalFunctionResult.ScalaMode(fmgp.yallmo.tool.ScalaModeResult.Executed("Hello world"))
           }
         }
-        original = AgentFunction.provideEnvironment(new ScalaTool(), ZEnvironment(executor))
+        original = AgentFunction.provideEnvironment(new ScalamodeTool(), ZEnvironment(executor))
         base = Seq(AgentTool(ScalamodeToolDefinition, Chunk(original)))
         defaultAgent = new ChatGPTAgent(AgentId("default"), provider, scalaCodeExecutor = executor)
         compositions <- Ref.make(0)

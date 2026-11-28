@@ -1,5 +1,9 @@
 package fmgp.yallmo.tool.scalamode
 
+import fmgp.yallmo.tool.scalamode.execution.*
+import fmgp.yallmo.tool.scalamode.executeWithServices
+import fmgp.yallmo.tool.scalamode.{AgentToolWirings, FilesystemService, HelloWorldService, ScalamodeService}
+
 import fmgp.rpc.RpcWebSocket
 import fmgp.yallmo.fs.FileSystem
 import fmgp.yallmo.orchestration.*
@@ -24,7 +28,7 @@ final class ScalaJsServiceParitySuite extends FunSuite {
     ).forall(sys.env.contains),
     "Set pinned compiler/Node/reviewed JS root and explicit cross-published test service artifact"
   )
-  private def node: ZIO[Scope, Throwable, ScalaCodeExecutor] = ScalaCodeExecutors.node(
+  private def node: ZIO[Scope, Throwable, ScalaExecutor] = ScalaCodeExecutors.node(
     ScalaCodeExecutorNodeFixtures.realArtifacts,
     sys.env("YALLMO_TEST_SCALA_CLI"),
     ScalaCodeExecutorNodeFixtures.realNode

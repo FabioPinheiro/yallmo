@@ -1,6 +1,7 @@
 package fmgp.yallmo.server.application
 
-import fmgp.yallmo.tool.scalamode.{ScalaCodeExecutor, ScalaTool, ScalamodeToolDefinition}
+import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
+import fmgp.yallmo.tool.scalamode.{ScalamodeTool, ScalamodeToolDefinition}
 
 import fmgp.yallmo.tool.*
 
@@ -235,7 +236,7 @@ final class ApplicationToolsSuite extends FunSuite {
           calls <- services.calls.get
         } yield (scala.definition, result, calls)
       }
-      assertEquals(definition, ScalaTool.definition)
+      assertEquals(definition, ScalamodeTool.definition)
       assertEquals(result.text, "fake output")
       assert(calls.contains("scala:(1 to 10).sum"))
     }
@@ -424,7 +425,7 @@ final class ApplicationToolsSuite extends FunSuite {
       def unstagedDiff(path: Path): IO[GitError, CommandOutput] = execution(s"git.unstaged:$path")
       def stagedDiff(path: Path): IO[GitError, CommandOutput] = execution(s"git.staged:$path")
     }
-    val compiler = new ScalaCodeExecutor {
+    val compiler = new ScalaExecutor {
       def isAvailable: UIO[Boolean] = record("scala.available").as(scala)
       def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String])
           : Task[ExternalFunctionResult.ScalaMode] = {

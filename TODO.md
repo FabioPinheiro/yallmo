@@ -19,6 +19,8 @@ Implemented plan records now live in `lixo/completed/`; moving them does not clo
 - [x] Rename web harness package to `fmgp.yallmo.webharness`
 - [x] Review ServerApplication graceful-shutdown See https://zio.dev/reference/core/zioapp#graceful-shutdown-timeout
 - [ ] [Local RAG demo](RAG.md)
+- [x] Flatten Scala execution packages under fmgp.yallmo.tool.scalamode
+- [ ] Reorganize imports order
 
 ### REPL
 

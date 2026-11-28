@@ -1,8 +1,9 @@
 package fmgp.yallmo.webharness
 
+import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
+
 import com.raquo.laminar.api.L.*
 import fmgp.yallmo.model.AgentId
-import fmgp.yallmo.server.protocol.YallmoProtocol.ScalamodeExecution
 
 private[webharness] object ScalamodeView {
   def apply(model: ScalamodeModel, selectedAgent: Signal[Option[AgentId]]): HtmlElement = {
@@ -32,10 +33,15 @@ private[webharness] object ScalamodeView {
         select(
           idAttr := "scalamode-execution",
           aria.label := "Scalamode execution",
-          value <-- state.map(_.execution.wire),
+          value <-- state.map(_.execution.fold("agent")(_.wire)),
           disabled <-- state.map(s => !s.enabled || s.pending || s.branchBusy),
-          onChange.mapToValue --> (value => ScalamodeExecution.values.find(_.wire == value).foreach(model.execution)),
-          option(value := "jvm", "JVM — selected agent binding"),
+          onChange.mapToValue --> (value =>
+            if value == "agent" then model.useAgentConfiguration()
+            else ScalaExecutionEnvironment.values.find(_.wire == value).foreach(model.execution)
+          ),
+          option(value := "agent", "Use agent configuration"),
+          option(value := "jvm", "Checked JVM"),
+          option(value := "jvm-unrestricted", "Unrestricted JVM — server OS-user authority"),
           option(
             value := "js-node",
             disabled <-- state.map(s => !s.jsNodeAvailable),
@@ -43,10 +49,22 @@ private[webharness] object ScalamodeView {
           )
         )
       ),
+      p(
+        cls := "muted",
+        child.text <-- state.map(_.execution match {
+          case Some(ScalaExecutionEnvironment.JvmUnrestricted) =>
+            "Ordinary JVM with real import zio.*; use Console.printLine. Direct filesystem, network, process and inherited environment access use the server OS user's authority. Not a sandbox. Bound RPC services and approval are preserved."
+          case Some(ScalaExecutionEnvironment.JsNode) =>
+            "Checked Scala.js / Node with the restricted ScalaToolApi facade and reviewed Scala.js dependencies."
+          case Some(ScalaExecutionEnvironment.Jvm) => "Checked JVM with the restricted ScalaToolApi facade."
+          case None                                =>
+            "Uses the selected agent's configured execution environment, imports and bound services. See its effective tool definition in Agent tools."
+        })
+      ),
       p(cls := "muted", child.text <-- state.map(_.jsReason)),
       p(
         cls := "muted",
-        hidden <-- state.map(_.execution != ScalamodeExecution.JsNode),
+        hidden <-- state.map(!_.execution.contains(ScalaExecutionEnvironment.JsNode)),
         "Selected-agent services, rooted permissions, original limits and approval are preserved. Custom functions must opt in to executor rebinding and provide reviewed Scala.js products. Server-scoped incremental linker; cold first link, fresh Node process on every Run. No runtime state is retained."
       ),
       div(
@@ -69,10 +87,7 @@ private[webharness] object ScalamodeView {
             h2(result.title),
             p(
               cls := "muted",
-              result.execution match {
-                case ScalamodeExecution.JVM    => "JVM — selected agent binding"
-                case ScalamodeExecution.JsNode => "Scala.js / Node — selected-agent services (retained linker)"
-              }
+              result.execution.fold("Unknown environment (legacy output)")(_.wire)
             ),
             result.fields match {
               case Some(fields) =>

@@ -1,6 +1,6 @@
 package fmgp.yallmo.server.application
 
-import fmgp.yallmo.tool.scalamode.ScalaCodeExecutors
+import fmgp.yallmo.tool.scalamode.execution.ScalaCodeExecutors
 import java.io.{ByteArrayInputStream, IOException, InputStream, UncheckedIOException}
 import java.net.URLClassLoader
 import java.nio.file.{Files, Path}
@@ -50,7 +50,6 @@ final class BundledJsArtifactsSuite extends FunSuite {
         "scalajs-linker_3-1.22.0.jar",
         "scalajs-linker-interface_3-1.22.0.jar",
         "scalajs-ir_3-1.22.0.jar",
-        "closure-compiler-v20220202.jar",
         "scala-parallel-collections_3-1.2.0.jar",
         "scalajs-logging_3-1.2.0.jar"
       )
@@ -99,13 +98,20 @@ final class BundledJsArtifactsSuite extends FunSuite {
       assertEquals(entries, BundledJsArtifacts.resourceNames.toSet)
     }
     Using.resource(new URLClassLoader(Array(file.toURI.toURL), null)) { loader =>
-      checkTooling(loader.getResourceAsStream)
       val root = run(ZIO.scoped {
         BundledJsArtifacts
           .stage(loader.getResourceAsStream)
           .tap(root => ZIO.attempt(checkContents(root, loader.getResourceAsStream)))
       })
       assert(!Files.exists(root))
+    }
+  }
+
+  test("actual packaged core JAR contains the allowlisted linker tooling without a parent classpath") {
+    assume(sys.env.contains("YALLMO_TEST_CORE_JAR"), "Set YALLMO_TEST_CORE_JAR to core / Compile / packageBin")
+    val file = Path.of(sys.env("YALLMO_TEST_CORE_JAR")).toFile
+    Using.resource(new URLClassLoader(Array(file.toURI.toURL), null)) { loader =>
+      checkTooling(loader.getResourceAsStream)
     }
   }
 
@@ -120,7 +126,7 @@ final class BundledJsArtifactsSuite extends FunSuite {
     assert(names.exists(_.contains("scala3-library_3-3.10.1.jar")))
     assert(
       !names.exists(name =>
-        List("yallmo-core", "yallmo-server", "yallmo-model", "yallmo-scalacode-api", "-tests").exists(name.contains)
+        List("yallmo-core", "yallmo-server", "yallmo-model", "yallmo-scalamode", "-tests").exists(name.contains)
       )
     )
     names.foreach(name =>
@@ -129,7 +135,7 @@ final class BundledJsArtifactsSuite extends FunSuite {
     run(ZIO.scoped {
       for {
         root <- BundledJsArtifacts.stage()
-        failure <- fmgp.yallmo.tool.scalamode.ScalaJsCompiler
+        failure <- fmgp.yallmo.tool.scalamode.execution.ScalaJsCompiler
           .makeWithToolingResources(
             BundledJsArtifacts.artifactNames.map(root.resolve),
             _ => null

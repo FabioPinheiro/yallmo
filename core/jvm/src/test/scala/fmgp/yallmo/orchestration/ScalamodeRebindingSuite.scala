@@ -1,27 +1,58 @@
 package fmgp.yallmo.orchestration
 
+import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
 import fmgp.yallmo.model.YallmoError
 import fmgp.yallmo.tool.*
-import fmgp.yallmo.tool.scalamode.*
+import fmgp.yallmo.tool.scalamode.{
+  ScalaExecutionEnvironment,
+  AgentToolWirings,
+  HelloWorldService,
+  ScalaCodeExecutorServices,
+  ScalamodeFunction,
+  ScalamodeService,
+  ScalamodeTool
+}
 import munit.FunSuite
 import zio.*
 
 final class ScalamodeRebindingSuite extends FunSuite {
   private def run[A](effect: ZIO[Any, Any, A]): A =
     Unsafe.unsafe { unsafe ?=> Runtime.default.unsafe.run(effect).getOrThrowFiberFailure() }
-  private val executor = new ScalaCodeExecutor {
+  private val executor = new ScalaExecutor {
     def isAvailable = ZIO.succeed(true)
     def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
       ZIO.dieMessage("Approval must prevent execution")
   }
   private def tool(key: ToolKey, function: AgentFunction[Any]) =
     AgentTool(ToolDefinition(key, Set(function.definition)), Chunk(function))
+  test("explicit environment selection reaches approval with the effective definition before any effects") {
+    val selected = ScalaExecutionEnvironment.JvmUnrestricted
+    var observed: Option[FunctionToolDefinition] = None
+    val approval = new FunctionApproval[ScalaExecutor] {
+      def approve(definition: FunctionToolDefinition, call: ExternalFunctionCall) = ZIO.suspendSucceed {
+        observed = Some(definition)
+        ZIO.fail(YallmoError.InvalidToolArguments(call.functionKey, "denied before compiler or service"))
+      }
+    }
+    val original = FunctionApproval.guard(ScalamodeTool.withServices(HelloWorldService), approval)
+    val provided =
+      ScalamodeFunction.provideEnvironment(ScalamodeFunction.from(original).get, ZEnvironment[ScalaExecutor](executor))
+    val overrideFunction = provided.withExecutionEnvironment(selected, executor).get
+    val result = run(overrideFunction.execute(ExternalFunctionCall(FunctionKey.scalamode, """{"code":"42"}""")).either)
+    assert(result.isLeft)
+    assertEquals(observed, Some(overrideFunction.definition))
+    assert(observed.get.description.contains("real zio.*"))
+    assertEquals(overrideFunction.executionEnvironment, Some(selected))
+    assertEquals(overrideFunction.definition.scalamode.get.services, HelloWorldService.inspections)
+    assertEquals(provided.executionEnvironment, Some(ScalaExecutionEnvironment.Jvm))
+  }
+
   test("default wiring retains approval around a built-in after rebinding") {
-    val approval = new FunctionApproval[ScalaCodeExecutor] {
+    val approval = new FunctionApproval[ScalaExecutor] {
       def approve(definition: FunctionToolDefinition, call: ExternalFunctionCall) =
         ZIO.fail(YallmoError.InvalidToolArguments(call.functionKey, "approval denied"))
     }
-    val guarded = FunctionApproval.guard(new ScalaTool(), approval)
+    val guarded = FunctionApproval.guard(new ScalamodeTool(), approval)
     val bound = AgentFunction.provideEnvironment(guarded, ZEnvironment(executor))
     val wired = run(AgentToolWirings.withDefaults(executor)(Seq(tool(ToolKey.Scalamode, bound))))
     assertEquals(wired.head.functions.head.definition.scalamode.get.services, List(HelloWorldService.inspection))
@@ -41,7 +72,7 @@ final class ScalamodeRebindingSuite extends FunSuite {
   }
 
   test("approval outside an environment wrapper survives rebinding on both execution paths") {
-    val bound = AgentFunction.provideEnvironment(new ScalaTool(), ZEnvironment(executor))
+    val bound = AgentFunction.provideEnvironment(new ScalamodeTool(), ZEnvironment(executor))
     val approval = new FunctionApproval[Any] {
       def approve(definition: FunctionToolDefinition, call: ExternalFunctionCall) =
         ZIO.fail(YallmoError.InvalidToolArguments(call.functionKey, "approval denied"))
@@ -60,7 +91,7 @@ final class ScalamodeRebindingSuite extends FunSuite {
   test("approved service-bound execution is guarded exactly once after repeated executor and environment rebinding") {
     var approvals = 0
     var executions = 0
-    val capable = new ScalaCodeExecutor with ScalaCodeExecutorServices {
+    val capable = new ScalaExecutor with ScalaCodeExecutorServices {
       def isAvailable = ZIO.succeed(true)
       def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
         ZIO.dieMessage("No service stripping")
@@ -76,11 +107,11 @@ final class ScalamodeRebindingSuite extends FunSuite {
         ExternalFunctionResult.ScalaMode(ScalaModeResult.Executed(code))
       }
     }
-    val approval = new FunctionApproval[ScalaCodeExecutor] {
+    val approval = new FunctionApproval[ScalaExecutor] {
       def approve(definition: FunctionToolDefinition, call: ExternalFunctionCall) = ZIO.succeed { approvals += 1 }
     }
-    val guarded = FunctionApproval.guard(ScalaTool.withServices(HelloWorldService), approval)
-    val provided = AgentFunction.provideEnvironment(guarded, ZEnvironment[ScalaCodeExecutor](capable))
+    val guarded = FunctionApproval.guard(ScalamodeTool.withServices(HelloWorldService), approval)
+    val provided = AgentFunction.provideEnvironment(guarded, ZEnvironment[ScalaExecutor](capable))
     val rebound = ScalamodeFunction.from(provided).get.withExecutor(capable).get.withExecutor(capable).get
     run(rebound.execute(ExternalFunctionCall(FunctionKey.scalamode, """{"code":"hello.helloWorld"}""")))
     assertEquals(rebound.definition, provided.definition)
@@ -90,7 +121,7 @@ final class ScalamodeRebindingSuite extends FunSuite {
 
   test("approval does not promote an opaque function to integrated Scalamode") {
     val opaque = new AgentFunction[Any] {
-      val definition = ScalaTool.definition
+      val definition = ScalamodeTool.definition
       def execute(call: ExternalFunctionCall) = ZIO.succeed(ExternalFunctionResult("custom"))
     }
     val approval = new FunctionApproval[Any] {
@@ -105,7 +136,8 @@ final class ScalamodeRebindingSuite extends FunSuite {
 
   test("default filesystem execution and rebinding retain original limits, dependency grants and service identity") {
     val fs = run(fmgp.yallmo.fs.FileSystem.open("."))
-    val builtin = AgentFunction.provideEnvironment(new ScalaTool(7.seconds, 1234, Seq.empty), ZEnvironment(executor))
+    val builtin =
+      AgentFunction.provideEnvironment(new ScalamodeTool(7.seconds, 1234, Seq.empty), ZEnvironment(executor))
     val read = new AgentFunction[Any] {
       val definition = FilesystemToolDefinition.ReadFileDefinition
       def execute(call: ExternalFunctionCall) = ZIO.dieMessage("No service execution")
@@ -119,7 +151,7 @@ final class ScalamodeRebindingSuite extends FunSuite {
       AgentTool(ToolDefinition(ToolKey.Filesystem, Set(read.definition, list.definition)), Chunk(read, list))
     )
     var original: Option[ScalamodeService] = None
-    val alternate = new ScalaCodeExecutor with ScalaCodeExecutorServices {
+    val alternate = new ScalaExecutor with ScalaCodeExecutorServices {
       def isAvailable = ZIO.succeed(true)
       def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
         ZIO.dieMessage("Services must not be stripped")

@@ -1,5 +1,7 @@
 package fmgp.yallmo.orchestration
 
+import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
+
 import fmgp.yallmo.tool.{FunctionCallId, FunctionKey, FunctionToolDefinition, ScalaModeResult, ToolDefinition}
 
 import fmgp.yallmo.model.YallmoError
@@ -76,7 +78,8 @@ object ExternalFunctionResult {
       compilationTime: Long = 0L,
       executionTime: Long = 0L,
       totalTime: Long = 0L,
-      executionSetupTime: Option[Long] = None
+      executionSetupTime: Option[Long] = None,
+      executionEnvironment: Option[ScalaExecutionEnvironment] = None
   ) extends ExternalFunctionResult {
     def output: String = result.output
     def text: String = output

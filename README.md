@@ -114,7 +114,7 @@ and runtime state does not persist.
 The first link and links after a reset are slower. Compilation timing includes linking; execution timing includes
 Node initialization/bootstrap and cleanup, not just evaluation (`executionSetupTime`, when present, is a subset).
 
-Trusted startup extracts four bundled, reviewed JS API products (`scalacode-api`, `model`, `filesystem`, `rpc`) and
+Trusted startup extracts four bundled, reviewed JS API products (`scalamode`, `model`, `filesystem`, `rpc`) and
 isolated linker tooling into server-owned scoped temporary storage, cleaned up at shutdown. Durable `--storage`
 remains application data, not a compiler/artifact root. There are no `--scalamode-js-root` or `--scalamode-node`
 executable configuration options: `node` and `scala-cli` must be on PATH, and the pinned compiler and dependency
@@ -122,7 +122,7 @@ caches must be provisioned for offline use. Bundling the reviewed APIs does **no
 Use the normal server startup described in [Setup and running](docs/HOW_TO_RUN.md).
 
 See the [Scalamode tool contract](docs/tools/TOOL-SCALA-SCRIPT.md) and
-[reviewed API and host boundaries](scalacode-api/README-SCALACODE.md) for details.
+[reviewed API and host boundaries](scalamode/README.md) for details.
 
 ## Typed RPC
 
@@ -143,11 +143,11 @@ See the [RPC guide](rpc/README-RPC.md) for runnable examples, authentication, re
 
 ## Project layout
 
-- `model/` — JVM/JS provider-neutral models and orchestration state; owns the canonical [ScalaCodeExecutor](model/shared/src/main/scala/fmgp/yallmo/tool/scalamode/ScalaCodeExecutor.scala) contract and defaults.
+- `model/` — JVM/JS provider-neutral models and orchestration state; owns the canonical [ScalaExecutor](model/shared/src/main/scala/fmgp/yallmo/tool/scalamode/execution/ScalaExecutor.scala) contract and defaults.
 - `filesystem/` — shared rooted filesystem capabilities and JSONL helpers; JVM-only NIO implementation.
-- `scalacode-api/` — reviewed JVM/JS snippet API and optional `ScalaCodeExecutorServices` capability; depends on model/filesystem/rpc, never core/server.
+- `scalamode/` — reviewed JVM/JS snippet API and optional `ScalaCodeExecutorServices` capability; depends on model/filesystem/rpc, never core/server.
 - `scalamode-test-fixtures/` — unpublished, test-only `CrossType.Pure` project; JVM and Scala.js compile the same [`src/main/scala` fixtures](scalamode-test-fixtures/src/main/scala/fmgp/yallmo/scalacode/fixture/CompiledServices.scala). Supplies narrow custom-service artifacts for core integration tests, never production runtime dependencies.
-- `core/` — shared agent execution/configuration and in-memory storage; JVM-only providers, disk storage, process tools and RAG. `core/jvm` owns [ScalaCodeExecutors](core/jvm/src/main/scala/fmgp/yallmo/tool/scalamode/ScalaCodeExecutors.scala) and the internal `ScalaJsCompiler`, with shared invocation/program/process helpers.
+- `core/` — shared agent execution/configuration and in-memory storage; JVM-only providers, disk storage, process tools and RAG. `core/jvm` owns [ScalaCodeExecutors](core/jvm/src/main/scala/fmgp/yallmo/tool/scalamode/execution/ScalaCodeExecutors.scala) and the internal `ScalaJsCompiler`, with shared invocation/program/process helpers.
 - [linker-worker/](linker-worker/) — isolated JVM compiler/linker tooling; never evaluates submitted snippets.
 - [`rpc/`](rpc/README-RPC.md) — standalone JVM/JS typed contracts, codecs and derivation for unary/streaming RPC; shared client state with JVM zio-http and native Node WebSocket adapters; ticket registry and server stay JVM-only.
 - `protocol/` — JVM/JS JSON-RPC envelopes and application wire types; depends only on `model`.
@@ -177,7 +177,7 @@ flowchart BT
     fixtures --> scalaApi
     core --> model["model · JVM / JS"]
     core --> filesystem["filesystem · JVM / JS"]
-    core --> scalaApi["scalacode-api · JVM / JS"]
+    core --> scalaApi["scalamode · JVM / JS"]
     core --> rpc["rpc · JVM / JS"]
     scalaApi --> model
     scalaApi --> filesystem
@@ -187,9 +187,9 @@ flowchart BT
 
 This is a build graph, not a deployment diagram: the connected REPL and website communicate with a separately running
 server over JSON-RPC/WebSocket. ClientHarness is independent of the server, protocol, core and model modules.
-`scalacode-api` depends on model/filesystem/rpc, not core/server. Restricted snippets use reviewed API artifacts and
+`scalamode` depends on model/filesystem/rpc, not core/server. Restricted snippets use reviewed API artifacts and
 pinned dependencies, never the whole application classpath. JVM core packages isolated linker tooling as resources;
 the server adds the four reviewed JS API products. Bundling tooling does not make it a snippet compile/link dependency.
-The fixture project depends on `scalacode-api` and is used by core through `test->compile` only; its artifacts contain
+The fixture project depends on `scalamode` and is used by core through `test->compile` only; its artifacts contain
 reviewed helpers rather than test suites or test-framework dependencies and are not bundled into the application.
 `browser-STT-TTS/` and the shared browser-audio JavaScript are assets, not sbt modules; they are packaged by the clients/server.

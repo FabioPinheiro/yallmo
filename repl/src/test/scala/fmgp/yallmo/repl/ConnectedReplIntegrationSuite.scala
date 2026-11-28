@@ -1,7 +1,7 @@
 package fmgp.yallmo.repl
 
 import fmgp.yallmo.model.*
-import fmgp.yallmo.tool.scalamode.ScalaCodeExecutor
+import fmgp.yallmo.tool.scalamode.execution.ScalaExecutor
 import fmgp.yallmo.orchestration.*
 import fmgp.yallmo.server.{OrchestratorWSClient, OrchestratorWSServer}
 import fmgp.yallmo.repl.terminal.TerminalRepl
@@ -545,7 +545,7 @@ final class ConnectedReplIntegrationSuite extends FunSuite {
       def unstagedDiff(workspace: Path): IO[GitError, CommandOutput] = unexpected
       def stagedDiff(workspace: Path): IO[GitError, CommandOutput] = unexpected
     }
-    val scala = new ScalaCodeExecutor {
+    val scala = new ScalaExecutor {
       def isAvailable: UIO[Boolean] = ZIO.succeed(false)
       def execute(
           code: String,
@@ -555,7 +555,7 @@ final class ConnectedReplIntegrationSuite extends FunSuite {
       ): Task[ExternalFunctionResult.ScalaMode] = unexpected
     }
     ZLayer.succeed[BashExecutor](bash) ++
-      ZLayer.succeed[GitClient](git) ++ ZLayer.succeed[ScalaCodeExecutor](scala)
+      ZLayer.succeed[GitClient](git) ++ ZLayer.succeed[ScalaExecutor](scala)
   }
 
   private def fakeClient(respond: Request => Task[Response]): Client =

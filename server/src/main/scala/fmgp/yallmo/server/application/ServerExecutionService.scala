@@ -1,5 +1,7 @@
 package fmgp.yallmo.server.application
 
+import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
+
 import fmgp.yallmo.{LlmDebugCapture, LlmProviderPayloadDebug}
 import fmgp.yallmo.model.{AgentId, AudioAgent, Message, MessageId, MessagePayload, YallmoError}
 import fmgp.yallmo.model.llm.ProviderContinuation
@@ -230,7 +232,7 @@ final class ServerExecutionService private[application] (
       author: AgentId,
       agentId: AgentId,
       input: Message,
-      scalamodeExecution: Option[ScalamodeExecution] = None
+      scalamodeExecution: Option[ScalaExecutionEnvironment] = None
   ): IO[JsonRpc.Error, Message] =
     owned {
       for {
@@ -243,15 +245,19 @@ final class ServerExecutionService private[application] (
             case MessagePayload.ToolCall(call) => call.name == fmgp.yallmo.tool.FunctionKey.scalamode
             case _                             => false
           }))
-        manual <- scalamodeExecution match {
-          case Some(ScalamodeExecution.JsNode) =>
+        manual <- ZIO.foreach(scalamodeExecution) {
+          case ScalaExecutionEnvironment.JsNode =>
             ZIO
               .fromOption(application.manualJs.executor)
               .orElseFail(JsonRpc.Error(ErrorCode.Rejected, application.manualJs.capabilities.reason))
-              .map(Some(_))
-          case _ => ZIO.none
+          case selected => checked(application.scalamodeExecutor(selected))
         }
-        binding <- checked(application.resolve(agentId))
+        binding <- application.resolve(agentId, manual).catchAll {
+          case YallmoError.InvalidConfig(message)
+              if manual.nonEmpty && message == "Selected Scalamode implementation does not support execution environment selection" =>
+            ZIO.fail(JsonRpc.Error(ErrorCode.Rejected, message))
+          case error => checked(ZIO.fail(error))
+        }
         _ <- ZIO
           .fail(JsonRpc.Error(ErrorCode.Rejected, "Selected agent does not support audio input"))
           .when(

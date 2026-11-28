@@ -65,7 +65,7 @@ object IncrementalLinkerWorker {
             cached <- files.cached(containers._1)
             report <- linker.link(
               cached,
-              Seq(ModuleInitializer.mainMethodWithArgs("ScalaToolMain", "main")),
+              Seq(ModuleInitializer.mainMethodWithArgs("ScalamodeMain", "main")),
               PathOutputDirectory(root.resolve("linked")),
               logger
             )
@@ -85,7 +85,7 @@ object IncrementalLinkerWorker {
           .trim
           .split(java.io.File.pathSeparator)
           .iterator
-          .map(Path.of(_).resolve("ScalaToolSnippet$.sjsir"))
+          .map(Path.of(_).resolve("ScalamodeSnippet$.sjsir"))
           .find(Files.isRegularFile(_))
           .map(path =>
             java.security.MessageDigest

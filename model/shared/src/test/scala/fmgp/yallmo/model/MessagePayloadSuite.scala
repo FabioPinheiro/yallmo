@@ -1,5 +1,6 @@
 package fmgp.yallmo.model
 
+import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 import fmgp.yallmo.tool.{
   BashToolDefinition,
   FunctionCall,
@@ -53,7 +54,8 @@ final class MessagePayloadSuite extends FunSuite {
       compilationTime = 1200L,
       executionTime = 250L,
       totalTime = 1500L,
-      executionSetupTime = Some(100L)
+      executionSetupTime = Some(100L),
+      executionEnvironment = Some(ScalaExecutionEnvironment.JvmUnrestricted)
     )
     val json = output.toJson
     assertEquals(json.fromJson[ScalaModeOutput], Right(output))
@@ -65,6 +67,7 @@ final class MessagePayloadSuite extends FunSuite {
     assert(json.contains("\"executionTime\":250"))
     assert(json.contains("\"totalTime\":1500"))
     assert(json.contains("\"executionSetupTime\":100"))
+    assert(json.contains("\"executionEnvironment\":\"jvm-unrestricted\""))
     assert(!json.contains("\"output\""))
     assert(!json.contains("ScalaModeOutput"))
     assertEquals(
@@ -80,6 +83,7 @@ final class MessagePayloadSuite extends FunSuite {
       Right(ScalaModeOutput(callId, ScalaModeResult.Executed("42")))
     )
     assertEquals(json.fromJson[ScalaModeOutput].toOption.get.executionSetupTime, None)
+    assertEquals(json.fromJson[ScalaModeOutput].toOption.get.executionEnvironment, None)
     assert(!ScalaModeOutput(callId, ScalaModeResult.Executed("42")).toJson.contains("executionSetupTime"))
   }
 

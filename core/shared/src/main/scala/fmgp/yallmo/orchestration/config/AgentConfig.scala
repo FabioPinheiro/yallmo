@@ -1,6 +1,7 @@
 package fmgp.yallmo.orchestration.config
 
-import zio.json.JsonCodec
+import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
+import zio.json.*
 import zio.json.ast.Json
 
 /** Definition of one agent.
@@ -24,8 +25,22 @@ final case class AgentConfig(
     providerIds: Seq[ProviderId] = Seq.empty,
     config: Json.Obj = Json.Obj(),
     capabilities: AgentCapabilities = AgentCapabilities(),
-    filesystem: Option[FileSystemConfig] = None
-) derives JsonCodec
+    filesystem: Option[FileSystemConfig] = None,
+    scalamodeExecution: ScalaExecutionEnvironment = ScalaExecutionEnvironment.Jvm
+)
+object AgentConfig {
+  private val derived = DeriveJsonCodec.gen[AgentConfig]
+  given JsonCodec[AgentConfig] = JsonCodec(
+    derived.encoder,
+    JsonDecoder[Json].mapOrFail {
+      case value: Json.Obj if value.fields.exists { case (key, field) =>
+            key == "scalamodeExecution" && field == Json.Null
+          } =>
+        Left("scalamodeExecution must be jvm, js-node or jvm-unrestricted when supplied")
+      case value => derived.decoder.fromJsonAST(value)
+    }
+  )
+}
 
 /** Trusted root for an agent's filesystem. Relative roots use the process working directory, not the config file's
   * directory. Loading this data neither checks that the directory exists nor creates it. Runtime setup resolves root

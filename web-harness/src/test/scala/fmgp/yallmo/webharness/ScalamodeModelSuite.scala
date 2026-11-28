@@ -1,5 +1,7 @@
 package fmgp.yallmo.webharness
 
+import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
+
 import fmgp.yallmo.tool.{FunctionCallId, FunctionGenericOutput, FunctionKey, ScalaModeOutput, ScalaModeResult}
 
 import fmgp.yallmo.model.*
@@ -56,9 +58,23 @@ final class ScalamodeModelSuite extends FunSuite {
     }
   }
 
+  test("agent configuration is distinct from explicit checked and unrestricted JVM selections") {
+    for selected <- List(ScalaExecutionEnvironment.Jvm, ScalaExecutionEnvironment.JvmUnrestricted) do {
+      val h = new Harness
+      h.model.execution(selected)
+      h.model.run()
+      assertEquals(h.requests.head._1.scalamodeExecution, Some(selected))
+    }
+    val configured = new Harness
+    configured.model.execution(ScalaExecutionEnvironment.JvmUnrestricted)
+    configured.model.useAgentConfiguration()
+    configured.model.run()
+    assertEquals(configured.requests.head._1.scalamodeExecution, None)
+  }
+
   test("legacy server stays JVM and omits the optional selector") {
     val h = new Harness
-    h.model.execution(ScalamodeExecution.JsNode)
+    h.model.execution(ScalaExecutionEnvironment.JsNode)
     h.model.run()
     assertEquals(h.requests.head._1.scalamodeExecution, None)
     assert(!h.requests.head._1.toJson.contains("scalamodeExecution"))
@@ -68,20 +84,20 @@ final class ScalamodeModelSuite extends FunSuite {
   test("explicit pure choice is captured outside arguments and pending selection cannot change") {
     val h = new Harness(Some(ScalamodeCapabilities.Result(true, "pure only")))
     tick().flatMap { _ =>
-      h.model.execution(ScalamodeExecution.JsNode)
+      h.model.execution(ScalaExecutionEnvironment.JsNode)
       h.model.code("42")
       h.model.run()
-      h.model.execution(ScalamodeExecution.JVM)
-      assertEquals(h.model.state.now().execution, ScalamodeExecution.JsNode)
-      assertEquals(h.requests.head._1.scalamodeExecution, Some(ScalamodeExecution.JsNode))
+      h.model.execution(ScalaExecutionEnvironment.Jvm)
+      assertEquals(h.model.state.now().execution, Some(ScalaExecutionEnvironment.JsNode))
+      assertEquals(h.requests.head._1.scalamodeExecution, Some(ScalaExecutionEnvironment.JsNode))
       val call = h.requests.head._1.input.payload.asInstanceOf[MessagePayload.ToolCall].call
       assertEquals(call.argumentsJson, """{"code":"42"}""")
       h.requests.head._2.success(h.response())
       tick().map { _ =>
-        h.model.execution(ScalamodeExecution.JVM)
-        assertEquals(h.model.state.now().result.get.execution, ScalamodeExecution.JsNode)
+        h.model.execution(ScalaExecutionEnvironment.Jvm)
+        assertEquals(h.model.state.now().result.get.execution, None)
         h.model.configure(info)
-        assertEquals(h.model.state.now().execution, ScalamodeExecution.JVM)
+        assertEquals(h.model.state.now().execution, None)
         assert(!h.model.state.now().jsNodeAvailable)
         assertEquals(h.requests.size, 1)
       }
@@ -91,8 +107,8 @@ final class ScalamodeModelSuite extends FunSuite {
   test("unavailable server reason is visible and JS cannot be selected") {
     val h = new Harness(Some(ScalamodeCapabilities.Result(false, "Not provisioned")))
     tick().map { _ =>
-      h.model.execution(ScalamodeExecution.JsNode)
-      assertEquals(h.model.state.now().execution, ScalamodeExecution.JVM)
+      h.model.execution(ScalaExecutionEnvironment.JsNode)
+      assertEquals(h.model.state.now().execution, None)
       assertEquals(h.model.state.now().jsReason, "Not provisioned")
     }
   }
@@ -108,8 +124,8 @@ final class ScalamodeModelSuite extends FunSuite {
     tick().flatMap { _ =>
       assert(model.state.now().pending)
       assert(model.state.now().jsNodeAvailable)
-      model.execution(ScalamodeExecution.JsNode)
-      assertEquals(model.state.now().execution, ScalamodeExecution.JVM)
+      model.execution(ScalaExecutionEnvironment.JsNode)
+      assertEquals(model.state.now().execution, None)
       model.disable()
       val late = Promise[ScalamodeCapabilities.Result]()
       val disconnected = new ScalamodeModel(_ => response.future, () => Some(agent), () => late.future)
@@ -118,7 +134,7 @@ final class ScalamodeModelSuite extends FunSuite {
       late.success(ScalamodeCapabilities.Result(true, "Stale"))
       tick().map { _ =>
         assert(!disconnected.state.now().jsNodeAvailable)
-        assertEquals(disconnected.state.now().execution, ScalamodeExecution.JVM)
+        assertEquals(disconnected.state.now().execution, None)
       }
     }
   }
@@ -133,8 +149,8 @@ final class ScalamodeModelSuite extends FunSuite {
         |  ret <- ZIO.succeed(aux.map(_ * 2).sum)
         |} yield ret
         |
-        |// Uncomment to list all entries in the selected agent's filesystem root (requires fs):
-        |// fs.list(".").map(_.mkString("\n"))""".stripMargin
+        |// fs.list(".").map(_.mkString("\n"))
+        |""".stripMargin
     )
     h.model.run()
     assertEquals(h.requests.size, 1)
@@ -202,8 +218,9 @@ final class ScalamodeModelSuite extends FunSuite {
       )
       val result = ScalamodeResult(Message(response.data.copy(payload = Message.ToolOutput(output))))
       assertEquals(
-        result.fields.get.metadata.take(4),
+        result.fields.get.metadata.take(5),
         List(
+          ToolResultContent.Field("executionEnvironment", "Unknown (legacy output)"),
           ToolResultContent.Field("compilationTime", "1200 ms"),
           ToolResultContent.Field("executionTime", "250 ms"),
           ToolResultContent.Field("executionSetupTime", "100 ms"),
@@ -220,8 +237,9 @@ final class ScalamodeModelSuite extends FunSuite {
     h.model.run()
     val result = ScalamodeResult(h.response())
     assertEquals(
-      result.fields.get.metadata.take(4),
+      result.fields.get.metadata.take(5),
       List(
+        ToolResultContent.Field("executionEnvironment", "Unknown (legacy output)"),
         ToolResultContent.Field("compilationTime", "0 ms"),
         ToolResultContent.Field("executionTime", "0 ms"),
         ToolResultContent.Field("executionSetupTime", "Not measured"),

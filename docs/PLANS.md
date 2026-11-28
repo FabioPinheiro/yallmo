@@ -28,7 +28,7 @@ Authentication remains separate.
 
 These are still useful reference documents, not active execution boards:
 
-- [Scala script tool](tools/TOOL-SCALA-SCRIPT.md): implemented `ScalaTool`/`ScalaCodeExecutor` and matching suites. OS/container sandboxing is explicitly future work, not delivered protection.
+- [Scala script tool](tools/TOOL-SCALA-SCRIPT.md): implemented `ScalamodeTool`/`ScalaExecutor` and matching suites. OS/container sandboxing is explicitly future work, not delivered protection.
 - [Jev API research](system_one/JEV_API_RESEARCH.md): the initial `SOMProvider`/`JevHttpProvider`/`SystemOneDecisionAgent` foundation is implemented. Keep the research because routing and Laya experiments remain proposals; use the [System One overview](system_one/System_One_Overview.md) for today's API.
 - [Scala Metals](tools/TOOL-SCALA-METALS.md): integration research, not a completed tool.
 

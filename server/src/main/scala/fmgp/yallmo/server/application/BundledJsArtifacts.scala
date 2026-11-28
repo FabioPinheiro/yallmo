@@ -1,6 +1,6 @@
 package fmgp.yallmo.server.application
 
-import fmgp.yallmo.tool.scalamode.ScalaCodeExecutor
+import fmgp.yallmo.tool.scalamode.execution.ScalaExecutor
 import java.io.{FileNotFoundException, IOException, InputStream, UncheckedIOException}
 import java.nio.file.{Files, Path}
 import scala.jdk.CollectionConverters.*
@@ -9,8 +9,8 @@ import zio.*
 
 /** Fixed nested JS IR resources, copied without unpacking archives or consulting application/storage paths. */
 private[server] object BundledJsArtifacts {
-  val artifactNames: Seq[String] = Seq("scalacode-api", "filesystem", "rpc", "model").map(name =>
-    s"scala-${ScalaCodeExecutor.ScalaVersion}/yallmo-${name}_sjs1_3-2.0.0-SNAPSHOT.jar"
+  val artifactNames: Seq[String] = Seq("scalamode", "filesystem", "rpc", "model").map(name =>
+    s"scala-${ScalaExecutor.ScalaVersion}/yallmo-${name}_sjs1_3-2.0.0-SNAPSHOT.jar"
   )
   val resourceNames: Seq[String] = artifactNames.map(name => s"scalamode-js/$name")
 

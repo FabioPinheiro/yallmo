@@ -1,13 +1,19 @@
 package fmgp.yallmo.server.application
 
+import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor, ScalaCodeExecutors}
 import fmgp.yallmo.server.protocol.YallmoProtocol.ScalamodeCapabilities
-import fmgp.yallmo.tool.scalamode.*
+import fmgp.yallmo.tool.scalamode.{
+  executeWithServices,
+  ScalaExecutionEnvironment,
+  ScalaCodeExecutorServices,
+  ScalamodeService
+}
 import java.nio.file.Path
 import zio.*
 
 /** Startup-only Scala.js runtime; never replaces the application's JVM executor. */
 final class ScalaJsRuntime private (
-    val executor: Option[ScalaCodeExecutor],
+    val executor: Option[ScalaExecutor],
     val capabilities: ScalamodeCapabilities.Result
 )
 object ScalaJsRuntime {
@@ -49,11 +55,12 @@ object ScalaJsRuntime {
   }
 
   /** Trusted embedding seam. Probe once; execution still fails closed if provisioning later disappears. */
-  def checked(executor: ScalaCodeExecutor): UIO[ScalaJsRuntime] = executor.isAvailable.map { available =>
+  def checked(executor: ScalaExecutor): UIO[ScalaJsRuntime] = executor.isAvailable.map { available =>
     if !available then unavailable
     else
       new ScalaJsRuntime(
-        Some(new ScalaCodeExecutor with ScalaCodeExecutorServices {
+        Some(new ScalaExecutor with ScalaCodeExecutorServices {
+          override val executionEnvironment = ScalaExecutionEnvironment.JsNode
           def executeWithServices[R <: ScalamodeService](
               code: String,
               services: R,

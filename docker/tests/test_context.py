@@ -28,13 +28,13 @@ class ContextTests(unittest.TestCase):
             "repl/src/main/scala/fmgp/yallmo/repl/debug/Example.scala",
             "linker-worker/src/main/scala/fmgp/yallmo/linker/IncrementalLinkerWorker.scala",
             "rpc/js/src/main/scala/fmgp/rpc/RpcWebSocketClientPlatform.scala",
-            "scalacode-api/js/src/main/scala/fmgp/yallmo/tool/scalamode/ScalaToolRuntimePlatform.scala",
-            "scalacode-api/js/src/main/scala/fmgp/yallmo/tool/scalamode/ScalamodePlatform.scala",
+            "scalamode/js/src/main/scala/fmgp/yallmo/tool/scalamode/runtime/ScalaRuntimePlatform.scala",
+            "scalamode/js/src/main/scala/fmgp/yallmo/tool/scalamode/ScalamodePlatform.scala",
         ]
         # Every existing production source tree must stay available, not just one representative module.
         source_trees = [
             "model/shared", "model/jvm", "model/js", "filesystem/shared", "filesystem/jvm",
-            "scalacode-api/shared", "scalacode-api/jvm", "scalacode-api/js",
+            "scalamode/shared", "scalamode/jvm", "scalamode/js",
             "core/shared", "core/jvm", "protocol/shared",
             "rpc/shared", "rpc/jvm", "rpc/js", "client-harness/shared", "repl", "linker-worker", "server", "web-harness",
         ]
@@ -51,7 +51,7 @@ class ContextTests(unittest.TestCase):
             "docker/yallmo-sandbox/yallmo-workspace/yallmo.yaml",
             "core/jvm/src/test/scala/PrivateTest.scala", "core/private/src/main/resources/private.json",
             "rpc/js/src/test/scala/PrivateTest.scala", "rpc/js/src/main/resources/.env",
-            "scalacode-api/js/src/test/scala/PrivateTest.scala", "scalacode-api/js/src/main/resources/.env",
+            "scalamode/js/src/test/scala/PrivateTest.scala", "scalamode/js/src/main/resources/.env",
             "private-project/shared/src/main/resources/private.json", "model/js/src/main/resources/.npmrc",
             "docker/image/private.json", "docker/image/extra.py", "docker/publishing/push-image.sh",
             "docker/tests/test_context.py", "docker/tests/fixtures/server-config.yaml", "Dockerfile",

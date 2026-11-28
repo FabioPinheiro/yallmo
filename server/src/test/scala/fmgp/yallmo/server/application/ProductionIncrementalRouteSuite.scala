@@ -120,13 +120,15 @@ final class ProductionIncrementalRouteSuite extends FunSuite {
         initialProcess = worker(initial)
         workspace = directory(initialProcess)
         _ <- ZIO.attempt(
-          Files.deleteIfExists(workspace.resolve(fmgp.yallmo.tool.scalamode.ScalaToolRuntime.ExecutionStartedFile))
+          Files.deleteIfExists(workspace.resolve(fmgp.yallmo.tool.scalamode.runtime.ScalaRuntime.ExecutionStartedFile))
         )
         executor = manual.executor.get
         active <- executor
           .execute("ZIO.succeed { var n = 0; while true do n += 1; n }", 3.seconds, 65536, Seq.empty)
           .fork
-        _ <- waitFor(Files.exists(workspace.resolve(fmgp.yallmo.tool.scalamode.ScalaToolRuntime.ExecutionStartedFile)))
+        _ <- waitFor(
+          Files.exists(workspace.resolve(fmgp.yallmo.tool.scalamode.runtime.ScalaRuntime.ExecutionStartedFile))
+        )
         queued <- executor.execute("52", 300.millis, 65536, Seq.empty).fork
         _ <- ZIO.sleep(50.millis)
         busy <- executor.execute("53", 1.second, 65536, Seq.empty)
@@ -294,13 +296,15 @@ final class ProductionIncrementalRouteSuite extends FunSuite {
             .trim
             .split(java.io.File.pathSeparator)
             .map(Path.of(_))
-            .find(_.getFileName.toString == "yallmo-scalacode-api_sjs1_3-2.0.0-SNAPSHOT.jar")
+            .find(_.getFileName.toString == "yallmo-scalamode_sjs1_3-2.0.0-SNAPSHOT.jar")
             .map(_.getParent.getParent)
           assert(ownedApis.exists(Files.isDirectory(_)))
-          Files.deleteIfExists(workspace.resolve(fmgp.yallmo.tool.scalamode.ScalaToolRuntime.ExecutionStartedFile))
+          Files.deleteIfExists(workspace.resolve(fmgp.yallmo.tool.scalamode.runtime.ScalaRuntime.ExecutionStartedFile))
         }
         pending <- invoke(rpc, conn, "while true do ()").fork
-        _ <- waitFor(Files.exists(workspace.resolve(fmgp.yallmo.tool.scalamode.ScalaToolRuntime.ExecutionStartedFile)))
+        _ <- waitFor(
+          Files.exists(workspace.resolve(fmgp.yallmo.tool.scalamode.runtime.ScalaRuntime.ExecutionStartedFile))
+        )
         _ <- ZIO.attempt {
           val children = ProcessHandle.current().descendants()
           try

@@ -131,7 +131,7 @@ Each row below is one callable function. A function must be both available and p
 | `filesystem` | `listFiles` | List sorted direct directory entries. | Same `FsRead` binding and registration requirement as `readFile`. |
 | `bash` | `bash` | Run a shell command and return bounded output/status. | `BashExecutor`, Bash on `PATH`, workspace working directory. |
 | `repositoryChanges` | `repositoryChanges` | Inspect Git status, staged diff or unstaged diff. | `GitClient`, Git on `PATH`, workspace that is a Git work tree. |
-| `scalamode` | `scalamode` | Evaluate restricted Scala code. | `ScalaCodeExecutor`, Scala CLI and provisioned compiler/runtime dependencies. ChatGPT defaults include hello plus rooted filesystem reads/mutations when both native read/list functions are permitted; the executor owns invocation-scoped local RPC. |
+| `scalamode` | `scalamode` | Evaluate restricted Scala code. | `ScalaExecutor`, Scala CLI and provisioned compiler/runtime dependencies. ChatGPT defaults include hello plus rooted filesystem reads/mutations when both native read/list functions are permitted; the executor owns invocation-scoped local RPC. |
 | `sdlc` | `sdlc_list` | Search/page task and intent summaries. | Shared `SdlcService`, backed by yallmo-storage `FsRead` / `FsWrite`. |
 | `sdlc` | `sdlc_read_task` | Read task snapshots by ID. | Same shared `SdlcService`; task journal. |
 | `sdlc` | `sdlc_set` | Create/update task snapshots with revision checks. | Same shared `SdlcService`; task journal and reference validation. |
@@ -169,20 +169,20 @@ Each row below is one callable function. A function must be both available and p
 [filesystem]: ../core/jvm/src/main/scala/fmgp/yallmo/tool/FileSystemTools.scala
 [bash]: ../core/jvm/src/main/scala/fmgp/yallmo/tool/BashTool.scala
 [git]: ../core/jvm/src/main/scala/fmgp/yallmo/tool/RepositoryChangesTool.scala
-[scala]: ../scalacode-api/jvm/src/main/scala/fmgp/yallmo/tool/scalamode/ScalaTool.scala
+[scala]: ../scalamode/shared/src/main/scala/fmgp/yallmo/tool/scalamode/ScalamodeTool.scala
 [sdlc]: ../core/shared/src/main/scala/fmgp/yallmo/tool/sdlc/SdlcTools.scala
 [sdlc-service]: ../core/shared/src/main/scala/fmgp/yallmo/tool/sdlc/SdlcService.scala
 [coach]: ../core/jvm/src/main/scala/fmgp/yallmo/agents/CoachApplicationTools.scala
 
 ### Opt-in Scalamode read-service stage
 
-The canonical `ScalaCodeExecutor` pure contract/defaults/compiler pin belong to **shared model**. Shared
-`ScalamodeToolDefinition`, `ScalaTool`, `ScalamodeService`, the API-only `ScalaCodeExecutorServices` capability/extension
-and wiring factory belong to **scalacode-api**, retaining `fmgp.yallmo.tool.scalamode`. Service overrides opt into the
+The canonical `ScalaExecutor` pure contract/defaults/compiler pin belong to **shared model**. Shared
+`ScalamodeToolDefinition`, `ScalamodeTool`, `ScalamodeService`, the API-only `ScalaCodeExecutorServices` capability/extension
+and wiring factory belong to **scalamode**, retaining `fmgp.yallmo.tool.scalamode`. Service overrides opt into the
 capability; external selective callers import `fmgp.yallmo.tool.scalamode.executeWithServices`. Base-only executors
 reject services without pure fallback. The API module depends only on
 model/filesystem/rpc (plus pinned libraries), never core/server. Core alone owns
-[`ScalaCodeExecutors`](../core/jvm/src/main/scala/fmgp/yallmo/tool/scalamode/ScalaCodeExecutors.scala):
+[`ScalaCodeExecutors`](../core/jvm/src/main/scala/fmgp/yallmo/tool/scalamode/execution/ScalaCodeExecutors.scala):
 `ApplicationTools.live` installs `.live`, and explicitly configured host/test construction uses `.layer(...)`.
 Process execution/compiler/source/diagnostic helpers stay core-only, outside every child classpath. The child API
 still owns its small compiled runners. API factories/interfaces on the child classpath grant no ambient safe
@@ -201,7 +201,7 @@ binds only native filesystem functions, never an automatic filesystem Scalamode 
 
 [Service contracts, executable explicit-dependency example and tests](tools/TOOL-SCALA-SCRIPT.md#agent-defined-service-bindings-opt-in)
 cover the generic host descriptor (not a ZIO environment), custom pure helpers, explicit scoped concrete RPC bindings,
-code-only `ScalaTool.withServices`, narrow child classpaths and compiler/sandbox limitations.
+code-only `ScalamodeTool.withServices`, narrow child classpaths and compiler/sandbox limitations.
 
 Current validation and historical relocation/service counts live in the [durable plan](AGENT_TOOL_WIRING_PLAN.md).
 The generic service suite retains real pinned/offline compiler/RPC coverage; retired dedicated filesystem-mode
@@ -216,7 +216,7 @@ function key is installed. Missing Scalamode and existing custom service binding
 implicitly merged or overwritten.
 
 Catalog-created ChatGPT agents, including `sol`, receive this wiring. Server workspace composition passes its
-already-configured `ScalaCodeExecutor` through the catalog; direct construction defaults to a resource-free live
+already-configured `ScalaExecutor` through the catalog; direct construction defaults to a resource-free live
 executor description and can explicitly supply `scalaCodeExecutor`. No compilation occurs at construction or
 resolution. `AgentToolWirings.withService(service, executor)` supports explicitly selecting another compiled service;
 `withDefaults` automatically includes fs alongside hello for permitted filesystem tools; private roots override workspace
@@ -227,7 +227,7 @@ generations remain cached: restart the application to observe new code/wiring.
 
 ## Backend-preserving Scalamode integration
 
-`ScalaTool.withServices` returns an integrated `ScalamodeFunction`, not an opaque closure. Its immutable API-owned
+`ScalamodeTool.withServices` returns an integrated `ScalamodeFunction`, not an opaque closure. Its immutable API-owned
 `ScalamodePlan` captures original timeout, output budget, dependency grants and exact optional service descriptor.
 Default service wiring transforms that plan only for explicitly eligible unbound defaults. Environment and approval
 wrappers forward executor rebinding structurally and rewrap the result, so approval runs once at the same boundary.
@@ -235,3 +235,21 @@ Opaque custom functions, even with the default name/schema, are not substituted.
 explicitly implement `withExecutor`; inspected metadata is never enough to recreate their authority. The operator
 JVM/Scala.js selector invokes this same selected operation with a request-local executor. See the
 [tool guide](tools/TOOL-SCALA-SCRIPT.md) and [parity delivery record](tools/SCALAMODE-BACKEND-PARITY-PLAN.md).
+
+### Captured Scala execution environment
+
+Agent-level `scalamodeExecution` selects `jvm` (checked default), `js-node` or `jvm-unrestricted`, outside model generation
+settings and the code-only schema. `AgentCatalog` applies the selection after service wiring under the same configuration
+generation lock, publishing executable functions and environment-correct definitions together. Configured Node selection
+requires the startup-provisioned engine. No global executor default is changed and there is no fallback.
+
+`ScalamodeFunction.withExecutor` preserves the captured environment; `withExecutionEnvironment` is the explicit trusted
+selection hook. Provisioning and approval wrappers forward both structurally, retaining exact service descriptors,
+dependency grants, limits and guards. Manual overrides see the new definition at approval. Omitted operator selection
+uses the agent default; explicit `jvm` means checked JVM, never “use agent configuration”. Opaque custom functions do not
+acquire these hooks from matching names or schemas.
+
+Actual environment metadata is host-supplied on results/messages/snapshots; legacy absence remains unknown. Unrestricted
+JVM imports real `zio.*` and uses the server startup CWD with OS-user authority, while build/log/marker files remain
+invocation-local. Rooted RPC capabilities still constrain RPC calls, not direct JVM operations. See the
+[execution contract](tools/TOOL-SCALA-SCRIPT.md) for authority, package migration and validation.

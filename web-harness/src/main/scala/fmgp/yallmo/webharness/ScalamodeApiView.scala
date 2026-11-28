@@ -26,7 +26,7 @@ private[webharness] object ScalamodeApiView {
         "Only services bound to this agent's effective Scalamode function are listed. This is documentation, not a playground."
       ),
       if api.services.isEmpty then
-        p("No additional ScalamodeService is bound. Only the restricted built-in Scala API is available.")
+        p("No additional ScalamodeService is bound. See the environment-specific built-in API below.")
       else
         div(
           cls := "scalamode-service-list",
@@ -34,7 +34,7 @@ private[webharness] object ScalamodeApiView {
         )
       ,
       detailsTag(
-        summaryTag("Built-in Scala API (tool / ZIO)"),
+        summaryTag("Automatically imported Scala API"),
         pre(code(api.builtins))
       )
     )

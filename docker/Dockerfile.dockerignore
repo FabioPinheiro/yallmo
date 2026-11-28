@@ -13,9 +13,9 @@
 !model/js/src/main/**
 !filesystem/shared/src/main/**
 !filesystem/jvm/src/main/**
-!scalacode-api/shared/src/main/**
-!scalacode-api/jvm/src/main/**
-!scalacode-api/js/src/main/**
+!scalamode/shared/src/main/**
+!scalamode/jvm/src/main/**
+!scalamode/js/src/main/**
 !core/shared/src/main/**
 !core/jvm/src/main/**
 !protocol/shared/src/main/**

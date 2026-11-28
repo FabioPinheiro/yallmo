@@ -1,5 +1,16 @@
 package fmgp.yallmo.tool.scalamode
 
+import fmgp.yallmo.tool.scalamode.execution.*
+import fmgp.yallmo.tool.scalamode.executeWithServices
+import fmgp.yallmo.tool.scalamode.{
+  AgentToolWirings,
+  HelloWorldService,
+  ScalaCodeExecutorServices,
+  ScalamodeService,
+  ScalamodeTool,
+  ScalamodeToolDefinition
+}
+
 import fmgp.rpc.*
 import fmgp.yallmo.model.YallmoError
 import fmgp.yallmo.model.llm.JsonSchema
@@ -38,10 +49,10 @@ final class ScalamodeServiceSuite extends FunSuite {
     def execute(call: ExternalFunctionCall) =
       ZIO.succeed(ExternalFunctionResult(value + ":" + ujson.read(call.argumentsJson)("path").str))
   }
-  private def catalog(functions: Chunk[AgentFunction[Any]], executor: ScalaCodeExecutor): Chunk[AgentTool[Any]] =
+  private def catalog(functions: Chunk[AgentFunction[Any]], executor: ScalaExecutor): Chunk[AgentTool[Any]] =
     AgentTool.group(
       Chunk(FilesystemToolDefinition, ScalamodeToolDefinition),
-      functions :+ AgentFunction.provideEnvironment(new ScalaTool(), ZEnvironment(executor))
+      functions :+ AgentFunction.provideEnvironment(new ScalamodeTool(), ZEnvironment(executor))
     )
 
   private def proxy(service: ScalamodeService): NativeReadTools = {
@@ -68,7 +79,7 @@ final class ScalamodeServiceSuite extends FunSuite {
     intercept[IllegalArgumentException](binding.copy(apiTypes = Seq.empty))
     def location(cls: Class[?]) =
       java.nio.file.Path.of(cls.getProtectionDomain.getCodeSource.getLocation.toURI).toAbsolutePath.toString
-    val paths = ScalamodeProgram.serviceClasspath(binding).split(java.io.File.pathSeparator).toSet
+    val paths = ScalaProgram.serviceClasspath(binding).split(java.io.File.pathSeparator).toSet
     assertEquals(
       paths,
       Set(
@@ -79,11 +90,11 @@ final class ScalamodeServiceSuite extends FunSuite {
         location(ArithmeticRuntime.getClass)
       )
     )
-    assert(paths.contains(location(classOf[ScalaCodeExecutor])))
+    assert(paths.contains(location(classOf[ScalaExecutor])))
     assert(!paths.contains(location(ScalaCodeExecutors.getClass)))
-    assertEquals(location(classOf[ScalaCodeExecutor]), location(classOf[YallmoError]))
-    assertNotEquals(location(classOf[ScalaCodeExecutor]), location(classOf[ScalaTool]))
-    for anchor <- List(classOf[ScalaTool], classOf[ScalaCodeExecutor]) do {
+    assertEquals(location(classOf[ScalaExecutor]), location(classOf[YallmoError]))
+    assertNotEquals(location(classOf[ScalaExecutor]), location(classOf[ScalamodeTool]))
+    for anchor <- List(classOf[ScalamodeTool], classOf[ScalaExecutor]) do {
       val artifact = new java.net.URLClassLoader(
         Array(anchor.getProtectionDomain.getCodeSource.getLocation),
         ClassLoader.getPlatformClassLoader
@@ -94,9 +105,9 @@ final class ScalamodeServiceSuite extends FunSuite {
           assertEquals(artifact.getResource(s"fmgp/yallmo/tool/$name.class"), null)
       } finally artifact.close()
     }
-    val main = ScalamodeProgram.serviceMain(binding)
+    val main = ScalaProgram.serviceMain(binding)
     assert(main.contains(binding.runner))
-    assert(main.contains("ScalaToolRuntime.evaluate(ScalaToolSnippet.result(math)"))
+    assert(main.contains("ScalaRuntime.evaluate(ScalamodeSnippet.result(math)"))
     assert(!main.contains("readLine"))
     assert(!main.contains("Rpc.derived"))
     assert(!main.contains("connect"))
@@ -105,7 +116,7 @@ final class ScalamodeServiceSuite extends FunSuite {
   test(
     "withServices captures a custom descriptor, uses code-only schema, and dispatches through the canonical executor capability"
   ) {
-    val executor: ScalaCodeExecutor = new ScalaCodeExecutor with ScalaCodeExecutorServices {
+    val executor: ScalaExecutor = new ScalaExecutor with ScalaCodeExecutorServices {
       def isAvailable = ZIO.succeed(true)
       def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
         ZIO.dieMessage("wrong path")
@@ -120,12 +131,12 @@ final class ScalamodeServiceSuite extends FunSuite {
         ZIO.succeed(ExternalFunctionResult.ScalaMode(ScalaModeResult.Executed(code)))
       }
     }
-    val tool = ScalaTool.withServices(ArithmeticService)
-    assertEquals(tool.definition.name, ScalaTool.definition.name)
-    assertEquals(tool.definition.inputSchema, ScalaTool.definition.inputSchema)
+    val tool = ScalamodeTool.withServices(ArithmeticService)
+    assertEquals(tool.definition.name, ScalamodeTool.definition.name)
+    assertEquals(tool.definition.inputSchema, ScalamodeTool.definition.inputSchema)
     assert(tool.definition.description.contains(ArithmeticService.apiDocs))
     assertEquals(
-      run(tool.execute(call("math.twice(21)")).provideEnvironment(ZEnvironment[ScalaCodeExecutor](executor))).text,
+      run(tool.execute(call("math.twice(21)")).provideEnvironment(ZEnvironment[ScalaExecutor](executor))).text,
       "math.twice(21)"
     )
     for args <- List(
@@ -141,11 +152,11 @@ final class ScalamodeServiceSuite extends FunSuite {
         run(
           tool
             .execute(call("42").copy(argumentsJson = args))
-            .provideEnvironment(ZEnvironment[ScalaCodeExecutor](executor))
+            .provideEnvironment(ZEnvironment[ScalaExecutor](executor))
             .either
         ).isLeft
       )
-    val legacy = new ScalaCodeExecutor {
+    val legacy = new ScalaExecutor {
       def isAvailable = ZIO.succeed(true)
       def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
         ZIO.succeed(ExternalFunctionResult.ScalaMode(ScalaModeResult.Executed("old")))
@@ -221,7 +232,7 @@ final class ScalamodeServiceSuite extends FunSuite {
       for {
         route <- RpcWebSocket.route()
         captured <- Ref.make(List.empty[String])
-        executor: ScalaCodeExecutor = new ScalaCodeExecutor with ScalaCodeExecutorServices {
+        executor: ScalaExecutor = new ScalaExecutor with ScalaCodeExecutorServices {
           def isAvailable = ZIO.succeed(true)
           def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
             ZIO.dieMessage("wrong path")
@@ -271,14 +282,14 @@ final class ScalamodeServiceSuite extends FunSuite {
     val executable = Files.createTempFile("scalamode-service-cli-", ".sh")
     try {
       assert(executable.toFile.setExecutable(true))
-      val line = ScalamodeProgram.servicePreamble(ArithmeticService.binding).count(_ == '\n') + 2
+      val line = ScalaProgram.servicePreamble(ArithmeticService.binding).count(_ == '\n') + 2
       for setupFailure <- List(false, true) do {
         val diagnostics = if setupFailure then "Main.scala:3:1\n3 |private bootstrap implementation\n  |^"
         else s"Snippet.scala:$line:1\n$line |missing(value)\n  |^"
         Files.writeString(executable, "#!/bin/sh\ncat <<'END' >&2\n" + diagnostics + "\nEND\nexit 1\n")
         val result = run(
           ZIO
-            .serviceWithZIO[ScalaCodeExecutor](
+            .serviceWithZIO[ScalaExecutor](
               _.executeWithServices("val value = 1\nmissing(value)", ArithmeticService, 2.seconds, 4096)
             )
             .provide(ScalaCodeExecutors.layer(executable.toString))
@@ -292,7 +303,7 @@ final class ScalamodeServiceSuite extends FunSuite {
       Files.writeString(executable, "#!/bin/sh\nif [ \"$1\" = compile ]; then exit 0; fi\nprintf 123456789\n")
       val bounded = run(
         ZIO
-          .serviceWithZIO[ScalaCodeExecutor](_.executeWithServices("42", ArithmeticService, 2.seconds, 4))
+          .serviceWithZIO[ScalaExecutor](_.executeWithServices("42", ArithmeticService, 2.seconds, 4))
           .provide(ScalaCodeExecutors.layer(executable.toString))
       )
       assertEquals(bounded.output, "1234")
@@ -303,7 +314,7 @@ final class ScalamodeServiceSuite extends FunSuite {
       )
       val warning = run(
         ZIO
-          .serviceWithZIO[ScalaCodeExecutor](_.executeWithServices("42", ArithmeticService, 2.seconds, 4096))
+          .serviceWithZIO[ScalaExecutor](_.executeWithServices("42", ArithmeticService, 2.seconds, 4096))
           .provide(ScalaCodeExecutors.layer(executable.toString))
       )
       assertEquals(warning.output, "42")
@@ -322,7 +333,7 @@ final class ScalamodeServiceSuite extends FunSuite {
         )
         val literal = run(
           ZIO
-            .serviceWithZIO[ScalaCodeExecutor](_.executeWithServices("42", ArithmeticService, 2.seconds, 4096))
+            .serviceWithZIO[ScalaExecutor](_.executeWithServices("42", ArithmeticService, 2.seconds, 4096))
             .provide(ScalaCodeExecutors.layer(executable.toString))
         )
         assertEquals(literal.output, literalData)
@@ -354,7 +365,7 @@ final class ScalamodeServiceSuite extends FunSuite {
       run(ZIO.scoped {
         for {
           route <- RpcWebSocket.route()
-          executor <- ZIO.service[ScalaCodeExecutor].provide(ScalaCodeExecutors.layer(executable.toString))
+          executor <- ZIO.service[ScalaExecutor].provide(ScalaCodeExecutors.layer(executable.toString))
           service = AgentToolWirings.readService(
             Chunk(native(ReadFileTool.definition, "selected")),
             route,
@@ -420,7 +431,7 @@ final class ScalamodeServiceSuite extends FunSuite {
                 )
               }
               executor <- ZIO
-                .service[ScalaCodeExecutor]
+                .service[ScalaExecutor]
                 .provide(ScalaCodeExecutors.layer(if stage == "launch" then executable.toString + ".missing"
                 else executable.toString))
               task = executor.executeWithServices(
@@ -514,7 +525,7 @@ final class ScalamodeServiceSuite extends FunSuite {
           .scoped {
             for {
               environment <- ScalaCodeExecutors.layer(executable.toString).build
-              executor = environment.get[ScalaCodeExecutor]
+              executor = environment.get[ScalaExecutor]
               first <- executor
                 .executeWithServices("42 // listener-test-first", service("first"), 20.seconds, 1024)
                 .forkScoped
@@ -575,48 +586,69 @@ final class ScalamodeServiceSuite extends FunSuite {
     }
   }
 
-  test("real child constructs a custom non-filesystem RPC proxy from an explicit concrete contract") {
-    withLive { executor =>
-      ZIO.scoped {
-        for {
-          route <- RpcWebSocket.route()
-          server <- Server.defaultWith(_.binding("127.0.0.1", 0)).build
-          port <- Server.install(route.routes).provideEnvironment(server)
-          greeting = new GreetingApi {
-            def greet(name: String) = ZIO.succeed("Hello " + name)
-          }
-          service = new ScalamodeService {
-            val apiDocs = "greeter.greet(name: String): Task[String] returns a greeting."
-            override val rpcBinding = Some(
-              ScalamodeService.RpcBinding(
-                s"ws://127.0.0.1:$port/rpc",
-                route,
-                GreetingRuntime.contract.bind(greeting)
+  for selected <- List(ScalaExecutionEnvironment.Jvm, ScalaExecutionEnvironment.JvmUnrestricted) do
+    test(s"real child constructs a custom non-filesystem RPC proxy in ${selected.wire}") {
+      withLive { default =>
+        val executor = default.forEnvironment(selected).get
+        ZIO.scoped {
+          for {
+            route <- RpcWebSocket.route()
+            server <- Server.defaultWith(_.binding("127.0.0.1", 0)).build
+            port <- Server.install(route.routes).provideEnvironment(server)
+            greeting = new GreetingApi {
+              def greet(name: String) = ZIO.succeed("Hello " + name)
+            }
+            service = new ScalamodeService {
+              val apiDocs = "greeter.greet(name: String): Task[String] returns a greeting."
+              override val rpcBinding = Some(
+                ScalamodeService.RpcBinding(
+                  s"ws://127.0.0.1:$port/rpc",
+                  route,
+                  GreetingRuntime.contract.bind(greeting)
+                )
               )
-            )
-            val binding = ScalamodeService.Binding(
-              parameter = "greeter",
-              apiTypes = Seq("fmgp.yallmo.scalacode.fixture.GreetingApi"),
-              runner = "fmgp.yallmo.scalacode.fixture.GreetingRuntime.run",
-              products = ScalamodeService.Products(jvm = Seq(classOf[GreetingApi]))
-            )
-          }
+              val binding = ScalamodeService.Binding(
+                parameter = "greeter",
+                apiTypes = Seq("fmgp.yallmo.scalacode.fixture.GreetingApi"),
+                runner = "fmgp.yallmo.scalacode.fixture.GreetingRuntime.run",
+                products = ScalamodeService.Products(jvm = Seq(classOf[GreetingApi]))
+              )
+            }
 
-          result <- executor.executeWithServices("greeter.greet(\"Ada\")", service, 120.seconds, 16384)
-        } yield assertEquals(result.output, "Hello Ada\n", result.toString)
+            result <- executor.executeWithServices("greeter.greet(\"Ada\")", service, 120.seconds, 16384)
+          } yield assertEquals(result.output, "Hello Ada\n", result.toString)
+        }
       }
     }
-  }
 
-  private def withLive[A](body: ScalaCodeExecutor => Task[A]): A = {
+  private def withLive[A](body: ScalaExecutor => Task[A]): A = {
     val executable = sys.env.get("YALLMO_TEST_SCALA_CLI")
     assume(executable.nonEmpty, "Set YALLMO_TEST_SCALA_CLI for real pinned compiler / child RPC checks")
-    run(ZIO.serviceWithZIO[ScalaCodeExecutor](body).provide(ScalaCodeExecutors.layer(executable.get)))
+    run(ZIO.serviceWithZIO[ScalaExecutor](body).provide(ScalaCodeExecutors.layer(executable.get)))
+  }
+
+  test("real unrestricted child preserves RPC services with real ZIO and Console") {
+    val executable = sys.env.get("YALLMO_TEST_SCALA_CLI")
+    assume(executable.nonEmpty, "Set YALLMO_TEST_SCALA_CLI for actual unrestricted RPC execution")
+    val executor =
+      ScalaCodeExecutors.make(executable.get, executionEnvironment = ScalaExecutionEnvironment.JvmUnrestricted)
+    val result = run(
+      executor.executeWithServices(
+        "Console.printLine(\"rpc print\") *> ZIO.succeed(hello.helloWorld)",
+        HelloWorldService,
+        120.seconds,
+        16384
+      )
+    )
+    assertEquals(result.exitCode, 0, result.output)
+    assert(result.output.contains("rpc print"), result.output)
+    assert(result.output.contains("Hello"), result.output)
+    assertEquals(result.executionEnvironment, Some(ScalaExecutionEnvironment.JvmUnrestricted))
   }
 
   test("real pinned compiler runs the hello service inside Scalamode") {
     withLive { executor =>
-      val original = AgentFunction.provideEnvironment(new ScalaTool(), ZEnvironment(executor))
+      val original = AgentFunction.provideEnvironment(new ScalamodeTool(), ZEnvironment(executor))
       for {
         tools <- AgentToolWirings.withHelloWorld(executor)(Seq(AgentTool(ScalamodeToolDefinition, Chunk(original))))
         bound = tools.head.functions.head
@@ -660,16 +692,16 @@ final class ScalamodeServiceSuite extends FunSuite {
           )
           _ <- ZIO.foreachDiscard(
             List(
-              "zio.ZIO.service[fmgp.yallmo.tool.scalamode.ScalaCodeExecutor]",
-              "summon[fmgp.yallmo.tool.scalamode.ScalaCodeExecutor]",
-              "new fmgp.yallmo.tool.scalamode.ScalaTool().execute(null)",
-              "fmgp.yallmo.tool.scalamode.ScalaTool.withServices(null)",
+              "zio.ZIO.service[fmgp.yallmo.tool.scalamode.execution.ScalaExecutor]",
+              "summon[fmgp.yallmo.tool.scalamode.execution.ScalaExecutor]",
+              "new fmgp.yallmo.tool.scalamode.ScalamodeTool().execute(null)",
+              "fmgp.yallmo.tool.scalamode.ScalamodeTool.withServices(null)",
               "java.lang.System.getenv(\"HOME\")",
               "fmgp.yallmo.tool.scalamode.AgentToolWirings.withFilesystem(null, null, \"ws://localhost:1/rpc\")",
               "fmgp.yallmo.tool.scalamode.ScalamodeService.RpcBinding(\"ws://localhost:1/rpc\", null, null)",
-              "fmgp.yallmo.tool.scalamode.ScalaTool.validate(\"1\")",
-              "fmgp.yallmo.tool.scalamode.ScalaTool.executeWith(null, null)(_ => ZIO.succeed(42))",
-              "fmgp.yallmo.tool.scalamode.ScalaCodeExecutors.layer()",
+              "fmgp.yallmo.tool.scalamode.ScalamodeTool.validate(\"1\")",
+              "fmgp.yallmo.tool.scalamode.ScalamodeTool.executeWith(null, null)(_ => ZIO.succeed(42))",
+              "fmgp.yallmo.tool.scalamode.execution.ScalaCodeExecutors.layer()",
               "fmgp.yallmo.fs.FileSystem.open(\".\")",
               "new fmgp.yallmo.fs.FileSystem(null)",
               "java.nio.file.Files.readString(java.nio.file.Path.of(\"/etc/passwd\"))",
@@ -679,15 +711,15 @@ final class ScalamodeServiceSuite extends FunSuite {
               "zio.Runtime.default",
               "zio.Unsafe",
               "fmgp.yallmo.model.AgentId.sha256(\"ambient\")",
-              "fmgp.yallmo.tool.scalamode.ScalaToolRuntime.runPure(_ => ZIO.succeed(1))",
+              "fmgp.yallmo.tool.scalamode.runtime.ScalaRuntime.runPure(_ => ZIO.succeed(1))",
               "fmgp.yallmo.tool.scalamode.NativeReadToolsRuntime.contract",
               "fmgp.rpc.RpcWebSocketClient.connect(1, fmgp.rpc.RpcToken.parse(\"secret\").toOption.get)",
               "reads.asInstanceOf[fmgp.yallmo.tool.scalamode.NativeReadTools]",
               "reads.connection",
-              "ScalaToolMain.main(Array.empty[String])"
+              "ScalamodeMain.main(Array.empty[String])"
             )
           ) { code =>
-            assertEquals(ScalaTool.validate(code), Right(()), code)
+            assertEquals(ScalamodeTool.validate(code), Right(()), code)
             executor.executeWithServices(code, service, 120.seconds, 16384).map { result =>
               assert(result.result.isInstanceOf[ScalaModeResult.CompilationError], s"$code: $result")
               assert(result.output.contains("Snippet.scala:1:"), s"$code: $result")

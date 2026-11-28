@@ -1,6 +1,7 @@
 package fmgp.yallmo.server.application
 
-import fmgp.yallmo.tool.scalamode.{ScalaCodeExecutor, ScalaCodeExecutors, ScalaTool, ScalamodeToolDefinition}
+import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor, ScalaCodeExecutors}
+import fmgp.yallmo.tool.scalamode.{ScalamodeTool, ScalamodeToolDefinition}
 
 import fmgp.yallmo.skill.{ReadSkillTool, SkillService}
 import fmgp.yallmo.model.YallmoError
@@ -55,7 +56,7 @@ object ToolAvailability {
 
 /** Core tool composition: process/read tools use the workspace; SDLC uses shared server storage. */
 object ApplicationTools {
-  type Environment = BashExecutor & GitClient & ScalaCodeExecutor
+  type Environment = BashExecutor & GitClient & ScalaExecutor
 
   val Definitions: Chunk[FunctionToolDefinition] =
     Chunk(
@@ -63,7 +64,7 @@ object ApplicationTools {
       ListFilesTool.definition,
       BashTool.definition,
       RepositoryChangesTool.definition,
-      ScalaTool.definition
+      ScalamodeTool.definition
     ) ++ SdlcTools.Definitions ++ Chunk(SkillsToolDefinition.ReadSkillDefinition, UTPCToolDefinition.Definition)
 
   val ToolDefinitions: Chunk[ToolDefinition] = Chunk(
@@ -107,7 +108,7 @@ object ApplicationTools {
             git.isWorkTree(workspace).map(isWorkTree => Either.cond(isWorkTree, (), "workspace is not a Git work tree"))
         }
       }
-      hasScala <- ZIO.serviceWithZIO[ScalaCodeExecutor](_.isAvailable)
+      hasScala <- ZIO.serviceWithZIO[ScalaExecutor](_.isAvailable)
       unavailable = Chunk.fromIterable(
         List(
           Option.unless(hasWorkspace)(
@@ -130,7 +131,7 @@ object ApplicationTools {
           filesystem.map(fs => bindFilesystem(new ListFilesTool, fs)),
           Option.when(hasBash)(new BashTool(workspace)),
           gitStatus.toOption.map(_ => new RepositoryChangesTool(workspace)),
-          Option.when(hasScala)(new ScalaTool()),
+          Option.when(hasScala)(new ScalamodeTool()),
         ).flatten
       )
       reader =

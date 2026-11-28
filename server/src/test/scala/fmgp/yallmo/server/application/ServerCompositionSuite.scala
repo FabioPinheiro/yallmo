@@ -1,13 +1,13 @@
 package fmgp.yallmo.server.application
 
+import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
 import fmgp.yallmo.orchestration.config.ConfigService
 
 import fmgp.yallmo.skill.Skill
 import fmgp.yallmo.tool.scalamode.{
   HelloWorldService,
   FilesystemRuntime,
-  ScalaCodeExecutor,
-  ScalaTool,
+  ScalamodeTool,
   ScalamodeService,
   ScalamodeToolDefinition
 }
@@ -64,7 +64,7 @@ final class ServerCompositionSuite extends FunSuite {
           root <- temporaryRoot
           events <- Ref.make(Vector.empty[String])
           alive <- Ref.make(false)
-          executor = new ScalaCodeExecutor {
+          executor = new ScalaExecutor {
             def isAvailable: UIO[Boolean] = ZIO.succeed(true)
             def execute(
                 code: String,
@@ -74,11 +74,11 @@ final class ServerCompositionSuite extends FunSuite {
             ): Task[ExternalFunctionResult.ScalaMode] =
               ZIO.dieMessage("Assembly must not execute snippets")
           }
-          services = toolServices(events, alive).map(_.add[ScalaCodeExecutor](executor))
+          services = toolServices(events, alive).map(_.add[ScalaExecutor](executor))
           runtime <- ServerApplication.workspace(ConfigService.fixed(Config()), Chunk.empty, None, root, services)
         } yield {
           val definition = runtime.context(None).functions.find(_.name == ScalamodeToolDefinition.Execute).get
-          assertEquals(definition, ScalaTool.definition)
+          assertEquals(definition, ScalamodeTool.definition)
           assert(runtime.availability.availableFunctions.contains(ScalamodeToolDefinition.Execute))
         }
       }
@@ -92,7 +92,7 @@ final class ServerCompositionSuite extends FunSuite {
         events <- Ref.make(Vector.empty[String])
         alive <- Ref.make(false)
         executions <- Ref.make(0)
-        executor: ScalaCodeExecutor = new ScalaCodeExecutor with fmgp.yallmo.tool.scalamode.ScalaCodeExecutorServices {
+        executor: ScalaExecutor = new ScalaExecutor with fmgp.yallmo.tool.scalamode.ScalaCodeExecutorServices {
           def isAvailable = ZIO.succeed(true)
           def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
             ZIO.dieMessage("Expected the bound hello service")
@@ -126,7 +126,7 @@ final class ServerCompositionSuite extends FunSuite {
           Chunk(human),
           None,
           root,
-          toolServices(events, alive).map(_.add[ScalaCodeExecutor](executor))
+          toolServices(events, alive).map(_.add[ScalaExecutor](executor))
         )
         resolved <- runtime.resolve(sol)
         again <- runtime.resolve(sol)
@@ -176,7 +176,7 @@ final class ServerCompositionSuite extends FunSuite {
       events <- Ref.make(Vector.empty[String])
       alive <- Ref.make(false)
       executions <- Ref.make(0)
-      executor: ScalaCodeExecutor = new ScalaCodeExecutor with fmgp.yallmo.tool.scalamode.ScalaCodeExecutorServices {
+      executor: ScalaExecutor = new ScalaExecutor with fmgp.yallmo.tool.scalamode.ScalaCodeExecutorServices {
         def isAvailable = ZIO.succeed(true)
         def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
           ZIO.dieMessage("Expected default services")
@@ -227,7 +227,7 @@ final class ServerCompositionSuite extends FunSuite {
         Chunk(human),
         None,
         root,
-        toolServices(events, alive).map(_.add[ScalaCodeExecutor](executor))
+        toolServices(events, alive).map(_.add[ScalaExecutor](executor))
       )
       bindings <- ZIO.foreach(List(first, second, fallback))(runtime.resolve)
       before <- executions.get
@@ -279,7 +279,7 @@ final class ServerCompositionSuite extends FunSuite {
         }
         events <- Ref.make(Vector.empty[String])
         alive <- Ref.make(false)
-        executor = new ScalaCodeExecutor {
+        executor = new ScalaExecutor {
           def isAvailable: UIO[Boolean] = ZIO.succeed(true)
           def execute(
               code: String,
@@ -317,7 +317,7 @@ final class ServerCompositionSuite extends FunSuite {
             Chunk(human),
             Some(root),
             root,
-            toolServices(events, alive).map(_.add[ScalaCodeExecutor](executor))
+            toolServices(events, alive).map(_.add[ScalaExecutor](executor))
           )
           .provideSomeEnvironment[Scope](_.add[Client](selectedFilesystemClient))
         one <- runtime.resolve(first)
@@ -412,7 +412,7 @@ final class ServerCompositionSuite extends FunSuite {
         assertEquals(keys.distinct, keys)
         assertEquals(
           runtime.context(Some(one)).functions.find(_.name == ScalamodeToolDefinition.Execute).get,
-          ScalaTool.definition
+          ScalamodeTool.definition
         )
       }
     })
@@ -1138,7 +1138,7 @@ final class ServerCompositionSuite extends FunSuite {
       def unstagedDiff(path: Path): IO[GitError, CommandOutput] = ZIO.dieMessage(s"Unexpected git diff: $path")
       def stagedDiff(path: Path): IO[GitError, CommandOutput] = ZIO.dieMessage(s"Unexpected git diff: $path")
     }
-    val scala = new ScalaCodeExecutor {
+    val scala = new ScalaExecutor {
       def isAvailable: UIO[Boolean] = record("scala.available").as(false)
       def execute(
           code: String,

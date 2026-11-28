@@ -2,7 +2,8 @@ package fmgp.yallmo.model.scalamode
 
 import fmgp.yallmo.orchestration.{AgentFunction, ExternalFunctionCall, ExternalFunctionResult}
 import fmgp.yallmo.tool.{FunctionKey, FunctionToolDefinition, ScalaModeResult}
-import fmgp.yallmo.tool.scalamode.{ScalaCodeExecutor, ScalamodeFunction}
+import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
+import fmgp.yallmo.tool.scalamode.{ScalamodeFunction}
 import munit.ZSuite
 import zio.*
 
@@ -10,7 +11,7 @@ final class ScalamodeFunctionSuite extends ZSuite {
   private case class Prefix(value: String)
   private val definition = FunctionToolDefinition(FunctionKey.scalamode, "Scalamode")
   private val call = ExternalFunctionCall(FunctionKey.scalamode, "42")
-  private val executor = new ScalaCodeExecutor {
+  private val executor = new ScalaExecutor {
     def isAvailable = ZIO.succeed(true)
     def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
       ZIO.succeed(ExternalFunctionResult.ScalaMode(ScalaModeResult.Executed(code)))
@@ -19,7 +20,7 @@ final class ScalamodeFunctionSuite extends ZSuite {
     val definition = ScalamodeFunctionSuite.this.definition
     def execute(call: ExternalFunctionCall) =
       ZIO.serviceWith[Prefix](prefix => ExternalFunctionResult(prefix.value + call.argumentsJson))
-    override def withExecutor(executor: ScalaCodeExecutor) = Some(new ScalamodeFunction[Prefix] {
+    override def withExecutor(executor: ScalaExecutor) = Some(new ScalamodeFunction[Prefix] {
       val definition = integrated.definition
       def execute(call: ExternalFunctionCall) =
         ZIO.serviceWithZIO[Prefix](prefix =>

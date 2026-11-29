@@ -6,7 +6,7 @@ import fmgp.yallmo.orchestration.config.{ConfiguredAgentSettings, ProviderId}
 import zio.*
 
 /** One immutable configured generation: program, effective policy/context and its bound implementations travel
-  * together.
+  * together, including the run budget captured when this generation was resolved.
   */
 final case class ResolvedAgent private[orchestration] (
     program: AgentInstance[Any],
@@ -15,7 +15,8 @@ final case class ResolvedAgent private[orchestration] (
     adapter: Agent[Any],
     filesystem: Option[FsRead],
     providerId: Option[ProviderId],
-    settings: Option[ConfiguredAgentSettings]
+    settings: Option[ConfiguredAgentSettings],
+    budget: AgentBudget = AgentBudget.default
 ) {
   def tools: Chunk[AgentTool[Any]] = AgentTool.group(context.tools, functions)
   def id: AgentId = program.id

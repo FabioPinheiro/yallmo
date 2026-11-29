@@ -32,7 +32,12 @@ object App {
 
   private def application(username: String, logout: () => Unit, checkSession: () => Unit): HtmlElement = {
     val notifications = new UiNotifications
-    val speech = new MessageSpeech(MessageSpeech.browserPlayback, notifications.publish)
+    val speech = new MessageSpeech(
+      MessageSpeech.browserPlayback,
+      notifications.publish,
+      initialAutoRead = MessageSpeech.browserAutoRead,
+      saveAutoRead = MessageSpeech.saveBrowserAutoRead
+    )
     val disconnected = new EventBus[Throwable]
     val client = new OrchestratorWSClient(OrchestratorWSClient.defaultEndpoint, onDisconnect = disconnected.emit)
     val providers = new ProvidersModel(
@@ -80,6 +85,7 @@ object App {
     var mounted = false
     def close(): Unit = {
       connected.set(false)
+      speech.stop()
       titles.disable()
       voice.disable()
       providers.disable()
@@ -239,6 +245,7 @@ object App {
       disconnected.events --> { error =>
         if mounted && !intentionalClose then {
           connected.set(false)
+          speech.stop()
           voice.disable()
           chat.disable()
           titles.disable()
@@ -303,7 +310,11 @@ object App {
           span(cls := "username", idAttr := "username", tabIndex := 0, username),
           button(typ := "button", "Log out", onClick --> (_ => { close(); logout() })),
           span(cls := "connection-status", role := "status", child.text <-- connection.signal),
-          ChatView.agentSelect(chat, scalamode.state.signal.map(_.pending).combineWith(branchBusy).map(_ || _)),
+          div(
+            cls := "chat-toolbar-controls",
+            speech.autoReadButton(),
+            ChatView.agentSelect(chat, scalamode.state.signal.map(_.pending).combineWith(branchBusy).map(_ || _))
+          ),
           button(
             typ := "button",
             "Reconnect",

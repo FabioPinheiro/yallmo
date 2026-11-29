@@ -72,12 +72,16 @@ private[webharness] final case class ChatState(
   def canSend: Boolean = sendBlockedReason.isEmpty
 }
 
+/** A terminal reply from a successful local submission, not a transcript or history-loading event. */
+private[webharness] final case class CompletedChatReply(conversation: String, text: String)
+
 /** App-owned drafts and terminal bookkeeping; mounted Chat alone owns the scoped event feed. No authoring replay. */
 private[webharness] final class ChatModel(client: OrchestratorWSClient, notify: UiNotice => Unit = _ => ())(using
     ExecutionContext
 ) {
   val state = Var(ChatState())
   val voiceInsertions = new EventBus[VoiceInsertion]
+  val completedReplies = new EventBus[CompletedChatReply]
   private var initializedIdentity = Option.empty[AgentId]
   private var listVersion = 0L
   private var liveSummaries = Map.empty[SessionId, SessionSummary]
@@ -426,6 +430,11 @@ private[webharness] final class ChatModel(client: OrchestratorWSClient, notify: 
       if reconcilePublication && state.now().active == id && mounted && visible && connected then {
         retire()
         attach()
+      }
+      result match {
+        case Success(TurnOutcome.Succeeded(_, answer, _)) =>
+          completedReplies.emit(CompletedChatReply(id, answer.text))
+        case _ => ()
       }
       refreshList()
     }

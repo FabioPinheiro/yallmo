@@ -166,7 +166,6 @@ replaying effects. Pending writes drain on success, typed failure, timeout or in
 suffix retries and warnings, not a crash transaction. Accepted prompts/tool effects are not rolled back, and no exactly-once,
 automatic resubmission, replay ledger or general cancellation API is promised.
 
-Default execution budget: 12 turns, 24 actions, two minutes. It does not bound admission, prompt persistence or final draining.
 Tool typed failures become correlated error outputs; defects do not take that typed-error path. Capability checks are not
 an OS sandbox. Optional approval is an explicit tool wrapper, not an automatically installed service.
 

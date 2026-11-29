@@ -17,6 +17,8 @@ import zio.json.ast.Json
   *   native model/systemPrompt/thinkingLevel/parallelToolCalls settings used during request assembly
   * @param capabilities
   *   omitted fields inherit the application's available context; explicit empty allowlists disable capabilities
+  * @param budget
+  *   per-run turn/action limits and timeout; omitted fields retain application defaults
   * @param filesystem
   *   optional trusted root configuration; decoding does not open or grant a filesystem capability
   */
@@ -26,7 +28,8 @@ final case class AgentConfig(
     config: Json.Obj = Json.Obj(),
     capabilities: AgentCapabilities = AgentCapabilities(),
     filesystem: Option[FileSystemConfig] = None,
-    scalamodeExecution: ScalaExecutionEnvironment = ScalaExecutionEnvironment.Jvm
+    scalamodeExecution: ScalaExecutionEnvironment = ScalaExecutionEnvironment.Jvm,
+    budget: AgentBudgetConfig = AgentBudgetConfig()
 )
 object AgentConfig {
   private val derived = DeriveJsonCodec.gen[AgentConfig]
@@ -37,6 +40,8 @@ object AgentConfig {
             key == "scalamodeExecution" && field == Json.Null
           } =>
         Left("scalamodeExecution must be jvm, js-node or jvm-unrestricted when supplied")
+      case value: Json.Obj if value.fields.exists { case (key, field) => key == "budget" && field == Json.Null } =>
+        Left("Agent budget must be an object when supplied")
       case value => derived.decoder.fromJsonAST(value)
     }
   )

@@ -131,5 +131,5 @@ final case class AgentBudget(
 }
 
 object AgentBudget {
-  val default: AgentBudget = AgentBudget(maxTurns = 12, maxActions = 24, timeout = 2.minutes)
+  val default: AgentBudget = AgentBudget(maxTurns = 128, maxActions = 256, timeout = 10.minutes)
 }

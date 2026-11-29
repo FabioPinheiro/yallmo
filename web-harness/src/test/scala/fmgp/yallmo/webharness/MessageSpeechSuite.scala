@@ -19,10 +19,13 @@ final class MessageSpeechSuite extends FunSuite {
   private final class Harness(
       supported: Boolean = true,
       startTimeout: Int = 4500,
-      completionTimeout: Double = 120000
+      completionTimeout: Double = 120000,
+      initialAutoRead: Boolean = false,
+      failSaving: Boolean = false
   ) {
     val requests = mutable.ListBuffer.empty[Request]
     val notices = mutable.ListBuffer.empty[UiNotice]
+    val preferences = mutable.ListBuffer.empty[Boolean]
     var throwOnSpeak = false
     var failImmediately = false
     var errorOnCancel = false
@@ -39,13 +42,80 @@ final class MessageSpeechSuite extends FunSuite {
         }
       }
     }
-    val speech = new MessageSpeech(playback, notice => { notices += notice; () }, startTimeout, _ => completionTimeout)
+    val speech = new MessageSpeech(
+      playback,
+      notice => { notices += notice; () },
+      startTimeout,
+      _ => completionTimeout,
+      initialAutoRead,
+      value => {
+        if failSaving then throw new IllegalStateException("storage blocked")
+        preferences += value
+        ()
+      }
+    )
   }
 
   private def waitForTimers(): Future[Unit] = {
     val result = Promise[Unit]()
     val _ = setTimeout(60) { result.success(()); () }
     result.future
+  }
+
+  test("auto-read defaults off; enabling persists without starting speech; disabling cancels immediately") {
+    val h = new Harness()
+    assert(!h.speech.autoReadEnabled.now())
+    h.speech.readReply("not opted in")
+    assert(h.requests.isEmpty)
+    h.speech.setAutoRead(true)
+    assert(h.speech.autoReadEnabled.now())
+    assertEquals(h.preferences.toList, List(true))
+    assert(h.requests.isEmpty)
+    h.speech.readReply("**Final reply**")
+    assertEquals(h.requests.map(_.text).toList, List("**Final reply**"))
+    h.speech.setAutoRead(false)
+    assert(h.requests.head.cancelled)
+    assertEquals(h.speech.active.now(), None)
+    h.speech.readReply("off again")
+    assertEquals(h.requests.size, 1)
+    assertEquals(h.preferences.toList, List(true, false))
+  }
+
+  test("a restored preference does not start speech; blocked storage does not break the toggle") {
+    val h = new Harness(initialAutoRead = true, failSaving = true)
+    assert(h.speech.autoReadEnabled.now())
+    assert(h.requests.isEmpty)
+    h.speech.setAutoRead(false)
+    assert(!h.speech.autoReadEnabled.now())
+    h.speech.setAutoRead(true)
+    h.speech.readReply("new reply")
+    assertEquals(h.requests.map(_.text).toList, List("new reply"))
+    h.speech.stop()
+  }
+
+  test("automatic speech skips capture and empty replies without queueing or retrying") {
+    val h = new Harness(initialAutoRead = true)
+    h.speech.readReply(" \n ")
+    assert(h.requests.isEmpty)
+    h.speech.setCaptureActive(true)
+    h.speech.readReply("must not record speech")
+    h.speech.setCaptureActive(false)
+    assert(h.requests.isEmpty)
+    h.speech.readReply("new reply")
+    h.requests.last.failed()
+    assertEquals(h.requests.size, 1)
+    assertEquals(h.notices.size, 1)
+    h.speech.stop()
+    assert(h.speech.autoReadEnabled.now())
+  }
+
+  test("unsupported browsers cannot enable automatic speech even with a restored preference") {
+    val h = new Harness(supported = false, initialAutoRead = true)
+    assert(!h.speech.autoReadEnabled.now())
+    h.speech.setAutoRead(true)
+    h.speech.readReply("unavailable")
+    assert(!h.speech.autoReadEnabled.now())
+    assert(h.requests.isEmpty)
   }
 
   test("all text is prepared verbatim, including Markdown, code, JSON and whitespace") {

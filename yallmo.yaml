@@ -43,6 +43,10 @@ agents:
       model: ai/gemma4:E4B
       systemPrompt: You are Gemma, a concise assistant.
   Ananse:
+    budget:
+      maxTurns: 128
+      maxActions: 256
+      timeoutSeconds: 600
     agentType: ChatGPTAgent
     scalamodeExecution: jvm-unrestricted
     providerIds:
@@ -52,6 +56,10 @@ agents:
       systemPrompt: You are Ananse, a concise assistant with full access to the machine.
       thinkingLevel: high
   sol:
+    budget:
+      maxTurns: 128
+      maxActions: 256
+      timeoutSeconds: 600
     agentType: ChatGPTAgent
     providerIds:
     - sbx-openai

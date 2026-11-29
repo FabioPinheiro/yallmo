@@ -8,6 +8,11 @@ agents:
   assistant:
     agentType: OAIAgent
     providerIds: [local]
+    # Optional per-run guardrails; omitted fields use these defaults.
+    budget:
+      maxTurns: 128
+      maxActions: 256
+      timeoutSeconds: 600
     filesystem:
       root: ./workspace
     capabilities:

@@ -76,6 +76,54 @@ providers:
     }
   }
 
+  test("YAML budgets use typed defaults and preserve explicit overrides when rendered") {
+    val text = fixture.replace(
+      "    agentType: OAIAgent",
+      """    budget:
+      maxTurns: 64
+      maxActions: 90
+      timeoutSeconds: 1200
+    agentType: OAIAgent"""
+    )
+    val path = Path.of("budget.yaml")
+    val document = ConfigDocument.parse(path, text).toOption.get
+    val expected = AgentBudgetConfig(64, 90, 1200)
+    assertEquals(document.config.agents(AgentId("assistant")).budget, expected)
+    val rendered = document.render(document.json).toOption.get
+    assertEquals(ConfigDocument.parse(path, rendered).toOption.get.config, document.config)
+    assertEquals(
+      ConfigDocument.parse(path, fixture).toOption.get.config.agents(AgentId("assistant")).budget,
+      AgentBudgetConfig()
+    )
+    val partial = fixture.replace("    agentType: OAIAgent", "    budget: {maxTurns: 32}\n    agentType: OAIAgent")
+    assertEquals(
+      ConfigDocument.parse(path, partial).toOption.get.config.agents(AgentId("assistant")).budget,
+      AgentBudgetConfig(maxTurns = 32)
+    )
+  }
+
+  test("invalid YAML budgets fail during loading and programmatic budgets are validated too") {
+    val path = Path.of("budget.yaml")
+    val budgets = Seq("null", "[]", "{unknown: 1}") ++
+      (for
+        field <- Seq("maxTurns", "maxActions", "timeoutSeconds")
+        value <- Seq("0", "-1", "null", "1.5", "2147483648", "'600'", "true")
+      yield s"{$field: $value}")
+    for budget <- budgets do {
+      val text = fixture.replace("    agentType: OAIAgent", s"    budget: $budget\n    agentType: OAIAgent")
+      assert(ConfigDocument.parse(path, text).isLeft, budget)
+    }
+    for invalid <- Seq(
+        AgentBudgetConfig(maxTurns = 0),
+        AgentBudgetConfig(maxActions = -1),
+        AgentBudgetConfig(timeoutSeconds = 0)
+      )
+    do
+      assert(
+        ConfigFile.validate(Config(agents = Map(AgentId("bad") -> AgentConfig("OAIAgent", budget = invalid)))).isLeft
+      )
+  }
+
   test("missing YAML initializes privately and concurrent callers see one complete document") {
     withDirectory { root =>
       val path = root.resolve("nested/yallmo.yaml")

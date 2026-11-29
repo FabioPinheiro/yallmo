@@ -245,6 +245,7 @@ final class AgentCatalog[-R] private (
                     value.copy(scalamodeExecution = executor.executionEnvironment)
                   )
                 )
+              budget <- ZIO.fromEither(definition.budget.toBudget)
               entry <- configuredAgentNow(id, definition, scalamodeOverride)
               adapter = entry._1
               filesystem = entry._2
@@ -323,7 +324,8 @@ final class AgentCatalog[-R] private (
                 adapter,
                 filesystem,
                 definition.providerIds.headOption,
-                settings
+                settings,
+                budget
               )
               _ <- ZIO.when(scalamodeOverride.isEmpty)(ZIO.succeed {
                 resolvedAgents = resolvedAgents.updated(id, resolved)

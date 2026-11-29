@@ -117,7 +117,7 @@ The output still contains any literal credentials from the source: do not log, s
 - `AgentCatalog.make(configuration, agents)` also accepts already-created agents such as human input channels, retaining their environment requirements. Duplicate supplied IDs and collisions with configured IDs are rejected.
 - `AgentCatalog.fromAgents(agents)` needs no HTTP client and supports existing startup/test code.
 - `OrchestratorLive` delegates resolution to the registry. Its only factories are `inMemory(catalog)` and `filesystem(root, catalog)`; callers must construct `AgentCatalog` explicitly. Already-created agents go through `AgentCatalog.fromAgents(agents)` first.
-- `AgentCatalog.resolve` caches complete `ResolvedAgent` generations: bound program, effective static context, tools and read capability. Server tool selection binds agent read roots independently of Scala RPC wiring.
+- `AgentCatalog.resolve` caches complete `ResolvedAgent` generations: bound program, effective static context, tools, read capability and run budget. Server tool selection binds agent read roots independently of Scala RPC wiring.
 - Lookups do not contact providers or authenticate. ChatGPT profiles use independent resolved credentials (literal or explicitly environment-referenced); refresh is deferred until inference, shared by agents using the same connection, and retained **only in memory**.
 - A registry uses a fixed configuration snapshot except for explicit `updateChatGptCredentials`: it publishes a fresh
   provider connection and invalidates that provider's dependent adapter and complete executable-agent entries atomically. Rooted filesystem capabilities

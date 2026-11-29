@@ -286,7 +286,16 @@ without creating a chat session. Leaving the page does not cancel execution.
 Each message card (including tool messages and server-observed pending messages) has a small **Read** button. It reads the full
 message content verbatim, including Markdown/code and collapsed text, using the browser's default voice. It does not
 read card metadata or download attachments. Click **Stop** to cancel; reading another message replaces playback.
-Leaving the card's view, page exit and application unmount stop playback. Nothing is read automatically.
+Leaving the card's view, page exit and application unmount stop playback.
+
+The toolbar has **Auto-read: Off / On** immediately before the agent selector. It defaults to Off and remembers only
+this boolean preference in browser local storage (when available). When On, new successful submissions made through
+Chat read their final assistant answer once, after execution completes, only while that conversation is active and Chat
+is visible. Intermediate commentary, reasoning/continuations, tool traffic, historical messages, and turns submitted by
+other clients are not automatically read. Opening/reloading history or enabling the toggle never replays old replies.
+Turning it Off, switching conversations, leaving Chat, hiding the page or disconnecting stops playback. Microphone capture
+suppresses automatic playback without queueing it for later. Existing per-message Read/Stop controls remain available;
+the keyboard Stop speech command also stops automatic playback without disabling the preference.
 
 Reading uses native `speechSynthesis` and does **not** require a configured `Transcriber`, a microphone, a backend
 request or a new session. Unsupported browsers and empty messages have disabled buttons. Browser errors/stalls show

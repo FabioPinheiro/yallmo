@@ -125,6 +125,13 @@ object ConfigFile {
         YallmoError.InvalidConfig("browserAudioPort must be between 1 and 65535")
       )
       _ <- Either.cond(
+        config.agents.values.forall(_.budget.toBudget.isRight),
+        (),
+        YallmoError.InvalidConfig(
+          "Agent budget.maxTurns, budget.maxActions and budget.timeoutSeconds must be positive integers"
+        )
+      )
+      _ <- Either.cond(
         config.agents.values.forall(_.filesystem.forall(_.root.trim.nonEmpty)),
         (),
         YallmoError.InvalidConfig("Agent filesystem.root must not be blank")

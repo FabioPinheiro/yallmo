@@ -355,11 +355,11 @@ object AgentRunner {
       requestProgram: AgentInstance[Any] => AgentInstance[Any] = identity
   ): AgentExecution[Any] =
     new AgentRunner[Any](agent.functions.map(tool => tool.definition.name -> tool).toMap)
-      .executionWithContext(requestProgram(agent.program), agent.context, AgentBudget.default, resolved = true)
+      .executionWithContext(requestProgram(agent.program), agent.context, agent.budget, resolved = true)
 
   def invocation(agent: ResolvedAgent, scalamodeExecutor: Option[ScalaExecutor] = None): AgentInvocation[Any] =
     new AgentRunner[Any](agent.functions.map(tool => tool.definition.name -> tool).toMap)
-      .invocationWithContext(agent.program, agent.context, AgentBudget.default, resolved = true, scalamodeExecutor)
+      .invocationWithContext(agent.program, agent.context, agent.budget, resolved = true, scalamodeExecutor)
 
   val LogAnnotationKey = "agentRunnerId"
 }

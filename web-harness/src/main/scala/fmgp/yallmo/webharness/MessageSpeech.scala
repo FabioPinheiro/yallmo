@@ -11,10 +11,41 @@ private[webharness] final class MessageSpeech(
     playback: MessageSpeech.Playback,
     notify: UiNotice => Unit,
     startTimeoutMillis: Int = 4500,
-    completionTimeoutMillis: String => Double = text => math.max(120000.0, text.length.toDouble * 200)
+    completionTimeoutMillis: String => Double = text => math.max(120000.0, text.length.toDouble * 200),
+    initialAutoRead: Boolean = false,
+    saveAutoRead: Boolean => Unit = _ => ()
 ) {
   private[webharness] val active = Var(Option.empty[AnyRef])
   private val captureActive = Var(false)
+  val autoReadEnabled = Var(initialAutoRead && playback.available)
+
+  /** This preference only affects future completed replies; enabling it never replays history. */
+  def setAutoRead(enabled: Boolean): Unit = {
+    val next = enabled && playback.available
+    autoReadEnabled.set(next)
+    if !next then stop()
+    try saveAutoRead(next)
+    catch { case NonFatal(_) => () } // Storage may be blocked; the in-memory preference still works.
+  }
+
+  def autoReadButton(): HtmlElement =
+    button(
+      typ := "button",
+      idAttr := "auto-read",
+      cls := "auto-read",
+      aria.label := "Automatically read new assistant replies aloud",
+      aria.pressed <-- autoReadEnabled.signal.map(_.toString),
+      child.text <-- autoReadEnabled.signal.map(if _ then "🔊 Auto-read: On" else "🔊 Auto-read: Off"),
+      disabled := !playback.available,
+      title := (if playback.available then
+                  "Read new completed replies in the active chat. Turning off stops playback. Saved in this browser."
+                else "Read aloud is not supported by this browser."),
+      onClick --> (_ => setAutoRead(!autoReadEnabled.now()))
+    )
+
+  /** Call only for a new successful submission in the visible, active chat, never from transcript rendering. */
+  def readReply(text: String): Unit =
+    if autoReadEnabled.now() && !captureActive.now() then toggle(new Object, MessageText.forSpeech(text))
 
   /** Avoid recording synthesized speech as microphone input; playback remains independent of agent availability. */
   def setCaptureActive(recording: Boolean): Unit = {
@@ -102,6 +133,14 @@ private[webharness] final class MessageSpeech(
 }
 
 private[webharness] object MessageSpeech {
+  private val autoReadKey = "yallmo.chat.autoRead"
+
+  def browserAutoRead: Boolean =
+    try org.scalajs.dom.window.localStorage.getItem(autoReadKey) == "true"
+    catch { case NonFatal(_) => false }
+
+  def saveBrowserAutoRead(enabled: Boolean): Unit =
+    org.scalajs.dom.window.localStorage.setItem(autoReadKey, enabled.toString)
 
   /** A cancellable retained utterance; callbacks describe browser events, not proof of audible sound. */
   trait Playback {

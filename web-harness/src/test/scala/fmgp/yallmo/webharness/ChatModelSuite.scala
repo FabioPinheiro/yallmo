@@ -1,5 +1,6 @@
 package fmgp.yallmo.webharness
 
+import com.raquo.airstream.ownership.ManualOwner
 import fmgp.yallmo.model.{AgentId, MessageId}
 import fmgp.yallmo.orchestration.{
   AgentResult,
@@ -44,6 +45,9 @@ final class ChatModelSuite extends FunSuite {
     }
     val socket = new OrchestratorWSClientSuite.Harness()
     val model = new ChatModel(socket.client)
+    private val owner = new ManualOwner
+    val replies = mutable.ListBuffer.empty[CompletedChatReply]
+    model.completedReplies.events.foreach(reply => { replies += reply; () })(using owner)
     def flush(): Unit = while callbacks.nonEmpty do callbacks.dequeue().run()
     val initialization = socket.initialize(methods = List(TurnSubmit.method), configured = Some(Chunk(assistant)))
     flush()
@@ -135,7 +139,38 @@ final class ChatModelSuite extends FunSuite {
       flush()
     }
     def ids: List[MessageId] = model.state.now().current.snapshot.toList.flatMap(_.messages.map(_.id))
-    def close(): Unit = { model.leave(); socket.client.close(); flush() }
+    def close(): Unit = { owner.killSubscriptions(); model.leave(); socket.client.close(); flush() }
+  }
+
+  test("completed replies come only from successful local turns, not history, pending messages or the last record") {
+    val h = new Harness
+    h.model.resume(h.target.value)
+    h.baseline(List(first, tool, output, reply))
+    assert(h.replies.isEmpty)
+    val turn = h.send()
+    val reasoning = message('e', Some(reply.id), "reasoning")
+    h.event(EventChange.Pending("thinking", Chunk(reasoning)))
+    h.confirm(List(first, tool, output, reply, reasoning), 2)
+    assert(h.replies.isEmpty)
+    h.finish(turn, List(first, tool, output, reply, reasoning))
+    assertEquals(h.replies.toList, List(CompletedChatReply(h.target.value, "done")))
+    h.model.reload()
+    h.baseline(List(first, tool, output, reply, reasoning), 2)
+    assertEquals(h.replies.size, 1)
+    h.close()
+  }
+
+  test("failed and unknown turn outcomes never emit an automatic reply") {
+    for knownRejection <- List(true, false) do {
+      val h = new Harness
+      h.baseline()
+      val turn = h.send()
+      val error = if knownRejection then JsonRpc.Error(-32602, "rejected") else JsonRpc.Error.InternalError
+      h.socket.sockets.last.events.message(JsonRpc.Failure(turn.id, error).toJson)
+      h.flush()
+      assert(h.replies.isEmpty)
+      h.close()
+    }
   }
 
   test("unnamed subscription is read-only and ready before New(Some(id)); Send fabricates no message") {

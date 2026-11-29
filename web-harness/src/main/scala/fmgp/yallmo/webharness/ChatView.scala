@@ -213,8 +213,11 @@ private[webharness] object ChatView {
     val history =
       current.map(c => (c.snapshot.toList.flatMap(_.messages.toList) ++ c.serverPending).distinctBy(_.id)).distinct
     val pendingIds = current.map(_.serverPending.map(_.id).toSet).distinct
-    val visibility: js.Function1[dom.Event, Unit] = _ =>
-      model.visibilityChanged(dom.document.visibilityState != "hidden")
+    val visibility: js.Function1[dom.Event, Unit] = _ => {
+      val visible = dom.document.visibilityState != "hidden"
+      if !visible then speech.stop()
+      model.visibilityChanged(visible)
+    }
     var composer = Option.empty[dom.HTMLTextAreaElement]
     var cursor = Option.empty[(String, Long, Int, Int)]
     def remember(element: dom.HTMLTextAreaElement): Unit = {
@@ -236,11 +239,17 @@ private[webharness] object ChatView {
         model.enter(dom.document.visibilityState != "hidden")
       },
       onUnmountCallback { _ =>
+        speech.stop()
         model.leave()
         dom.document.removeEventListener("visibilitychange", visibility)
         voice.cancel(false)
       },
-      state.map(_.active).distinct.changes --> (_ => voice.cancel(false)),
+      state.map(_.active).distinct.changes --> (_ => { speech.stop(); voice.cancel(false) }),
+      model.completedReplies.events --> { reply =>
+        if model.state.now().active == reply.conversation && model.state.now().enabled &&
+          dom.document.visibilityState != "hidden"
+        then speech.readReply(reply.text)
+      },
       model.voiceInsertions.events --> { insertion =>
         composer.foreach { element =>
           val _ = dom.window.requestAnimationFrame { _ =>

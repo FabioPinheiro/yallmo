@@ -11,6 +11,25 @@ Implemented plan records now live in `lixo/completed/`; moving them does not clo
 - [x] **Blob append failure:** in `core/jvm/src/main/scala/fmgp/yallmo/orchestration/OrchestratorLive.scala`, append the message successfully before capturing the producer exit/finalizing its buffer. Permanent regression coverage in `StorageAudioSuite` proves failed message persistence never submits an empty blob or consumes its ID on either storage backend; producer failure, cancellation and defects still preserve collected bytes after a successful append.
 - [ ] **Managed history acceptance:** manually inspect a synthetic rewritten session in the graph; run the opt-in synthetic-data live System One + conversational-provider smoke only with explicit consent; disposition qualified full-server/REPL failures. Automated validation is not live acceptance.
 
+### TODO - Reasoning order and chat presentation
+
+Reasoning records sometimes appear after the final assistant reply in the web-harness chat. This does not necessarily mean the model continued reasoning after answering: the current harness separates and reconstructs the provider response before persisting it.
+
+**Current implementation:**
+
+- `core/shared/src/main/scala/fmgp/yallmo/orchestration/NativeFunctionAgent.scala` concatenates assistant text from the provider response and collects reasoning records separately into `AgentTurn.additionalMessages`.
+- `core/shared/src/main/scala/fmgp/yallmo/orchestration/AgentRunner.scala` constructs `generated` as `assistant ++ additionalMessages`, so accompanying reasoning is persisted after assistant text, including on final-answer turns.
+- `web-harness/src/main/scala/fmgp/yallmo/webharness/ChatView.scala` renders transcript order rather than reconstructing the provider's original output order.
+- For OpenAI Codex, a reasoning record can include an optional provider-supplied summary and an opaque encrypted continuation. These are not equivalent to readable internal reasoning; continuation data must remain available for provider replay without being exposed or spoken as user-facing text.
+
+**Explore before choosing a fix:**
+
+- [ ] Trace provider output order through mapping, `AgentTurn`, persistence, pending observations and refreshed history. Cover final answers and tool-call turns; establish which ordering information is currently lost.
+- [ ] Evaluate preserving ordered provider output instead of splitting and concatenating it. Account for multiple assistant text items, interleaved reasoning/tool calls, replay requirements and compatibility with existing stored sessions. Do not assume swapping the two collections restores the original order.
+- [ ] Decide how chat should present reasoning summaries: collapsed by default, grouped with the corresponding reply, or omitted from the normal transcript with details available elsewhere. Keep storage/replay semantics separate from display preferences.
+- [ ] Add regression coverage for reasoning before/after assistant text, multiple output items, tool-call turns, and consistent ordering between live updates and history reloads.
+- [ ] When implementing the proposed Auto-read toggle near agent selection, select eligible completed assistant replies explicitly—not the last transcript record. Exclude reasoning/continuations and tool traffic, and avoid replaying speech on reload or conversation switches.
+
 ### TODO other
 
 - [ ] Authentication, cancellation/status APIs and richer run-management machinery.

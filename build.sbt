@@ -18,6 +18,10 @@ ThisBuild / libraryDependencySchemes ++= Seq(
 )
 // JVM flags must not leak into Scala.js projects or test runners.
 lazy val jvmSettings = Seq(
+  // munit-zio creates scoped runtimes with JVM shutdown hooks. In-process tests let those hooks
+  // outlive sbt's test classloader; shutdown can then spin on loader-constraint LinkageErrors.
+  // Keep runtime acquisition and shutdown in the same child JVM (never apply to Scala.js).
+  Test / fork := true,
   // JVM-only security overrides also apply to tests; these do not add dependencies to Scala.js projects.
   // Revisit/remove these when Google Auth and Netty request patched versions themselves; never suppress the scan.
   dependencyOverrides ++= Seq(
@@ -209,7 +213,6 @@ lazy val core = crossProject(JSPlatform, JVMPlatform)
       "com.google.genai" % "google-genai" % "1.80.0",
     ),
     Compile / run / fork := true,
-    Test / fork := true,
   )
 lazy val coreJVM = core.jvm.settings(
   // Explicit, isolated worker tooling, not the server/core/test runtime classpath.
@@ -271,7 +274,6 @@ lazy val rpc = crossProject(JSPlatform, JVMPlatform)
   .jvmSettings(jvmSettings)
   .jvmSettings(
     libraryDependencies += "dev.zio" %% "zio-http" % "3.11.6",
-    Test / fork := true,
   )
 lazy val rpcJVM = rpc.jvm
 lazy val rpcJS = rpc.js.settings(
@@ -392,7 +394,6 @@ lazy val server = project
     name := "yallmo-server",
     Compile / mainClass := Some("fmgp.yallmo.server.MainServer"),
     Compile / run / fork := true,
-    Test / fork := true,
     libraryDependencies ++= Seq(
       "org.scalameta" %% "munit" % "1.2.4" % Test,
       "com.github.poslegm" %% "munit-zio" % "0.4.1" % Test,

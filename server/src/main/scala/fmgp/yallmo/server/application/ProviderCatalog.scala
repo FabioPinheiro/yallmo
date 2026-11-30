@@ -145,11 +145,12 @@ object ProviderCatalog {
   /** Creation intentionally has no OAuth or secret fields, nor a ChatGPT endpoint override. */
   enum Creation {
     case OAI(endpoint: String)
+    case SherpaOnnx(endpoint: String)
     case ChatGPT
   }
 
   enum ProviderType {
-    case OAI, ChatGPT
+    case OAI, ChatGPT, SherpaOnnx
   }
 
   /** Presence only, not a claim that credentials are current or usable. */
@@ -209,10 +210,27 @@ object ProviderCatalog {
   private def toProvider(creation: Creation): Either[Error, ProviderConfig] = creation match {
     case Creation.OAI(endpoint) =>
       Either.cond(httpUri(endpoint).isDefined, ProviderConfig.OAI(endpoint), Error.InvalidEndpoint)
-    case Creation.ChatGPT => Right(ProviderConfig.ChatGPT())
+    case Creation.ChatGPT              => Right(ProviderConfig.ChatGPT())
+    case Creation.SherpaOnnx(endpoint) =>
+      Either.cond(
+        Try(new URI(endpoint)).toOption.exists(uri =>
+          Set("ws", "wss").contains(uri.getScheme) && uri.getHost != null &&
+            uri.getUserInfo == null && uri.getQuery == null && uri.getFragment == null && uri.getPath == "/stream"
+        ),
+        ProviderConfig.SherpaOnnx(endpoint),
+        Error.InvalidEndpoint
+      )
   }
 
   private def summarize(id: ProviderId, definition: ProviderConfig): Entry = definition match {
+    case _: ProviderConfig.SherpaOnnx =>
+      Entry(
+        id,
+        displayText(ProviderId.value(id)),
+        ProviderType.SherpaOnnx,
+        "<configured speech endpoint>",
+        CredentialStatus.NotApplicable
+      )
     case ProviderConfig.OAI(endpoint) =>
       Entry(
         id,

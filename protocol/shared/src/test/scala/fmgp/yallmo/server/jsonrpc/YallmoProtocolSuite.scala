@@ -39,6 +39,38 @@ final class YallmoProtocolSuite extends FunSuite {
   private val head = MessageId.unsafe("sha256:" + "a" * 64)
   private val blobId = BlobId.from("00000000-0000-0000-0000-000000000001").fold(fail(_), identity)
 
+  test("uncertain audio publication carries a stable blob identity without claiming successful storage") {
+    val outcome: AudioStorageResult = AudioStorageResult.Uncertain(blobId)
+    assertEquals(outcome.toJson.fromJson[AudioStorageResult], Right(outcome))
+    assertEquals(outcome.toJson, s"""{"Uncertain":{"blobId":${blobId.toJson}}}""")
+    assertEquals(ErrorCode.TimedOut, -32008)
+  }
+
+  test("audio recording identities, segment identities and stored blobs remain distinct validated strings") {
+    import fmgp.yallmo.server.protocol.AudioRecordingId
+    import fmgp.yallmo.model.llm.{AudioLanguage, AudioSegmentId}
+    val recording = AudioRecordingId.fresh()
+    val segment = AudioSegmentId.fresh()
+    assertEquals(recording.toJson.fromJson[AudioRecordingId], Right(recording))
+    assert(AudioRecordingId.from("1").isLeft)
+    assert(AudioRecordingId.from(recording.value.toUpperCase).isLeft)
+    val start = AudioStart.Params(AgentId("test-streaming"), "audio-1", Some(AudioLanguage.PortuguesePortugal))
+    assertEquals(start.toJson.fromJson[AudioStart.Params], Right(start))
+    assert("{\"agentId\":\"test-streaming\",\"nonce\":\"a\",\"language\":\"xx\"}".fromJson[AudioStart.Params].isLeft)
+    assert(
+      "{\"agentId\":\"test-streaming\",\"nonce\":\"a\",\"language\":\"en\",\"authToken\":\"private\"}"
+        .fromJson[AudioStart.Params]
+        .isLeft
+    )
+    val update = AudioUpdated.Params(recording, "audio-1", 2, AudioUpdate.TextPartial(segment, "revised"))
+    assertEquals(update.toJson.fromJson[AudioUpdated.Params], Right(update))
+    val terminal =
+      AudioUpdated.Params(recording, "audio-1", 3, AudioUpdate.Completed("done", AudioStorageResult.Saved(blobId)))
+    assertEquals(terminal.toJson.fromJson[AudioUpdated.Params], Right(terminal))
+    assert(!update.toString.contains("revised"))
+    assertEquals(AudioUpdated.method, "audio.update")
+  }
+
   test("skill inspection wire contract preserves metadata and uses strict named parameters") {
     val summary = SkillSummary("guide", "A guide", true, 2, Some("Ada"), Some("1.2"))
     assertWire(
@@ -540,7 +572,7 @@ final class YallmoProtocolSuite extends FunSuite {
         Nil,
         MaxBlobChunkBytes
       ),
-      """{"serverInstanceId":"instance1","identity":{"id":"human","role":"operator","agentIds":["human","web-user-human"]},"methods":["sessions.list"],"notifications":[],"maxBlobChunkBytes":65536}"""
+      """{"serverInstanceId":"instance1","identity":{"id":"human","role":"operator","agentIds":["human","web-user-human"]},"methods":["sessions.list"],"notifications":[],"maxBlobChunkBytes":65536,"streamingTranscribers":[]}"""
     )
   }
 
@@ -560,7 +592,7 @@ final class YallmoProtocolSuite extends FunSuite {
     val capable = viewer.copy(configuredAgentIds = Some(Chunk(agentId)))
     assertWire(
       capable,
-      """{"serverInstanceId":"instance1","identity":{"id":"agent1","role":"viewer","agentIds":["agent1","web-user-agent1"]},"methods":[],"notifications":[],"maxBlobChunkBytes":65536,"configuredAgentIds":["agent1"]}"""
+      """{"serverInstanceId":"instance1","identity":{"id":"agent1","role":"viewer","agentIds":["agent1","web-user-agent1"]},"methods":[],"notifications":[],"maxBlobChunkBytes":65536,"configuredAgentIds":["agent1"],"streamingTranscribers":[]}"""
     )
     assertEquals(viewer.toJson.fromJson[Initialize.Result], Right(viewer))
   }

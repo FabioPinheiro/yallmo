@@ -60,6 +60,66 @@ final class AgentCatalogSuite extends FunSuite {
 
   private val noNetwork = fakeClient(_ => ZIO.dieMessage("Initialization must not send HTTP requests"))
 
+  test("speech-only providers stay inert, are cached and cannot be selected as text agents") {
+    val speech = ProviderId.unsafe("speech")
+    val result = run(for {
+      registry <- AgentCatalog
+        .make(
+          ConfigService.fixed(
+            Config(
+              providers = Map(speech -> ProviderConfig.SherpaOnnx("ws://127.0.0.1:6006/stream")),
+              agents = Map(bob -> AgentConfig("OAIAgent", Seq(speech)))
+            )
+          )
+        )
+        .provideEnvironment(ZEnvironment(noNetwork))
+      first <- registry.getAudioStreamingProvider(speech)
+      second <- registry.getAudioStreamingProvider(speech)
+      text <- registry.getAgent(bob).either
+    } yield (first, second, text))
+    assert(result._1 eq result._2)
+    assert(result._3.swap.toOption.get.isInstanceOf[YallmoError.InvalidConfig])
+  }
+
+  test(
+    "streaming transcription agents resolve by arbitrary ID, preserve capability wrappers and reject chat execution"
+  ) {
+    import fmgp.yallmo.model.llm.AudioLanguage
+    import fmgp.yallmo.orchestration.config.{AgentCapabilities, StreamingTranscriberConfig}
+    import zio.json.*
+    val providerId = ProviderId.unsafe("sherpa-onnx")
+    val id = AgentId("arbitrary-transcription-name")
+    val settings = StreamingTranscriberConfig(AudioLanguage.PortuguesePortugal, persistAudio = true)
+    val definition = AgentConfig(
+      StreamingTranscriberConfig.AgentType,
+      Seq(providerId),
+      config = settings.toJsonAST.toOption.get.asInstanceOf[zio.json.ast.Json.Obj],
+      capabilities = AgentCapabilities(tools = Some(Set.empty), skills = Some(Set.empty))
+    )
+    val result = run(for {
+      catalog <- AgentCatalog
+        .make(
+          ConfigService.fixed(
+            Config(
+              agents = Map(id -> definition),
+              providers = Map(providerId -> ProviderConfig.SherpaOnnx("ws://127.0.0.1:6006/stream"))
+            )
+          )
+        )
+        .provideEnvironment(ZEnvironment(noNetwork))
+      first <- catalog.getStreamingAudioAgent(id)
+      second <- catalog.getStreamingAudioAgent(id)
+      turn <- first.turn(request).either
+      chat <- catalog.resolve(id).either
+    } yield (first, second, turn, chat))
+    assert(result._1 eq result._2)
+    assertEquals(result._1.id, id)
+    assertEquals(result._1.defaultLanguage, AudioLanguage.PortuguesePortugal)
+    assert(result._1.persistAudio)
+    assert(result._3.isLeft)
+    assert(result._4.isLeft)
+  }
+
   test("agent ID listing includes configured and supplied agents without initializing invalid definitions") {
     val supplied = new Agent[Any] {
       val id = AgentId("supplied")

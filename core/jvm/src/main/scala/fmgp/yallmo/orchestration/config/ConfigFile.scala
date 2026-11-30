@@ -141,5 +141,6 @@ object ConfigFile {
         (),
         YallmoError.InvalidConfig("Agent providerIds must reference configured providers")
       )
+      _ <- StreamingTranscriberConfig.validate(config)
     } yield ()
 }

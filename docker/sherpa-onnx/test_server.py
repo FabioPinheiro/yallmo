@@ -1,16 +1,26 @@
+import json
 import unittest
 from unittest.mock import Mock
 
 import numpy as np
 
-from server import create_stream, decode, parse_config
+from server import create_stream, decode, parse_config as parse_wire
+
+def parse_config(message, profile="zipformer-en"):
+    if isinstance(message, str):
+        old = json.loads(message)
+        if "config" in old:
+            config = old["config"]
+            config["format"] = "pcm16le-mono-16000"
+            message = json.dumps(dict(type="start", version=1, config=config))
+    return parse_wire(message, profile)
 
 
 class ConfigTests(unittest.TestCase):
     def test_default_and_hotwords(self):
         self.assertEqual(parse_config('{"config": {}}'), (16000, "", "en"))
-        self.assertEqual(parse_config('{"config": {"sample_rate": 48000, "hotwords": ["Yallmo", "Scala JS"]}}'),
-                         (48000, "YALLMO/SCALA JS", "en"))
+        self.assertEqual(parse_config('{"config": {"hotwords": ["Yallmo", "Scala JS"]}}'),
+                         (16000, "YALLMO/SCALA JS", "en"))
 
     def test_rejects_invalid_config_and_hotword_control_characters(self):
         for message in [b"audio", '{}', '{"config": {"sample_rate": true}}',
@@ -22,7 +32,7 @@ class ConfigTests(unittest.TestCase):
                 parse_config(message)
 
     def test_multilingual_language_selection(self):
-        for language in ("en", "pt-PT", "pt-BR", "auto"):
+        for language in ("en", "pt-PT", "auto"):
             self.assertEqual(parse_config('{"config":{"language":"' + language + '"}}',
                                           "nemotron-multilingual"), (16000, "", language))
         for request, profile in [('{"config":{"language":"pt-PT"}}', "zipformer-en"),

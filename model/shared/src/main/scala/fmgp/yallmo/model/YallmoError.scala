@@ -143,6 +143,12 @@ object YallmoError {
       extends RuntimeException(s"Blob writer '${blobId.value}' is closed")
       with YallmoError
 
+  case object AudioStreamBusy extends RuntimeException("Audio engine is busy") with YallmoError
+  final case class AudioStreamTimedOut(stage: String)
+      extends RuntimeException(s"Audio stream timed out during $stage")
+      with YallmoError
+  final case class AudioStreamFailed(message: String) extends RuntimeException(message) with YallmoError
+
   final case class InvalidConfig(message: String) extends RuntimeException(message) with YallmoError
   final case class AuthenticationFailure(message: String) extends RuntimeException(message) with YallmoError
   final case class HttpFailure(message: String) extends RuntimeException(message) with YallmoError

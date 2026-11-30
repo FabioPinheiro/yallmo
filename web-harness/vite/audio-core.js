@@ -14,7 +14,7 @@ export function pcm16(sample) {
 // Windowed-sinc low-pass interpolation. Filter history and fractional phase survive
 // render blocks; both native frames and output storage are capped inside the worklet.
 export class BoundedResampler {
-  constructor(inputRate, maxSamples = MAX_SAMPLES) {
+  constructor(inputRate, maxSamples = MAX_SAMPLES, onSample = null) {
     if (!Number.isFinite(inputRate) || inputRate < 8000 || inputRate > 192000 ||
         !Number.isInteger(maxSamples) || maxSamples < 1 || maxSamples > MAX_SAMPLES) {
       throw new RangeError('Unsupported capture bounds');
@@ -26,7 +26,8 @@ export class BoundedResampler {
     this.index = -1;
     this.count = 0;
     this.finished = false;
-    this.samples = new Int16Array(maxSamples);
+    this.onSample = onSample;
+    this.samples = onSample ? null : new Int16Array(maxSamples);
     this.ring = new Float32Array(TAPS * 2);
     this.filters = new Float32Array(PHASES * TAPS);
     const cutoff = 0.90 * Math.min(1, OUTPUT_RATE / inputRate);
@@ -73,7 +74,10 @@ export class BoundedResampler {
         const at = center - HALF + 1 + tap;
         if (at >= 0) sample += this.ring[at % this.ring.length] * this.filters[phase * TAPS + tap];
       }
-      this.samples[this.count++] = pcm16(sample);
+      const value = pcm16(sample);
+      if (this.onSample) this.onSample(value);
+      else this.samples[this.count] = value;
+      this.count++;
     }
   }
 
@@ -83,7 +87,7 @@ export class BoundedResampler {
       while (this.count < target) this.append(0, target);
       this.finished = true;
     }
-    return this.samples.subarray(0, this.count);
+    return this.samples ? this.samples.subarray(0, this.count) : null;
   }
 }
 

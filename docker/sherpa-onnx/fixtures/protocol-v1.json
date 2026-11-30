@@ -1,0 +1,9 @@
+{
+  "start": {"type":"start","version":1,"config":{"language":"en","format":"pcm16le-mono-16000"}},
+  "ready": {"type":"ready","version":1,"model":"fixture","language":"en","format":"pcm16le-mono-16000","maxChunkBytes":6400,"maxRecordingBytes":960000},
+  "partial": {"type":"partial","segmentId":"00000000-0000-0000-0000-000000000001","sequence":1,"text":"provisional"},
+  "final": {"type":"final","segmentId":"00000000-0000-0000-0000-000000000001","sequence":2,"text":"revised"},
+  "finish": {"type":"finish"},
+  "completed": {"type":"completed","sequence":3},
+  "busy": {"type":"error","code":"Busy"}
+}

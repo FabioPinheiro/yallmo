@@ -9,11 +9,13 @@ Partial words update in place; finalized segments remain in the text box. **Clea
 If your browser blocks microphone access from a local file, serve this directory on localhost instead.
 
 For a native-architecture **sherpa-onnx streaming** comparison, follow
-[`docker/sherpa-onnx-test/README.md`](../docker/sherpa-onnx-test/README.md). Its container serves this same page
-at `http://localhost:6006` and selects its own WebSocket endpoint automatically. The default multilingual
-Nemotron profile supports **English, Portuguese (Portugal), Portuguese (Brazil), and Auto-detect**.
-Stop before changing language, then Start again. This profile disables vocabulary hints until its tokenizer
-integration is verified. The smaller `ASR_MODEL=zipformer-en` build retains English-only recognition with
+[`docker/sherpa-onnx/README.md`](../docker/sherpa-onnx/README.md). The engine does not serve this page
+at `http://localhost:6006`: serve/open this optional page separately and explicitly set
+`ws://localhost:6006/stream`. That path selects the version-1 engine protocol; other paths retain Vosk.
+The default multilingual
+Nemotron profile supports **English, Portuguese (Portugal), and Auto-detect**.
+Stop before changing language, then Start again. Clear vocabulary hints for this profile: the engine rejects them
+until its tokenizer integration is verified. The smaller `ASR_MODEL=zipformer-en` build retains English-only recognition with
 vocabulary hints. Vosk ignores language/hint selections; its English model remains English-only.
 
 This is a deliberately minimal prototype using the browser's deprecated `ScriptProcessorNode`, not the

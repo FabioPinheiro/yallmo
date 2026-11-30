@@ -545,3 +545,49 @@ IDs. It never allocates a session or touches membership/head pointers. Generated
 success; uncertain/partial failures require inventory inspection, not automatic retry. Application-owned work survives
 loss of the caller's wait; configured budgets still apply. This is not transactional storage or exactly-once tool execution.
 See [graph composer/API details](../docs/CONVERSATION_GRAPH.md#unnamed-branch-composer) and [the wire contract](PROTOCOL.md#sessionless-branch-submission).
+
+## Streaming live dictation
+
+The optional [live-dictation configuration](../docs/CONFIG_AGENT_PROVIDER.md#optional-streaming-live-dictation) selects a
+named `SherpaOnnx` provider backed by the [independent engine image](../docker/sherpa-onnx/README.md). No Python/JNI
+runtime is added to the Yallmo JVM. Authenticated Operators use the same `/rpc` socket; there is no new unauthenticated
+speech endpoint or capability-discovery call. See [the protocol](PROTOCOL.md#streaming-live-audio) for messages.
+
+`LiveAudioService` owns each recording under both the application execution scope and its browser connection scope.
+Logout/revocation, transport loss and shutdown interrupt live recognition rather than detaching it as a chat invocation.
+The server reserves one full 960,000-byte PCM budget per recording (30 seconds at mono 16 kHz PCM16), up to 16
+reservations / 15,360,000 reserved PCM bytes. This is not an exact JVM heap bound: WAV construction and transport copies
+are separately bounded per recording. One recording is allowed per connection; each engine process admits one stream.
+The input FIFO holds 12 chunks, the live-event queue 32 events and the shared notification writer queue 64 envelopes.
+An overflowing audio queue fails explicitly; chat and speech pumps share the existing serialized socket writer.
+Samples are never silently dropped/replayed. Consumer overflow closes the connection rather than silently dropping a
+final/terminal event. Partials are currently bounded, not coalesced. Setup, idle input, recognition and persistence
+have deadlines; recording bytes cannot exceed 30 seconds even when sent faster than realtime.
+
+Recognition streams live while admitted PCM is kept in RAM. Nothing is written to blob storage until valid provider
+Completed. Optional persistence constructs a canonical mono 16 kHz PCM16 WAV, appends it through an existing bounded
+blob uploader, and publishes a BlobId only after `complete` succeeds. Preparing has a 15-second response deadline; after admission the commit response wait is at most ten seconds. These
+are **not filesystem-I/O deadlines**. Publication executes in one of four bounded application-owned commit slots, outside
+the upload registry permit. Its original PCM reservation and staging bytes stay charged until definitive cleanup, even
+after the browser disconnects. The uploader retains identity and bytes while committing; neither Begin/Read storage
+checks nor publication hold the registry permit. Legacy Complete still waits for its definitive outcome.
+
+The live path bounds PCM reservation to 15,360,000 bytes; WAV construction and uploader staging are separate copies,
+bounded by the 16-recording limit and existing global 16 MiB upload-staging limit respectively (headers add 44 bytes per WAV). Up to four commit staging buffers
+and their storage adapter copies can outlive connections. This is bounded accounting, not an exact heap guarantee;
+blocking filesystem/native memory adds overhead. Once a commit is admitted, Cancel cannot promise deletion.
+
+A ten-second wait expiry or ambiguous publication failure yields `AudioStorageResult.Uncertain(blobId)` with usable
+transcript and a stable read-only reconciliation identity. No retry, ID reuse, second Completed event or storage rollback
+is implied. A failure before commit admission yields `Failed`. Disconnect releases capture/provider/connection state
+promptly while the bounded application commit retains ownership. Application shutdown still waits for uninterruptible
+publication and may stall on pathological filesystem I/O. This limitation is intentional and is not hidden behind an
+outer timeout. Audio and transcript payloads, hints and credential-bearing fields are excluded from RPC traces.
+
+Acceptance status: source/fake-engine/DSP/lifecycle tests and native model tests are supplemented by real core-provider
+and Chromium→authenticated RPC→provider tests against `ws://host.docker.internal:6006/stream`. English/Portuguese,
+meaningful partials before Finish, exact retained WAV bytes, safe draft insertion, concurrent deterministic test-chat
+traffic, cancellation and no auto-send passed. Synthetic microphone input and a stub chat model were used; recognition
+and the audio path were real. Follow-up review also added direct/replacement duplicate-Begin blob-read regressions.
+Actual SBX-local image build and host image identity/resource inspection remain unverified, not replaced by these tests.
+Real Mac microphone/device/accuracy, same-recording language switching, playback and resource measurements remain checks.

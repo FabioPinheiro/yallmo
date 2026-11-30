@@ -258,3 +258,62 @@ profile and preserves unrelated/unknown fields. Refreshed rotating tokens remain
 durable refresh write-back and cross-process coordination remain deferred.
 
 See [setup](HOW_TO_RUN.md), [terminal behavior](REPL.md), and the secret-free [example](examples/yallmo.json).
+
+## Optional streaming live dictation
+
+Live dictation runs a configured **StreamingTranscriberAgent**, not an application-wide provider binding. The provider
+owns only engine communication; the agent owns transcription defaults and retention policy. The existing batch agent is
+named **Transcriber-Gemma4** and remains an OAIAgent with its transcription prompt/model. The streaming agent's ID is
+arbitrary; the active configuration uses **Transcriber-SherpaOnnx**:
+
+```yaml
+providers:
+  sherpa-onnx:
+    providerType: SherpaOnnx
+    endpoint: ws://127.0.0.1:6006/stream
+    # authToken: ${SHERPA_AUTH_TOKEN}
+    connectionTimeoutSeconds: 10
+    finalizationTimeoutSeconds: 20
+agents:
+  Transcriber-SherpaOnnx:
+    agentType: StreamingTranscriberAgent
+    providerIds: [sherpa-onnx]
+    capabilities:
+      tools: []
+      skills: []
+    config:
+      language: en
+      persistAudio: false
+```
+
+Workflow settings belong in the agent's `config`; `providerIds` selects its provider. Missing, multiple or non-streaming
+provider references are rejected without a network request. `language` is the agent's default;
+an explicit per-recording language may override it. The agent requires no model/prompt field: the engine image chooses
+the recognition model. It cannot run as a chat turn or through batch `agents.invoke`.
+
+Initialize exposes per-agent `streamingTranscribers` defaults, not a global selection. The browser selects the only
+streaming agent automatically; if several are configured, choose one explicitly in the preview's agent picker. Each
+`audio.start` names an `agentId`; omitted language uses that agent's default. Streaming-only agents are excluded from
+the normal chat-agent picker. No transcript is automatically submitted to chat.
+
+Build/run the independent engine using [its deployment guide](../docker/sherpa-onnx/README.md). The endpoint must use
+`ws`/`wss`, end in `/stream`, and have no userinfo, query or fragment. The address is relative to the **server process**:
+loopback only for the same network namespace; peer containers use a named network and e.g. `ws://sherpa:6006/stream`.
+Remote deployments require TLS termination or a trusted encrypted private network. Supply `SHERPA_AUTH_TOKEN` to the
+engine's runtime environment and the server's private configuration, never the browser or an image build argument.
+Existing environment substitution preserves `${...}` references on disk when unrelated provider settings are edited.
+Provider displays redact speech credentials and do not expose its endpoint. Construction/catalog lookup is inert;
+Start performs actual readiness/admission and rejects unsupported languages. Selecting this speech-only provider for
+a text agent fails explicitly; it does not gain text generation/tool capabilities.
+
+Both timeout values must be in 1–60 seconds. Defaults are 10 seconds for connection/Ready and 20 seconds after Finish.
+The default multilingual profile supports `en`, `pt-PT`, `auto`; Auto is not a code-switching guarantee. The
+English-only image accepts only `en`. Vocabulary hints are not exposed in this initial UI/provider interface.
+
+`persistAudio` defaults to **false**. If explicitly enabled, only successfully completed recognition is retained as a
+PCM16 WAV through existing blob storage. Storage failure preserves the transcript with a distinct storage outcome. After commit admission, a response deadline
+or ambiguous failure returns `Uncertain(blobId)` for read-only reconciliation; publication may still finish. The
+application retains its bounded commit slot/byte reservation until definitive cleanup. Do not retry retention or reuse
+that identity. Connection cleanup is bounded independently; application shutdown may still wait on filesystem I/O.
+There is no new conversation/assistant message and no automatic chat submission. Removing the streaming agent and
+restarting disables its live control without a data migration; previously committed blobs remain stored.

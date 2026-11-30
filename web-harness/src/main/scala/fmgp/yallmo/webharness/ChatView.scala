@@ -168,7 +168,7 @@ private[webharness] object ChatView {
                   else "Microphone capture requires HTTPS or localhost and AudioWorklet support"),
         disabled <-- state.combineWith(model.state.signal).map { (v, c) =>
           !voice.supported || !v.available || c.pending.nonEmpty ||
-          (v.busy && v.phase != VoicePhase.Recording)
+          (c.voiceBusy && !v.busy) || (v.busy && v.phase != VoicePhase.Recording)
         },
         // Prevent mouse focus from moving the textarea cursor before it is captured.
         onMouseDown.preventDefault --> (_ => ()),
@@ -205,7 +205,9 @@ private[webharness] object ChatView {
       client: OrchestratorWSClient,
       speech: MessageSpeech,
       voice: VoiceModel,
-      titles: ConversationTitleModel
+      titles: ConversationTitleModel,
+      liveVoice: LiveVoiceModel,
+      liveStarts: EventStream[Unit]
   ): HtmlElement = {
     val state = model.state.signal
     val current = state.map(_.current)
@@ -234,6 +236,7 @@ private[webharness] object ChatView {
     }
     sectionTag(
       cls := "conversation-layout chat-main",
+      liveStarts --> (_ => liveVoice.start(target())),
       onMountCallback { _ =>
         dom.document.addEventListener("visibilitychange", visibility)
         model.enter(dom.document.visibilityState != "hidden")
@@ -243,8 +246,9 @@ private[webharness] object ChatView {
         model.leave()
         dom.document.removeEventListener("visibilitychange", visibility)
         voice.cancel(false)
+        liveVoice.cancel()
       },
-      state.map(_.active).distinct.changes --> (_ => { speech.stop(); voice.cancel(false) }),
+      state.map(_.active).distinct.changes --> (_ => { speech.stop(); voice.cancel(false); liveVoice.cancel() }),
       model.completedReplies.events --> { reply =>
         if model.state.now().active == reply.conversation && model.state.now().enabled &&
           dom.document.visibilityState != "hidden"

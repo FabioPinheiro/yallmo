@@ -41,6 +41,16 @@ private[orchestration] object ConfiguredAgent {
     if capabilities == AgentCapabilities() then delegate
     else
       delegate match {
+        case value: StreamingAudioAgent[?] =>
+          val streaming = value.asInstanceOf[StreamingAudioAgent[Any]]
+          new ConfiguredAgent(delegate, capabilities) with StreamingAudioAgent[Any] {
+            override val defaultLanguage = streaming.defaultLanguage
+            override val persistAudio = streaming.persistAudio
+            override def transcribe(
+                audio: zio.stream.ZStream[Any, YallmoError, AudioChunk],
+                language: Option[AudioLanguage]
+            ): zio.stream.ZStream[Any, YallmoError, AudioStreamEvent] = streaming.transcribe(audio, language)
+          }
         case _: AudioAgent[?] => new ConfiguredAgent(delegate, capabilities) with AudioAgent[Any]
         case _                => new ConfiguredAgent(delegate, capabilities)
       }

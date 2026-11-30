@@ -24,6 +24,37 @@ providers:
   private def parse(text: String, env: Map[String, String] = environment, name: String = "test.yaml") =
     ConfigDocument.parse(Path.of(name), text, env)
 
+  test("speech token references resolve without being materialized into edited documents") {
+    val input = """providers:
+  speech:
+    providerType: SherpaOnnx
+    endpoint: ws://127.0.0.1:6006/stream
+    authToken: ${SPEECH_TOKEN}
+agents:
+  Transcriber-SherpaOnnx:
+    agentType: StreamingTranscriberAgent
+    providerIds: [speech]
+    config:
+      language: pt-PT
+      persistAudio: true
+"""
+    val document = parse(input, Map("SPEECH_TOKEN" -> "private-speech-token")).toOption.get
+    val provider = document.config.providers(ProviderId.unsafe("speech")).asInstanceOf[ProviderConfig.SherpaOnnx]
+    assertEquals(provider.authToken, Some("private-speech-token"))
+    assert(!provider.toString.contains("private-speech-token"))
+    assert(document.json.toJson.contains("${SPEECH_TOKEN}"))
+    assert(!document.render(document.json).toOption.get.contains("private-speech-token"))
+    assertEquals(
+      StreamingTranscriberConfig
+        .decode(document.config.agents(AgentId("Transcriber-SherpaOnnx")))
+        .toOption
+        .get
+        .language
+        .value,
+      "pt-PT"
+    )
+  }
+
   test("YAML credential references resolve into the typed model, not the raw document") {
     val document = parse(yaml).toOption.get
     assertEquals(
@@ -52,7 +83,7 @@ providers:
       "YALLMO_SBX_OPENAI_REFRESH_TOKEN" -> "oai-ort01-proxy-managed"
     )
     val document = ConfigDocument.parse(path, Files.readString(path), env).toOption.get
-    assertEquals(document.config.agents.keySet, Set(AgentId("Transcriber"), AgentId("Gemma"), AgentId("sol")))
+    assertEquals(document.config.agents.keySet, Set(AgentId("Transcriber-Gemma4"), AgentId("Gemma"), AgentId("sol")))
     assertEquals(document.config.providers.keySet, Set(ProviderId.unsafe("docker-mr"), ProviderId.unsafe("chatgpt-1")))
     assertEquals(
       document.config.providers(ProviderId.unsafe("docker-mr")),

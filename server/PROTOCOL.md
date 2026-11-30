@@ -351,13 +351,16 @@ It requires filesystem hard-link/directory-force support; unsupported operations
 partial writes. Reads/restarts ignore temporary filenames. File cleanup after publication is best effort; a crash can
 leave ignored temporary files. Existing root ownership/semaphore rules still apply. This is not a multi-file/message
 transaction or a new recovery/garbage-collection service, and it cannot detect partial files from older implementations.
-Publication is uninterruptible and holds the registry/storage permits. The idle and absolute deadlines cannot preempt
-it: blocked filesystem publication can delay expiry, disconnect cleanup and terminal capability removal beyond those
-deadlines. They are not hard filesystem I/O deadlines.
+Publication remains uninterruptible for the legacy Complete operation, but runs outside the upload-registry permit.
+Registry bookkeeping reserves identity/bytes until definitive completion; storage lookups in Begin/Read also run outside
+that permit. A filesystem storage mutation permit may still be held by the actual publication. Committing identity and
+bytes remain reserved until its definitive outcome and do not expire mid-publication. Idle/absolute upload deadlines
+are not physical I/O deadlines. Legacy Complete request workers still wait uninterruptibly; the live-audio path instead
+transfers publication ownership to bounded application commit slots, as documented below.
 
-Abort, expiry and disconnect discard unfinished bytes and fail existing dependency waiters with a typed reason;
+Before commit admission, Abort, expiry and disconnect discard unfinished bytes and fail existing dependency waiters with a typed reason;
 storage failure also fails waiters, never with partial bytes. Commands for inactive or foreign uploads return NotFound.
-Terminal uploads have no retained replay ledger. Complete/Abort/disconnect races serialize: successful publication
+Terminal uploads have no retained replay ledger. Complete/Abort/disconnect admission races serialize (publication itself is outside the registry permit): successful publication
 cannot be undone by later Abort. Errors/logs contain no uploaded bytes; transport TRACE redacts `dataBase64` in both
 directions (including batches) and omits malformed JSON payloads.
 
@@ -634,3 +637,71 @@ disconnect, shutdown/lease ordering, closed scope, overload, continuation/restar
 provider-request diagnostics (failure/reconnect/redaction/permissions/limits). Connected REPL suites
 exercise negotiated capabilities, state retention/no replay and actual terminal submission to temporary configured
 server storage with fake providers and no client-local bootstrap. See component handoffs for exact run counts/logs.
+
+## Streaming live audio
+
+This additive contract uses the existing authenticated `/rpc` text WebSocket. Initialized Operators see the four
+audio methods and `audio.update` notification only when a `StreamingTranscriberAgent` is configured. Initialize returns
+`streamingTranscribers: [{agentId, language, persistAudio}]` with per-agent defaults, never provider credentials. Configuration is
+not a readiness claim: `audio.start` opens the engine and validates its Ready response. There is **no**
+`audio.capabilities`. Batch `blobs.upload` / `agents.invoke` dictation is unchanged.
+
+| Method | Named params | Result / semantics |
+| --- | --- | --- |
+| `audio.start` | `agentId`, `nonce`, optional `language` | `recordingId`, `maxChunkBytes:6400`, `maxRecordingBytes:960000`, `maxDurationSeconds:30`, after provider acceptance |
+| `audio.append` | `recordingId`, `sequence`, `dataBase64` | `nextSequence`, after bounded admission, not inference |
+| `audio.finish` | `recordingId`, `finalSequence` | empty result after finalization admission; final outcome is a notification |
+| `audio.cancel` | `recordingId` | empty result; idempotent before commit, rejects cancellation after storage commit admission |
+
+PCM is signed little-endian 16-bit mono at 16 kHz, not a WAV/media container. Chunks are nonempty even byte counts up to
+6400. Start resolves the named streaming agent, not a global provider selection; omitting language uses its default.
+The agent controls audio retention. Start nonce is 1–100 letters/digits/hyphens. Languages are `en`, `pt-PT`, `auto`; the selected engine may
+reject a choice. Unknown parameter fields are rejected. Append sequence starts at **0** and must be contiguous.
+Finish declares the last admitted sequence, or **-1** for an empty recording. Duplicate, missing, invalid or overflowing
+chunks fail the recording. There is no automatic replay/resume/reconnect.
+
+Example request (ordinary JSON-RPC response envelope omitted):
+
+```json
+{"jsonrpc":"2.0","id":"start-1","method":"audio.start","params":{"agentId":"Transcriber-SherpaOnnx","nonce":"audio-1","language":"pt-PT"}}
+```
+
+Register a nonce listener **before** sending Start: Started/Failed may arrive before its response. `audio.update`
+params contain `recordingId`, `nonce`, a strictly increasing positive `sequence` and `update`, encoded by the shared
+`YallmoProtocol.AudioUpdate` codec. Update variants:
+
+- `Started(model)` confirms engine acceptance.
+- `TextPartial(segmentId,text)` replaces provisional text for that segment; never append each revision blindly.
+- `TextFinal(segmentId,text)` commits a segment once, preserving its partial's identity.
+- `Persisting` signals end-only optional storage, not recording completion or a rollback promise.
+- `Completed(transcript,storage)` is the single successful workflow terminal event. `storage` distinguishes
+  `NotRequested`, `Saved(blobId)`, `Failed` (definite pre-commit failure), or `Uncertain(blobId)` (publication may still
+  finish or its outcome cannot be established). The stable blob identity is for read-only reconciliation; do not retry
+  publication or reuse it. A storage problem does not discard recognized text.
+- `Cancelled` or `Failed(code,message)` are terminal. Failure messages are sanitized, not serialized Throwables.
+
+`AudioRecordingId` and `AudioSegmentId` use canonical lowercase UUID string codecs following BlobId's validated-ID
+convention, but are separate opaque types. A recording ID is not a session ID or authority on another connection.
+A segment ID is stable across revisions/final and is **never a BlobId**. Envelope sequence, append sequence and stored
+BlobId are semantically separate. Ignore stale recording/generation IDs and duplicate revisions. Preview notifications
+are transient, connection-owned and absent from durable orchestration subscriptions/history. `events.subscribe` remains
+independent and both kinds of notifications share a bounded serialized socket writer.
+
+Finish drains accepted audio and requires explicit engine Completed; a socket closure, including code 1000, is never
+successful recognition by itself. Cancel/disconnect before commit abandons RAM/unfinished uploads; after commit starts
+a blob may remain even when no terminal event reaches the client. Nothing creates/submits a chat turn automatically.
+
+
+### Live-audio storage ownership and expected rejections
+
+After commit admission, up to four application-owned commit fibers may retain their original recording PCM reservation
+and uploader staging until definitive completion/cleanup. A ten-second **response-wait** deadline returns
+`Completed(transcript, Uncertain(blobId))`; it does not stop filesystem I/O. Disconnect stops only the connection waiter,
+not its transferred commit. Application shutdown owns and waits for these fibers and can still be delayed indefinitely
+by uninterruptible filesystem I/O. There is no detached daemon, automatic retry, second terminal audio event or false
+rollback promise. Read the stable blob ID through `blobs.read` for reconciliation; a pending upload is not readable,
+and a missing result while publication remains pending is not evidence that it can never be stored.
+
+Audio-only expected RPC failures are sanitized: Busy (`-32006`) for duplicate/capacity Start, Rejected (`-32007`) for
+configuration/recording/sequence/admission rejection, TimedOut (`-32008`) for audio deadlines. Malformed JSON params
+retain standard InvalidParams. Unexpected failures remain InternalError. Legacy session/blob mappings are unchanged.

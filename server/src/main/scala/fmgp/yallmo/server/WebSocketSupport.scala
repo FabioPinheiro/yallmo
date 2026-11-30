@@ -29,6 +29,10 @@ private[server] object RpcWire {
         Json.Obj(fields.map { case (key, item) =>
           val sensitive = Set(
             "dataBase64",
+            "authToken",
+            "text",
+            "transcript",
+            "hotwords",
             "redirectUrl",
             "authorizationUrl",
             "attemptId",

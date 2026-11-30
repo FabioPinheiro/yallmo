@@ -1,9 +1,9 @@
 package fmgp.yallmo.orchestration
 
-import fmgp.yallmo.model.{Agent, AgentId, AudioAgent, Blob, BlobId, YallmoError}
-import fmgp.yallmo.agents.{CoachAgent, FolderStructureAgent}
+import fmgp.yallmo.model.{Agent, AgentId, AudioAgent, StreamingAudioAgent, Blob, BlobId, YallmoError}
+import fmgp.yallmo.agents.{CoachAgent, FolderStructureAgent, StreamingTranscriberAgent}
 import fmgp.yallmo.fs.{FileSystem, FsRead, FsWrite}
-import fmgp.yallmo.model.llm.{LlmProvider, ProviderGenerateOptions}
+import fmgp.yallmo.model.llm.{LlmProvider, LlmProviderAudioStreaming, ProviderGenerateOptions}
 import fmgp.yallmo.model.som.SOMProvider
 import fmgp.yallmo.orchestration.config.{
   AgentConfig,
@@ -13,7 +13,8 @@ import fmgp.yallmo.orchestration.config.{
   ProviderConfig,
   ProviderId,
   ConfiguredAgentSettings,
-  HasAgentCapabilities
+  HasAgentCapabilities,
+  StreamingTranscriberConfig
 }
 import fmgp.yallmo.provider.oai.{OAIAgent, OAIConfig, OAILlmProvider}
 import fmgp.yallmo.provider.openai.{ChatGPTAgent, OpenAiCodexClient}
@@ -76,7 +77,7 @@ final class AgentCatalog[-R] private (
   private var initializedFilesystems = Map.empty[AgentId, FileSystem]
 
   /** Connections constructed lazily from provider definitions and shared by agents referencing the same provider ID. */
-  private var initializedProviders = Map.empty[ProviderId, LlmProvider | SOMProvider]
+  private var initializedProviders = Map.empty[ProviderId, LlmProvider | SOMProvider | LlmProviderAudioStreaming]
 
   /** Trusted user identities retained for this registry's lifetime, independently of connection presence. */
   private var users = Set.empty[AgentId]
@@ -128,8 +129,15 @@ final class AgentCatalog[-R] private (
     * @param id
     *   configured provider instance/account ID, not its adapter type
     */
-  def getProvider(id: ProviderId): IO[YallmoError, LlmProvider | SOMProvider] =
+  def getProvider(id: ProviderId): IO[YallmoError, LlmProvider | SOMProvider | LlmProviderAudioStreaming] =
     initializationLock.withPermit(getProviderNow(id))
+
+  /** Capability-only lookup; no engine readiness request is performed here. */
+  def getAudioStreamingProvider(id: ProviderId): IO[YallmoError, LlmProviderAudioStreaming] =
+    getProvider(id).flatMap {
+      case provider: LlmProviderAudioStreaming => ZIO.succeed(provider)
+      case _ => ZIO.fail(YallmoError.InvalidConfig("Selected provider does not support streaming audio"))
+    }
 
   /** Publishes a fresh ChatGPT connection and invalidates only its configured dependent agents. No network request,
     * config-file read/write, model-setting reload or filesystem reopening occurs. Existing in-flight bindings retain
@@ -245,6 +253,11 @@ final class AgentCatalog[-R] private (
                     value.copy(scalamodeExecution = executor.executionEnvironment)
                   )
                 )
+              _ <- ZIO
+                .fail(
+                  YallmoError.InvalidConfig("Streaming transcription agents cannot execute chat turns; use audio.start")
+                )
+                .when(definition.agentType == StreamingTranscriberConfig.AgentType)
               budget <- ZIO.fromEither(definition.budget.toBudget)
               entry <- configuredAgentNow(id, definition, scalamodeOverride)
               adapter = entry._1
@@ -335,6 +348,13 @@ final class AgentCatalog[-R] private (
       }
     }
 
+  /** Resolves a configured live transcription program, not a provider selected globally by the application. */
+  def getStreamingAudioAgent(id: AgentId): IO[YallmoError, StreamingAudioAgent[R]] =
+    getAgent(id).flatMap {
+      case audio: StreamingAudioAgent[?] => ZIO.succeed(audio.asInstanceOf[StreamingAudioAgent[R]])
+      case _ => ZIO.fail(YallmoError.InvalidConfig("Selected agent does not support streaming transcription"))
+    }
+
   /** Checks local adapter capability only; endpoint/model audio support is verified only at invocation time. */
   def getAudioAgent(id: AgentId): IO[YallmoError, AudioAgent[R]] =
     getAgent(id).flatMap {
@@ -355,7 +375,7 @@ final class AgentCatalog[-R] private (
     }
 
   // Called with the initialization permit already held, including from agent initialization (no recursive locking).
-  private def getProviderNow(id: ProviderId): IO[YallmoError, LlmProvider | SOMProvider] =
+  private def getProviderNow(id: ProviderId): IO[YallmoError, LlmProvider | SOMProvider | LlmProviderAudioStreaming] =
     ZIO.suspendSucceed {
       initializedProviders.get(id) match {
         case Some(provider) => ZIO.succeed(provider)
@@ -368,7 +388,7 @@ final class AgentCatalog[-R] private (
       }
     }
 
-  private def initializeProvider(definition: ProviderConfig): IO[YallmoError, LlmProvider] =
+  private def initializeProvider(definition: ProviderConfig): IO[YallmoError, LlmProvider | LlmProviderAudioStreaming] =
     for {
       client <- ZIO
         .fromOption(httpClient)
@@ -376,6 +396,8 @@ final class AgentCatalog[-R] private (
           YallmoError.InvalidConfig("Configured providers require an HTTP client")
         )
       provider <- definition match {
+        case settings: ProviderConfig.SherpaOnnx =>
+          ZIO.fromEither(fmgp.yallmo.provider.sherpa.SherpaOnnxProvider.make(client, settings))
         case ProviderConfig.OAI(endpoint) =>
           for {
             config <- ZIO.fromEither(OAIConfig.fromEndpoint(endpoint))
@@ -416,6 +438,19 @@ final class AgentCatalog[-R] private (
       executor: ScalaExecutor
   ): IO[YallmoError, Agent[Any]] =
     definition.agentType match {
+      case StreamingTranscriberConfig.AgentType =>
+        for {
+          settings <- ZIO.fromEither(StreamingTranscriberConfig.decode(definition))
+          provider <- definition.providerIds.toList match {
+            case providerId :: Nil =>
+              getProviderNow(providerId).flatMap {
+                case audio: LlmProviderAudioStreaming => ZIO.succeed(audio)
+                case _                                =>
+                  ZIO.fail(YallmoError.InvalidConfig("StreamingTranscriberAgent requires a streaming-audio provider"))
+              }
+            case _ => ZIO.fail(YallmoError.InvalidConfig("StreamingTranscriberAgent requires exactly one provider id"))
+          }
+        } yield new StreamingTranscriberAgent(id, provider, settings)
       case "OAIAgent" => // TODO make it type safe
         for {
           provider <- singleProvider(definition, "OAI")
@@ -472,7 +507,7 @@ final class AgentCatalog[-R] private (
       case name =>
         ZIO.fail(
           YallmoError.InvalidConfig(
-            s"Unsupported agentType ($name); expected OAIAgent, ChatGPTAgent, CoachAgent or FolderStructureAgent"
+            s"Unsupported agentType ($name); expected OAIAgent, ChatGPTAgent, CoachAgent, FolderStructureAgent or StreamingTranscriberAgent"
           )
         )
     }
@@ -512,7 +547,7 @@ final class AgentCatalog[-R] private (
   private def singleProvider(
       definition: AgentConfig,
       expectedType: String
-  ): IO[YallmoError, LlmProvider | SOMProvider] =
+  ): IO[YallmoError, LlmProvider | SOMProvider | LlmProviderAudioStreaming] =
     definition.providerIds.toList match {
       case id :: Nil =>
         providerDefinition(id).flatMap {

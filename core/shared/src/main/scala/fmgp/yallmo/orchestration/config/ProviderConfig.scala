@@ -43,6 +43,17 @@ final case class OAuthCredentialsConfig(
 
 object ProviderConfig {
 
+  /** Standalone streaming recognition engine; token must never appear in display projections. */
+  @jsonHint("SherpaOnnx")
+  final case class SherpaOnnx(
+      endpoint: String,
+      authToken: Option[String] = None,
+      connectionTimeoutSeconds: Int = 10,
+      finalizationTimeoutSeconds: Int = 20
+  ) extends ProviderConfig derives JsonCodec {
+    override def toString: String = "SherpaOnnx(<redacted>)"
+  }
+
   /** Compatible Chat Completions connection; endpoint is the base URL, not the final completion route. */
   @jsonHint("OAI")
   final case class OAI(

@@ -1,0 +1,31 @@
+name: yallmo-sherpa-onnx
+
+services:
+  sherpa:
+    image: yallmo-sherpa-onnx:dev
+    container_name: yallmo-sherpa-onnx
+    build:
+      context: .
+      args:
+        ASR_MODEL: ${ASR_MODEL:-nemotron-multilingual}
+    ports:
+      - "127.0.0.1:${SHERPA_PORT:-6006}:6006"
+    environment:
+      SHERPA_AUTH_TOKEN: ${SHERPA_AUTH_TOKEN:-}
+    init: true
+    restart: unless-stopped
+    cpus: 2.0
+    mem_limit: 2g
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import json, urllib.request;
+          data = json.load(urllib.request.urlopen('http://127.0.0.1:6006/ready', timeout=2));
+          raise SystemExit(0 if data.get('ready') is True and data.get('version') == 1 else 1)
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 60s

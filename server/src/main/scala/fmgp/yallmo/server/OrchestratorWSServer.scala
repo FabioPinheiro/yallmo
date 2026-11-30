@@ -55,8 +55,8 @@ final class OrchestratorWSServer(
   private def socket(request: Request, session: WebAuth.Session): WebSocketApp[Any] = Handler
     .webSocket { channel =>
       ZIO.scoped {
-        rpc
-          .openAuthenticatedConnection(session.user)
+        ZIO
+          .acquireRelease(rpc.openAuthenticatedConnection(session.user))(rpc.disconnect)
           .flatMap { connection =>
             ZIO.logAnnotate("connectionId", connection.id.toString) {
               for {
@@ -151,7 +151,7 @@ final class OrchestratorWSServer(
                     case _ => ZIO.unit
                   }
                   .ensuring(
-                    rpc.disconnect(connection) *> channel.shutdown *> connected.get
+                    channel.shutdown *> connected.get
                       .flatMap(established => ZIO.logInfo("WebSocket disconnected").when(established))
                       .unit
                   )

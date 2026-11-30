@@ -17,6 +17,16 @@ import zio.*
 final class OrchestratorServerLoggingSuite extends FunSuite {
   import MainServer.{Options, parse}
 
+  test("live PCM, preview text, hints and engine credentials are excluded from RPC tracing") {
+    val payloads = List(
+      """{"jsonrpc":"2.0","method":"audio.append","params":{"dataBase64":"PRIVATE_LIVE"}}""",
+      """{"jsonrpc":"2.0","method":"audio.update","params":{"update":{"TextPartial":{"text":"PRIVATE_LIVE"}}}}""",
+      """{"jsonrpc":"2.0","method":"audio.update","params":{"update":{"Completed":{"transcript":"PRIVATE_LIVE"}}}}""",
+      """{"result":{"authToken":"PRIVATE_LIVE","hotwords":["PRIVATE_LIVE"]}}"""
+    )
+    payloads.foreach(payload => assert(!RpcWire.tracePayload(payload).contains("PRIVATE_LIVE")))
+  }
+
   test("startup defaults to INFO and accepts reordered/equal-syntax options") {
     assertEquals(
       parse(List("--config=config.json", "--storage", "sessions")),

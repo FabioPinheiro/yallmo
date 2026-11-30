@@ -183,7 +183,9 @@ private[webharness] final class ChatModel(client: OrchestratorWSClient, notify: 
     state.update(
       _.copy(
         enabled = OrchestratorWSClient.canChat(info) && initializedIdentity.nonEmpty,
-        agents = info.configuredAgentIds.toList.flatMap(_.toList)
+        agents = info.configuredAgentIds.toList
+          .flatMap(_.toList)
+          .filterNot(id => info.streamingTranscribers.exists(_.agentId == id))
       )
     )
     if inventoryEnabled then refreshList()

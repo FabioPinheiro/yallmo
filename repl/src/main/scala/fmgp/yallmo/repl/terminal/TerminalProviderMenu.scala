@@ -142,8 +142,9 @@ private[terminal] final class TerminalProviderMenu(remoteConnection: Boolean = f
                   Operation.Save(
                     draft.id,
                     draft.providerType match {
-                      case ProviderType.OAI     => Creation.OAI(draft.endpoint)
-                      case ProviderType.ChatGPT => Creation.ChatGPT
+                      case ProviderType.OAI        => Creation.OAI(draft.endpoint)
+                      case ProviderType.ChatGPT    => Creation.ChatGPT
+                      case ProviderType.SherpaOnnx => Creation.SherpaOnnx(draft.endpoint)
                     }
                   )
                 )

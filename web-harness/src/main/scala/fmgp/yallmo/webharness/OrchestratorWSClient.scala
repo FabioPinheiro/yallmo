@@ -42,6 +42,7 @@ final class OrchestratorWSClient private[webharness] (
   private var chunkBytes = MaxBlobChunkBytes
   private var eventCounter = 0L
   private val eventListeners = mutable.Map.empty[String, EventsUpdate.Params => Unit]
+  private val audioListeners = mutable.Map.empty[String, AudioUpdated.Params => Unit]
   private var openingTimer = Option.empty[SetTimeoutHandle]
 
   /** Completes after initialization. Calling this again while connected reuses the same connection. */
@@ -149,6 +150,18 @@ final class OrchestratorWSClient private[webharness] (
       }
     )
   }
+
+  /** Register before audio.start; notifications may arrive before its response. */
+  private[webharness] def listenAudio(nonce: String, listener: AudioUpdated.Params => Unit): () => Unit = {
+    audioListeners(nonce) = listener
+    () => { audioListeners -= nonce; () }
+  }
+  private[webharness] def startAudio(params: AudioStart.Params): Future[AudioStart.Result] =
+    request(AudioStart.method, params)
+  private[webharness] def appendAudio(params: AudioAppend.Params): Future[AudioAppend.Result] =
+    request(AudioAppend.method, params)
+  private[webharness] def finishAudio(params: AudioFinish.Params): Future[Empty] = request(AudioFinish.method, params)
+  private[webharness] def cancelAudio(params: AudioCancel.Params): Future[Empty] = request(AudioCancel.method, params)
 
   def diagnostic(id: SessionId): Future[DiagnosticsRequest.Result] =
     request(DiagnosticsRequest.method, DiagnosticsRequest.Params(id))
@@ -275,7 +288,17 @@ final class OrchestratorWSClient private[webharness] (
       _ <- Either.cond(fields.get("jsonrpc").contains(Json.Str(JsonRpc.Version)), (), "Invalid server response")
     } yield fields
     decoded match {
-      case Left(error)                                => terminate(new RuntimeException(error))
+      case Left(error) => terminate(new RuntimeException(error))
+      case Right(fields) if fields.get("method").contains(Json.Str(AudioUpdated.method)) =>
+        val event = for {
+          _ <- Either.cond(fields.keySet == Set("jsonrpc", "method", "params"), (), "Invalid audio notification")
+          params <- fields("params").as[AudioUpdated.Params]
+          _ <- Either.cond(params.sequence > 0, (), "Invalid audio notification sequence")
+        } yield params
+        event match {
+          case Left(_)       => terminate(new RuntimeException("Invalid audio notification"))
+          case Right(params) => audioListeners.get(params.nonce).foreach(_(params))
+        }
       case Right(fields) if fields.contains("method") =>
         val notification = for {
           _ <- Either.cond(
@@ -337,6 +360,7 @@ final class OrchestratorWSClient private[webharness] (
     }
     pending.clear()
     eventListeners.clear()
+    audioListeners.clear()
     previous.foreach(_.close())
     onDisconnect(error)
   }

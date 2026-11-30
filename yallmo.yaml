@@ -24,10 +24,18 @@ agents:
   #     skills: []
   #   filesystem:
   #     root: /home/fmgp/workspace/yallmo/server-storage/agent-workspace/CoachAgent
-  Transcriber:
+  Transcriber-SherpaOnnx:
+    agentType: StreamingTranscriberAgent
+    providerIds: [sherpa-onnx]
+    capabilities:
+      tools: []
+      skills: []
+    config:
+      language: en
+      persistAudio: false
+  Transcriber-Gemma4:
     agentType: OAIAgent
-    providerIds:
-    - docker-mr
+    providerIds: [docker-mr]
     capabilities:
       tools: []
       skills: []
@@ -37,8 +45,7 @@ agents:
         Do not translate, summarize, answer, or call tools. Return only the transcript.
   Gemma:
     agentType: OAIAgent
-    providerIds:
-    - docker-mr
+    providerIds: [docker-mr]
     config:
       model: ai/gemma4:E4B
       systemPrompt: You are Gemma, a concise assistant.
@@ -68,6 +75,11 @@ agents:
       systemPrompt: You are Sol, a concise assistant.
       thinkingLevel: high
 providers:
+  sherpa-onnx:
+    providerType: SherpaOnnx
+    endpoint: ws://host.docker.internal:6006/stream
+    connectionTimeoutSeconds: 10
+    finalizationTimeoutSeconds: 20
   docker-mr:
     providerType: OAI
     endpoint: http://host.docker.internal:12434/v1/

@@ -10,7 +10,7 @@ import fmgp.yallmo.orchestration.{
   SessionInfo,
   SessionSummary
 }
-import fmgp.yallmo.server.application.{ServerExecutionService, SkillInspection}
+import fmgp.yallmo.server.application.{ServerExecutionService, SkillInspection, LiveAudioService}
 import fmgp.yallmo.server.jsonrpc.JsonRpc
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import fmgp.yallmo.server.protocol.YallmoProtocol.given
@@ -44,12 +44,39 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
   def openAuthenticatedConnection(user: UserId): UIO[Connection] = makeConnection(Some(user))
 
   private def makeConnection(principal: Option[UserId]): UIO[Connection] =
-    for {
+    (for {
       state <- Ref.Synchronized.make[ConnectionState](ConnectionState.Uninitialized)
       uploads <- Ref.make(Map.empty[BlobId, BlobUploader])
       active <- Ref.make(Option.empty[ActiveEvents])
       changed <- Queue.sliding[Unit](1)
-    } yield new Connection(UUID.randomUUID(), principal, state, uploads, active, changed)
+      live <- configured.openLiveAudio
+      scope = live.scope
+      notifications <- Queue.bounded[Either[String, String]](64)
+      _ <- scope.addFinalizerExit(_ => notifications.shutdown)
+      connection = new Connection(
+        UUID.randomUUID(),
+        principal,
+        state,
+        uploads,
+        active,
+        changed,
+        live,
+        scope,
+        notifications
+      )
+      _ <- nextEventNotification(connection)
+        .flatMap(value => notifications.offer(Right(value)))
+        .forever
+        .catchAll(reason => notifications.offer(Left(reason)))
+        .interruptible
+        .forkIn(scope)
+      _ <- live.take
+        .flatMap(event => notifications.offer(Right(JsonRpc.Notification(AudioUpdated.method, event).toJson)))
+        .forever
+        .catchAll(reason => notifications.offer(Left(reason)))
+        .interruptible
+        .forkIn(scope)
+    } yield connection).uninterruptible
 
   def disconnect(connection: Connection): UIO[Unit] =
     connection.state.modifyZIO { _ =>
@@ -63,6 +90,7 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
           connection.uploads
             .getAndSet(Map.empty)
             .flatMap(uploads => ZIO.foreachDiscard(uploads.values)(_.abort.ignore)) *>
+            connection.live.close *> connection.scope.close(Exit.unit) *> connection.notifications.shutdown *>
             configured.providers.disconnect(connection.id) *>
             stopEvents(connection, None)
         )
@@ -162,6 +190,7 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
               } yield ()
             }
             summaries <- configured.application.agentSummaries
+            audio <- domain(configured.application.streamingTranscribers)
             result <- encode(
               Initialize.Result(
                 instanceId,
@@ -183,11 +212,15 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
                     ProvidersLoginStart.method,
                     ProvidersLoginComplete.method,
                     ProvidersLoginCancel.method
-                  )
+                  ) ++ (if audio.nonEmpty then
+                          List(AudioStart.method, AudioAppend.method, AudioFinish.method, AudioCancel.method)
+                        else Nil)
                 else methods,
-                List(EventsUpdate.method),
+                List(EventsUpdate.method) ++ (if audio.nonEmpty && userId.nonEmpty then List(AudioUpdated.method)
+                                              else Nil),
                 MaxBlobChunkBytes,
-                Some(Chunk.fromIterable(summaries.map(_.id)))
+                Some(Chunk.fromIterable(summaries.map(_.id))),
+                audio
               )
             )
             _ <- ZIO.when(current == ConnectionState.Uninitialized) {
@@ -209,6 +242,22 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
           .fail(JsonRpc.Error(ErrorCode.Unauthorized, "Initialize required"))
           .unless(state.isInstanceOf[ConnectionState.Initialized])
         result <- method match {
+          case AudioStart.method =>
+            operator(state) *> decode[AudioStart.Params](params)
+              .flatMap(request => audioDomain(connection.live.start(request)))
+              .flatMap(encode(_))
+          case AudioAppend.method =>
+            operator(state) *> decode[AudioAppend.Params](params)
+              .flatMap(request => audioDomain(connection.live.append(request)))
+              .flatMap(encode(_))
+          case AudioFinish.method =>
+            operator(state) *> decode[AudioFinish.Params](params).flatMap(request =>
+              audioDomain(connection.live.finish(request))
+            ) *> encode(Empty())
+          case AudioCancel.method =>
+            operator(state) *> decode[AudioCancel.Params](params).flatMap(request =>
+              audioDomain(connection.live.cancel(request.recordingId))
+            ) *> encode(Empty())
           case EventsSubscribe.method =>
             decode[EventsSubscribe.Params](params).flatMap(subscribeEvents(_, connection))
           case EventsUnsubscribe.method =>
@@ -448,9 +497,11 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
       .flatMap(previous => ZIO.foreachDiscard(previous)(_.subscription.close)) *> connection.changed.offer(()).unit
 
   /** A single connection-owned sender waits here, independently of bounded RPC request workers. */
-  def nextNotification(connection: Connection): IO[String, String] =
+  def nextNotification(connection: Connection): IO[String, String] = connection.notifications.take.absolve
+
+  private def nextEventNotification(connection: Connection): IO[String, String] =
     connection.active.get.flatMap {
-      case None         => connection.changed.take *> nextNotification(connection)
+      case None         => connection.changed.take *> nextEventNotification(connection)
       case Some(active) =>
         active.subscription.take
           .map { event =>
@@ -474,7 +525,7 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
               )
               .toJson
           }
-          .catchSome { case "Subscription closed" => nextNotification(connection) }
+          .catchSome { case "Subscription closed" => nextEventNotification(connection) }
     }
 
   private def operator(state: ConnectionState): IO[JsonRpc.Error, UserId] = state match {
@@ -584,6 +635,20 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
       .tapError(details => ZIO.logError(s"RPC response encoding failed: $details"))
       .mapError(_ => JsonRpc.Error.InternalError)
 
+  /** Expected live-audio errors have a fixed safe projection, independent of legacy storage/session mapping. */
+  private[server] def audioDomain[A](effect: IO[YallmoError, A]): IO[JsonRpc.Error, A] =
+    effect.mapError {
+      case YallmoError.AudioStreamBusy => JsonRpc.Error(ErrorCode.Busy, "Live audio capacity is busy")
+      case _: YallmoError.InvalidConfig | _: YallmoError.ProtocolFailure | _: YallmoError.UnknownAgent =>
+        JsonRpc.Error(ErrorCode.Rejected, "Invalid live audio configuration, recording or sequence")
+      case _: YallmoError.AudioStreamTimedOut   => JsonRpc.Error(ErrorCode.TimedOut, "Live audio timed out")
+      case _: YallmoError.AuthenticationFailure =>
+        JsonRpc.Error(ErrorCode.Rejected, "Audio engine authentication rejected")
+      case _: YallmoError.AudioStreamFailed =>
+        JsonRpc.Error(ErrorCode.Rejected, "Live audio operation rejected or failed")
+      case _ => JsonRpc.Error.InternalError
+    }
+
   private def domain[A](effect: IO[YallmoError, A]): IO[JsonRpc.Error, A] =
     effect.catchAll { error =>
       val response = storageError(error)
@@ -643,6 +708,9 @@ private[server] object OrchestratorRpc {
       private[OrchestratorRpc] val state: Ref.Synchronized[ConnectionState],
       private[server] val uploads: Ref[Map[BlobId, BlobUploader]],
       private[OrchestratorRpc] val active: Ref[Option[ActiveEvents]],
-      private[OrchestratorRpc] val changed: Queue[Unit]
+      private[OrchestratorRpc] val changed: Queue[Unit],
+      private[OrchestratorRpc] val live: LiveAudioService#Connection,
+      private[OrchestratorRpc] val scope: Scope.Closeable,
+      private[OrchestratorRpc] val notifications: Queue[Either[String, String]]
   )
 }

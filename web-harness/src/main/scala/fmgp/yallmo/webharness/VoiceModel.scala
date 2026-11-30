@@ -56,7 +56,7 @@ private[webharness] final class VoiceModel(
   def configure(info: Initialize.Result): Unit = {
     val enabled =
       info.identity.websiteAgent.nonEmpty && info.identity.role == Role.Operator && info.configuredAgentIds.exists(
-        _.contains(VoiceTransfer.Transcriber)
+        _.contains(VoiceTransfer.TranscriberGemma4)
       ) &&
         List(BlobsUpload.method, AgentsInvoke.method).forall(info.methods.contains)
     if !enabled || identity != info.identity.websiteAgent then cancel(false)
@@ -72,7 +72,7 @@ private[webharness] final class VoiceModel(
 
   def start(target: VoiceDraftTarget): Unit = {
     val s = chat.state.now()
-    if state.now().available && !state.now().busy && supported && s.pending.isEmpty then {
+    if state.now().available && !state.now().busy && supported && s.pending.isEmpty && !s.voiceBusy then {
       generation += 1
       val current = generation
       chat.setVoiceBusy(true)

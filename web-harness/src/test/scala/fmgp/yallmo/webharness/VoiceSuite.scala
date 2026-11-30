@@ -19,7 +19,7 @@ final class VoiceSuite extends FunSuite {
     List(BlobsUpload.method, AgentsInvoke.method),
     Nil,
     MaxBlobChunkBytes,
-    Some(Chunk(VoiceTransfer.Transcriber))
+    Some(Chunk(VoiceTransfer.TranscriberGemma4))
   )
 
   private final class Rpc extends VoiceTransfer.Rpc {
@@ -98,6 +98,17 @@ final class VoiceSuite extends FunSuite {
     result.future
   }
 
+  test("the old Transcriber name does not enable the renamed Gemma4 batch integration") {
+    assertEquals(VoiceTransfer.TranscriberGemma4, AgentId("Transcriber-Gemma4"))
+    val h = new OrchestratorWSClientSuite.Harness()
+    val chat = new ChatModel(h.client)
+    val recorder = new Recorder
+    val voice = new VoiceModel(chat, recorder, new VoiceTransfer(new Rpc), _ => ())
+    voice.configure(info.copy(configuredAgentIds = Some(Chunk(AgentId("Transcriber")))))
+    assert(!voice.state.now().available)
+    h.client.close()
+  }
+
   test("recording is gated by operator methods and configured Transcriber ID, not chat-agent selection") {
     val chat = chatModel()
     val recorder = new Recorder
@@ -136,7 +147,7 @@ final class VoiceSuite extends FunSuite {
       _ <- waitFor(rpc.completed)
       _ = assertEquals(rpc.invocations.size, 1)
       params = rpc.invocations.head._1
-      _ = assertEquals(params.agentId, VoiceTransfer.Transcriber)
+      _ = assertEquals(params.agentId, VoiceTransfer.TranscriberGemma4)
       _ = assertEquals(params.input.agentId, human)
       _ = assertEquals(params.input.id, MessageId.from(params.input.data))
       _ = assertEquals(params.input.parentId, None)

@@ -1,6 +1,6 @@
 # Web harness
 
-Scala.js / Laminar session inspector and authenticated browser chat. See [the server guide](../server/README.md) for development,
+Scala.js / Laminar session inspector and authenticated browser chat. See [the server guide](../server/README-SERVER.md) for development,
 production bundling, embedding, API documentation and security boundaries.
 For keyboard shortcuts, modes and dictation keys, use the [client controls quick reference](../docs/CLIENT_CONTROLS.md).
 
@@ -297,7 +297,7 @@ Turning it Off, switching conversations, leaving Chat, hiding the page or discon
 suppresses automatic playback without queueing it for later. Existing per-message Read/Stop controls remain available;
 the keyboard Stop speech command also stops automatic playback without disabling the preference.
 
-Reading uses native `speechSynthesis` and does **not** require a configured `Transcriber`, a microphone, a backend
+Reading uses native `speechSynthesis` and does **not** require a configured `Transcriber-Gemma4`, a microphone, a backend
 request or a new session. Unsupported browsers and empty messages have disabled buttons. Browser errors/stalls show
 a notification without retrying. Browser voices may use network services; local synthesis and audible output cannot
 be guaranteed. Text preparation is kept separate from playback for a future speech-ready summarization flow; no
@@ -306,9 +306,9 @@ summarization or transcription is implemented in the read-aloud flow.
 ## Dictation
 
 In Chat, **Dictation** appears beside **Send** only for an initialized Operator whose configured agent catalog contains the exact ID
-`Transcriber` and whose server advertises both `blobs.upload` and `agents.invoke`. No chat agent needs to be selected.
+`Transcriber-Gemma4` and whose server advertises both `blobs.upload` and `agents.invoke`. No chat agent needs to be selected.
 This catalog check does not prove endpoint/model audio compatibility; normal server configuration/provider checks
-still apply. Configure an audio-capable `Transcriber` with transcription instructions; use explicit empty capability
+still apply. Configure an audio-capable `Transcriber-Gemma4` with transcription instructions; use explicit empty capability
 allowlists for tools/skills if you want transcription only. There is no web-specific voice RPC.
 
 Microphone capture requires **HTTPS or localhost**, microphone permission, Web Audio and AudioWorklet support.
@@ -327,7 +327,7 @@ Leaving Chat, switching conversations, page exit/freeze or disconnect discards c
 The resampler/WAV encoder (`vite/audio-core.js`), browser adapters (`vite/browser-audio.js`) and AudioWorklet
 (`vite/capture-worklet.js`) live in this project and are also imported by the REPL's `browser-STT-TTS/` page. One bounded mono 16 kHz PCM16 WAV (at most 960044 bytes) is uploaded through ordinary
 `blobs.upload` commands, all keyed by the recording's `BlobId` (Begin echoes it; no separate upload ID);
-a normal `agents.invoke` message to `Transcriber` is submitted while chunks are arriving.
+a normal `agents.invoke` message to `Transcriber-Gemma4` is submitted while chunks are arriving.
 Chunks are sequential and acknowledgements are checked; invocation has no ordinary read deadline. Transfers never
 replay across reconnect and never create/submit a chat session. The server persists audio, input and final response
 through the generic APIs; those messages appear in All messages, not as a new conversation.
@@ -422,3 +422,94 @@ Upload staging is storage-owned: the wire still uses the caller-created BlobId f
 Only the connection that began an upload can control it; disconnect aborts unfinished uploads. Accepted chunks refresh
 10-second idle expiry but never the 60-second absolute lifetime. Keep using a fresh BlobId when retrying after failure.
 Invocation waits only for known active dependencies with a bounded server read timeout; completed reads remain immediate.
+
+## Additive live dictation
+
+When a streaming transcription agent is configured, the right side of the Chat top bar groups **🌐 language**, **Live dictation**, and
+**Auto-read**. The compact language picker offers EN, PT-PT, and AUTO. Click Live dictation to start, and click
+it again to stop/finalize; the pressed state indicates an active workflow while its label/width remain stable. Language
+changes are disabled during recording/finalization. Start can reject unsupported options on the actual engine. There
+is no capabilities preflight or multilingual vocabulary-hint input. The existing batch **Dictation** (WAV upload +
+Transcriber invocation) control stays beside the composer and its shortcuts are unchanged.
+
+Preview appears in a floating panel below the live button, right-aligned and extending left on desktop. It has a stable
+26 rem maximum width and 16 rem height (viewport-clamped), with scrolling instead of resizing as text changes. On mobile
+it aligns to the toolbar group's right edge to stay within the viewport. The panel remains available after completion;
+its close button only hides the preview, never stops the microphone. The small caret beside Live dictation reopens or
+hides it independently. If several streaming agents exist, choose one in the preview before recording; its defaults
+apply to that recording. The main toggle stops capture, and Cancel is available inside the open preview. Cursor capture
+remains owned by the mounted Chat view, not by the toolbar.
+
+`LiveVoiceModel` keeps finalized segments/current partial in Laminar state. The new `streaming-capture-worklet.js`
+uses the verified stateful, anti-aliased mono resampler in sink mode, retaining filter history plus a 100 ms chunk,
+not a whole recording. Up to ten outstanding chunks (about one second) are allowed. `LiveAudioClient` sends one append
+at a time and validates acknowledgements. Overflow/connection failure stops explicitly without sample dropping or replay.
+Stop closes microphone tracks immediately, flushes the final short chunk and waits for admission before Finish.
+Cancel, denied/late permission, unplug, pagehide/freeze, navigation, logout and disconnect release capture resources;
+stale callbacks cannot start another recording. Legacy and live microphones are mutually exclusive and TTS is paused.
+
+Preview is not durable chat history. A successful transcript uses the originating conversation/draft/cursor/version
+rules: insert at the still-valid range, otherwise append to the latest originating draft without overwriting edits.
+Nothing is sent automatically. A failed run retains finalized preview text for explicit manual recovery. After
+**Persisting**, discarding the UI result cannot promise deletion of audio already entering storage commit.
+
+Run `npm --prefix web-harness/vite test`, `sbt 'webHarness/test'` and `sbt 'webHarness/fastLinkJS'` for the browser model,
+DSP, actual-worklet-code and mocked device lifecycle checks. These do **not** establish native microphone permission or full browser→RPC→engine acceptance on their own.
+The follow-up real-browser run below exercises the reachable host engine; SBX-local image build/inspection remains
+separate. No operator-side Python verification script is needed.
+
+
+A completed transcript can report **uncertain audio publication**. It is still inserted safely, but retention may finish
+later; no retry or deletion promise is made. The server keeps a bounded application-owned commit and stable BlobId for
+read-only reconciliation, even after the browser connection is gone. This differs from a definite pre-commit failure.
+
+### Opt-in real-browser live integration harness
+
+`npm run test:live-audio` (from `web-harness/vite`) runs the pinned Playwright harness in
+`e2e/live-audio.spec.js`. It uses a **real Chromium AudioContext/AudioWorklet/DSP**, synthetic prerecorded microphone
+MediaStreams, the real authenticated `/rpc`, the configured provider and an already-running engine. It also executes a
+chat turn and orchestration subscription on a second authenticated connection, verifies partials before Finish,
+completed-draft insertion without auto-send, byte-exact retained WAV, immediate track cleanup and pre-commit cancel.
+There are no mocked RPC responses or fake recognition in this harness. The follow-up run against
+`ws://host.docker.internal:6006/stream` passed all five scenarios using rebuilt production Yallmo assets/JARs after
+the agent-owned transcription change. The fifth scenario selects a second agent and verifies its Portuguese default
+and disabled audio retention independently of the first agent.
+Toolbar checks cover language/live/Auto-read order, fixed preview dimensions during text updates/finalization, mobile
+viewport fit, and hiding/reopening the panel without interrupting recording.
+Recognition was real; concurrent chat used an isolated deterministic OAI backend. This does not establish actual chat
+model quality, Mac microphone behavior, or independent inspection of the host container. `--list` alone remains only discovery.
+
+Use an isolated test server/storage with `agents.<streaming-agent>.config.persistAudio: true`, the default multilingual engine and a
+working configured text agent. Start/build these explicitly using the deployment guides; the harness does not launch,
+replace, fake or download a model/container. Supply these environment variables through private process configuration:
+
+- `YALLMO_LIVE_AUDIO_URL`: server or Vite origin (e.g. `http://127.0.0.1:5173`).
+- `YALLMO_SHERPA_READY_URL`: actual engine readiness URL for the observed topology.
+- `YALLMO_LIVE_USERNAME`, `YALLMO_LIVE_PASSWORD`: isolated test Operator account.
+- `YALLMO_LIVE_CHAT_AGENT`: configured working text agent ID.
+- Optional `YALLMO_LIVE_TRANSCRIBER`: streaming agent ID; the harness defaults to `Transcriber-SherpaOnnx`.
+- Optional `YALLMO_LIVE_SECOND_TRANSCRIBER`: a second streaming agent with `language: pt-PT` and `persistAudio: false`.
+  Enables the fifth scenario; otherwise that scenario is skipped. With multiple streaming agents, the harness explicitly
+  selects the primary agent before recording.
+- `YALLMO_LIVE_EN_WAV`, `YALLMO_LIVE_PT_WAV`: absolute English/Portuguese prerecorded WAV paths.
+- Optional `YALLMO_LIVE_CHROMIUM_EXECUTABLE`: absolute path to an already-installed Chromium executable. Otherwise
+  Playwright uses its pinned downloaded browser. The follow-up SBX run used the installed ARM64 Chromium revision 1255.
+
+The synthetic source includes one second of leading silence. Tests require a nonempty partial and play the whole
+fixture before Finish, so an empty early recognition update cannot prematurely end the test.
+
+```sh
+npm --prefix web-harness/vite ci
+# Inside the permitted SBX/browser-test environment, not an operator-side Python setup:
+cd web-harness/vite
+npx playwright install chromium
+npm run test:live-audio -- --list # discovery only
+npm run test:live-audio
+```
+
+The test runner disables traces, screenshots, videos and Playwright's automatic DOM error-context snapshots; assertions
+avoid printing audio/transcripts/secrets. Do not enable PWDEBUG/payload debug logging. Any transient runner files go
+under the system temporary directory, not the repository. Credentials are supplied to same-origin authentication, not
+URLs or build layers. The fixtures loop only in the synthetic input harness; production audio is never replayed.
+Real OS microphone permission/device behavior remains a separate manual check. Record actual image/container identity,
+architecture, model/readiness, resource measurements and pacing when executing the outstanding container gate.

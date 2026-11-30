@@ -7,7 +7,7 @@ import fmgp.yallmo.tool.utpc.{UTPCTool, UTPCHttpProviderImp}
 import fmgp.yallmo.provider.openai.OpenAiCodexAuth
 import fmgp.yallmo.tool.sdlc.SdlcService
 import fmgp.yallmo.orchestration.*
-import fmgp.yallmo.orchestration.config.{ConfiguredAgentSettings, ProviderId}
+import fmgp.yallmo.orchestration.config.{ConfiguredAgentSettings, ProviderId, StreamingTranscriberConfig}
 import fmgp.yallmo.fs.{FsRead, FsWrite}
 import fmgp.yallmo.skill.{FileSkillService, SkillService, ReadSkillTool}
 import fmgp.yallmo.model.llm.ProviderContinuation
@@ -39,7 +39,8 @@ final class ServerApplication private (
     availableContext: StaticContext[Any],
     val availability: ToolAvailability,
     val manualJs: ScalaJsRuntime,
-    val skillService: SkillService
+    val skillService: SkillService,
+    val liveAudio: LiveAudioService
 ) {
   import ServerApplication.*
 
@@ -59,6 +60,26 @@ final class ServerApplication private (
           }
         )
       }
+    }
+
+  /** Per-agent defaults only. No provider initialization or engine readiness query occurs here. */
+  def streamingTranscribers
+      : IO[YallmoError, Chunk[fmgp.yallmo.server.protocol.YallmoProtocol.StreamingTranscriberSettings]] =
+    configuration.agents.flatMap { definitions =>
+      ZIO
+        .foreach(Chunk.fromIterable(definitions.toVector.sortBy(entry => AgentId.value(entry._1)))) {
+          case (id, definition) if definition.agentType == StreamingTranscriberConfig.AgentType =>
+            ZIO
+              .fromEither(StreamingTranscriberConfig.decode(definition))
+              .map(settings =>
+                Some(
+                  fmgp.yallmo.server.protocol.YallmoProtocol
+                    .StreamingTranscriberSettings(id, settings.language, settings.persistAudio)
+                )
+              )
+          case _ => ZIO.none
+        }
+        .map(_.flatten)
     }
 
   /** Trusted in-process audio adapter only; this is not a wire value or remote execution API. */
@@ -169,6 +190,7 @@ object ServerApplication {
   ): ZIO[Client, YallmoError, ServerApplication] =
     for {
       snapshot <- configuration.snapshot
+      _ <- ZIO.fromEither(StreamingTranscriberConfig.validate(snapshot))
       ownedConfiguration = ConfigService.fixed(snapshot)
       browserAudioPort <- ownedConfiguration.browserAudioPort
       webUsers <- ownedConfiguration.users
@@ -212,6 +234,7 @@ object ServerApplication {
         case Some(root) => OrchestratorLive.filesystem(root, catalog)
       }
       _ <- reader.succeed(master)
+      liveAudio <- LiveAudioService.make(catalog.getStreamingAudioAgent, master)
     } yield new ServerApplication(
       master,
       catalog,
@@ -221,7 +244,8 @@ object ServerApplication {
       context,
       ToolAvailability.from(functions.map(_.definition), Chunk.empty, toolDefinitions),
       manualJs,
-      skills
+      skills,
+      liveAudio
     )
 
   /** Configuration file boundary for retained embedded callers; the captured client must outlive the application. */
@@ -281,7 +305,8 @@ object ServerApplication {
       application.context(None),
       startup.availability,
       manualJs,
-      application.skillService
+      application.skillService,
+      application.liveAudio
     )
 
   type ToolEnvironment = ApplicationTools.Environment

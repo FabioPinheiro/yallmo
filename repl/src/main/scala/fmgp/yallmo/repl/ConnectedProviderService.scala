@@ -28,8 +28,9 @@ final class ConnectedProviderService(
           ProviderId.unsafe(entry.id),
           entry.id,
           entry.providerType match {
-            case ProviderKind.OAI     => ProviderCatalog.ProviderType.OAI
-            case ProviderKind.ChatGPT => ProviderCatalog.ProviderType.ChatGPT
+            case ProviderKind.OAI        => ProviderCatalog.ProviderType.OAI
+            case ProviderKind.ChatGPT    => ProviderCatalog.ProviderType.ChatGPT
+            case ProviderKind.SherpaOnnx => ProviderCatalog.ProviderType.SherpaOnnx
           },
           "", // Endpoints are deliberately not part of the remote display contract.
           entry.credentials match {

@@ -74,6 +74,14 @@ object App {
       notifications.publish,
       () => speech.stop()
     )
+    val liveVoice = new LiveVoiceModel(
+      chat,
+      LiveVoiceRecorder.browser,
+      new LiveAudioClient(client),
+      () => speech.stop(),
+      notifications.publish
+    )
+    val liveDictationStarts = new EventBus[Unit]
     val connection = Var("Connecting…")
     val connecting = Var(false)
     val connected = Var(false)
@@ -88,6 +96,7 @@ object App {
       speech.stop()
       titles.disable()
       voice.disable()
+      liveVoice.disable()
       providers.disable()
       skills.suspend(clear = true)
       scalamode.disable()
@@ -115,6 +124,7 @@ object App {
             scalamode.configure(info)
             branch.configure(info)
             voice.configure(info)
+            liveVoice.configure(info)
             providers.configure(info)
             refresh.emit(())
             connected.set(true)
@@ -124,6 +134,7 @@ object App {
             connected.set(false)
             connecting.set(false)
             voice.disable()
+            liveVoice.disable()
             chat.disable()
             titles.disable()
             providers.disable()
@@ -240,13 +251,17 @@ object App {
       cls := "app",
       branchBusy --> (busy => { chat.setBranchBusy(busy); scalamode.setBranchBusy(busy) }),
       voice.state.signal
-        .map(s => s.phase == VoicePhase.Preparing || s.phase == VoicePhase.Recording || s.phase == VoicePhase.Stopping)
+        .combineWith(liveVoice.state.signal)
+        .map { (batch, live) =>
+          batch.phase == VoicePhase.Preparing || batch.phase == VoicePhase.Recording || batch.phase == VoicePhase.Stopping || live.busy
+        }
         .distinct --> speech.setCaptureActive,
       disconnected.events --> { error =>
         if mounted && !intentionalClose then {
           connected.set(false)
           speech.stop()
           voice.disable()
+          liveVoice.disable()
           chat.disable()
           titles.disable()
           providers.disable()
@@ -261,7 +276,7 @@ object App {
       onMountCallback { _ => mounted = true; connect() },
       onUnmountCallback { _ => mounted = false; speech.stop(); close() },
       windowEvents(_.onBeforeUnload) --> (_ => { speech.stop(); close() }),
-      windowEvents(_.onPageHide) --> (_ => { speech.stop(); voice.cancel(false) }),
+      windowEvents(_.onPageHide) --> (_ => { speech.stop(); voice.cancel(false); liveVoice.cancel() }),
       windowEvents(_.onHashChange).map(_ => ViewRoute.parse(dom.window.location.hash)) --> route.writer,
       button(
         cls := "skip-link",
@@ -310,11 +325,7 @@ object App {
           span(cls := "username", idAttr := "username", tabIndex := 0, username),
           button(typ := "button", "Log out", onClick --> (_ => { close(); logout() })),
           span(cls := "connection-status", role := "status", child.text <-- connection.signal),
-          div(
-            cls := "chat-toolbar-controls",
-            speech.autoReadButton(),
-            ChatView.agentSelect(chat, scalamode.state.signal.map(_.pending).combineWith(branchBusy).map(_ || _))
-          ),
+          ChatView.agentSelect(chat, scalamode.state.signal.map(_.pending).combineWith(branchBusy).map(_ || _)),
           button(
             typ := "button",
             "Reconnect",
@@ -327,7 +338,17 @@ object App {
             title := "Refresh connection state.",
             onClick --> (_ => connect())
           ),
-          keyboard.view()
+          keyboard.view(),
+          div(
+            cls := "chat-toolbar-controls",
+            LiveVoiceControls(
+              chat,
+              liveVoice,
+              () => liveDictationStarts.emit(()),
+              route.signal.map(_ == ViewRoute.Chat)
+            ),
+            speech.autoReadButton()
+          )
         ),
         div(
           cls := "content-area",
@@ -336,7 +357,8 @@ object App {
             idAttr := "content",
             tabIndex := -1,
             child <-- route.signal.distinct.map {
-              case ViewRoute.Chat      => ChatView(chat, client, speech, voice, titles)
+              case ViewRoute.Chat =>
+                ChatView(chat, client, speech, voice, titles, liveVoice, liveDictationStarts.events)
               case ViewRoute.Scalamode => ScalamodeView(scalamode, selectedAgent)
               case ViewRoute.Providers => ProvidersView(providers, refreshes)
               case ViewRoute.Skills    =>

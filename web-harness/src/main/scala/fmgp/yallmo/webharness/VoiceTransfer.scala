@@ -89,11 +89,11 @@ private[webharness] final class VoiceTransfer(rpc: VoiceTransfer.Rpc)(using Exec
             if !current then { abort(); terminal.tryFailure(new Discarded); () }
             else {
               // Admit the normal message while its blob is still arriving. The server awaits Complete before execution.
-              rpc.invoke(AgentsInvoke.Params(Transcriber, input, author)).onComplete {
+              rpc.invoke(AgentsInvoke.Params(TranscriberGemma4, input, author)).onComplete {
                 case Success(message) if current =>
                   message.payload match {
                     case MessagePayload.Assistant(text)
-                        if message.agentId == Transcriber &&
+                        if message.agentId == TranscriberGemma4 &&
                           message.parentId.contains(input.id) && text.trim.nonEmpty =>
                       response = Some(message)
                       finish()
@@ -123,7 +123,7 @@ private[webharness] final class VoiceTransfer(rpc: VoiceTransfer.Rpc)(using Exec
 }
 
 private[webharness] object VoiceTransfer {
-  val Transcriber: AgentId = AgentId("Transcriber")
+  val TranscriberGemma4: AgentId = AgentId("Transcriber-Gemma4")
   val MaxWavBytes: Int = 960044
   final class Discarded extends RuntimeException("Dictation discarded")
 

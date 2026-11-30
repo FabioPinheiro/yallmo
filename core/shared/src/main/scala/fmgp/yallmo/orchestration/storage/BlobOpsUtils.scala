@@ -5,7 +5,7 @@ import fmgp.yallmo.orchestration.*
 import zio.*
 
 /** Stateless lifecycle helpers. Each storage owns its registry; a retained terminal handle owns no staging buffer.
-  * Registry transitions serialize publication but never wait for a completion promise while holding the permit.
+  * Registry transitions protect identity/reservations only; storage reads/publication never hold its permit.
   */
 private[orchestration] object BlobOpsUtils {
   type Registry = Ref.Synchronized[Map[BlobId, Upload]]
@@ -17,29 +17,20 @@ private[orchestration] object BlobOpsUtils {
     if timeout.isNegative || timeout == Duration.Infinity then
       ZIO.fail(YallmoError.InvalidConfig("Blob await timeout must be finite and nonnegative"))
     else
-      // Capture under the same registry permit as publication/removal, then release it before waiting.
-      registry.modifyZIO { current =>
-        storage
-          .getBlob(id)
-          .foldZIO(
-            {
-              case _: YallmoError.BlobMissing if timeout > Duration.Zero =>
-                ZIO.succeed(
-                  (
-                    current
-                      .get(id)
-                      .fold[IO[YallmoError, Blob]](ZIO.fail(YallmoError.BlobMissing(id)))(upload =>
-                        (upload.result.await *> storage.getBlob(id))
-                          .timeoutFail(error(BlobUploadFailure.AwaitTimedOut))(timeout)
-                      ),
-                    current
-                  )
-                )
-              case missing => ZIO.fail(missing)
-            },
-            blob => ZIO.succeed((ZIO.succeed(blob), current))
-          )
-      }.flatten
+      // Capture a possible waiter identity before checking storage, but always
+      // prefer published content. If publication/removal races with this read,
+      // never retarget it to a subsequent Begin for the same BlobId.
+      // External reads and waiting never retain the registry permit.
+      registry.get.flatMap { current =>
+        storage.getBlob(id).catchSome { case missing: YallmoError.BlobMissing =>
+          current.get(id) match {
+            case Some(upload) if timeout > Duration.Zero =>
+              (upload.result.await *> storage.getBlob(id))
+                .timeoutFail(error(BlobUploadFailure.AwaitTimedOut))(timeout)
+            case _ => ZIO.fail(missing)
+          }
+        }
+      }
 
   def begin(
       storage: Storage,
@@ -47,27 +38,42 @@ private[orchestration] object BlobOpsUtils {
       id: BlobId,
       total: Long,
       nanoTime: UIO[Long] = Clock.nanoTime
-  ): IO[YallmoError, BlobUploader] =
-    registry.modifyZIO { current =>
-      for {
-        _ <- fail(BlobUploadFailure.InvalidSize).unless(total >= 0 && total <= BlobUploadLimits.MaxUploadBytes)
-        _ <- ZIO.fail(YallmoError.BlobAlreadyExists(id)).when(current.contains(id))
-        _ <- storage
+  ): IO[YallmoError, BlobUploader] = ZIO.uninterruptibleMask { restore =>
+    for {
+      // Reserve identity before checking storage, so competing begins/publications cannot reuse it.
+      upload <- registry.modifyZIO { current =>
+        for {
+          _ <- fail(BlobUploadFailure.InvalidSize).unless(total >= 0 && total <= BlobUploadLimits.MaxUploadBytes)
+          _ <- ZIO.fail(YallmoError.BlobAlreadyExists(id)).when(current.contains(id))
+          _ <- fail(BlobUploadFailure.Capacity).when(
+            current.size >= BlobUploadLimits.MaxUploads ||
+              current.values.map(_.total).sum + total > BlobUploadLimits.MaxReservedBytes
+          )
+          now <- nanoTime
+          result <- Promise.make[YallmoError, Unit]
+          upload = new Upload(id, total, storage, registry, nanoTime, now, result)
+        } yield (upload, current.updated(id, upload))
+      }
+      checked <- restore(
+        storage
           .getBlob(id)
           .foldZIO(
             { case _: YallmoError.BlobMissing => ZIO.unit; case e => ZIO.fail(e) },
             _ => ZIO.fail(YallmoError.BlobAlreadyExists(id))
           )
-        _ <- fail(BlobUploadFailure.Capacity).when(
-          current.size >= BlobUploadLimits.MaxUploads ||
-            current.values.map(_.total).sum + total > BlobUploadLimits.MaxReservedBytes
-        )
-        now <- nanoTime
-        result <- Promise.make[YallmoError, Unit]
-        upload = new Upload(id, total, storage, registry, nanoTime, now, result)
-        _ <- upload.watch.interruptible.forkDaemon
-      } yield (upload, current.updated(id, upload))
-    }.uninterruptible
+      ).exit
+      _ <- checked match {
+        case Exit.Success(_)     => upload.watch.interruptible.forkDaemon.unit
+        case Exit.Failure(cause) =>
+          registry.updateZIO { current =>
+            upload
+              .finish(Exit.failCause(cause))
+              .as(if current.get(id).exists(_ eq upload) then current - id else current)
+          }
+      }
+      _ <- checked
+    } yield upload
+  }
 
   final class Upload private[BlobOpsUtils] (
       val blobId: BlobId,
@@ -80,6 +86,7 @@ private[orchestration] object BlobOpsUtils {
   ) extends BlobUploader {
     // Accessed only under this storage's registry permit, including terminal buffer release.
     private var buffer: Option[Array[Byte]] = Some(new Array[Byte](total.toInt))
+    private var committing = false
     private var offset = 0
     private var touched = created
     private[orchestration] def stagedBytes: UIO[Int] = registry.modify(current => (buffer.fold(0)(_.length), current))
@@ -90,7 +97,7 @@ private[orchestration] object BlobOpsUtils {
         BlobUploadLimits.MaximumLifetime.toNanos - (now - created)
       )
 
-    private def finish(outcome: Exit[YallmoError, Unit]): UIO[Unit] =
+    private[BlobOpsUtils] def finish(outcome: Exit[YallmoError, Unit]): UIO[Unit] =
       ZIO.succeed { buffer = None } *> result.done(outcome).unit
 
     /** The handle's identity, rather than just BlobId, gates every transition and timer. */
@@ -99,7 +106,7 @@ private[orchestration] object BlobOpsUtils {
     private def transition[A](effect: IO[YallmoError, A]): IO[YallmoError, A] =
       registry
         .modifyZIO { current =>
-          if !active(current) then fail(BlobUploadFailure.Unknown)
+          if !active(current) || committing then fail(BlobUploadFailure.Unknown)
           else
             nanoTime.flatMap { now =>
               if remaining(now) <= 0 then
@@ -127,24 +134,32 @@ private[orchestration] object BlobOpsUtils {
       } yield offset.toLong
     }
 
-    def complete: IO[YallmoError, BlobId] = transition {
-      fail(BlobUploadFailure.Incomplete).unless(offset.toLong == total) *>
-        ZIO.suspendSucceed {
-          val blob = Blob(blobId, Chunk.fromArray(buffer.get))
-          storage
-            .putBlob(blob)
-            .sandbox
-            .foldZIO(
-              _ => finish(Exit.fail(error(BlobUploadFailure.Storage))) *> fail(BlobUploadFailure.Storage),
-              _ => finish(Exit.unit).as(blobId)
-            )
-        }
-    }
+    /** Publication retains this identity and reservation, but never the registry permit. Legacy Complete still waits
+      * uninterruptibly for a definitive outcome. Application-owned callers may abandon only their response wait.
+      */
+    def complete: IO[YallmoError, BlobId] = (for {
+      blob <- transition {
+        fail(BlobUploadFailure.Incomplete).unless(offset.toLong == total) *>
+          ZIO.succeed {
+            committing = true
+            Blob(blobId, Chunk.fromArray(buffer.get))
+          }
+      }
+      outcome <- storage
+        .putBlob(blob)
+        .sandbox
+        .fold(
+          _ => Exit.fail(error(BlobUploadFailure.Storage)),
+          _ => Exit.unit
+        )
+      _ <- registry.updateZIO(current => finish(outcome).as(if active(current) then current - blobId else current))
+      _ <- outcome
+    } yield blobId).uninterruptible
 
     def abort: IO[YallmoError, Unit] = transition(finish(Exit.fail(error(BlobUploadFailure.Aborted))))
 
     private[orchestration] def expire: UIO[Option[Duration]] = registry.modifyZIO { current =>
-      if !active(current) then ZIO.succeed((None, current))
+      if !active(current) || committing then ZIO.succeed((None, current))
       else
         nanoTime.flatMap { now =>
           val left = remaining(now)

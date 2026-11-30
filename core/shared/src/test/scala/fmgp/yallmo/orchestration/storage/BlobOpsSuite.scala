@@ -66,6 +66,115 @@ abstract class BlobOpsSuite extends FunSuite {
     }
   }
 
+  test("a provisional duplicate Begin cannot hide an already-published blob from readers") {
+    check { base =>
+      ZIO.scoped(for {
+        id <- ZIO.succeed(BlobId.fresh())
+        original = Blob(id, bytes)
+        _ <- base.putBlob(original)
+        registry <- BlobOpsUtils.registry
+        firstCheck <- Ref.make(true)
+        entered <- Promise.make[Nothing, Unit]
+        release <- Promise.make[Nothing, Unit]
+        storage = new Storage {
+          export base.{
+            listMessages,
+            putMessage,
+            listBlobIds,
+            listSessions,
+            createSession,
+            updateSessionInfo,
+            setSessionArchived,
+            loadSession,
+            addSessionAgent,
+            putMessagesAndUpdateSession,
+            compareAndSetSessionHead,
+            fork,
+            putBlob,
+            readBlob,
+            beginBlobUpload
+          }
+          def getBlob(blobId: BlobId): IO[YallmoError, Blob] =
+            firstCheck.getAndSet(false).flatMap { first =>
+              if first then entered.succeed(()) *> release.await *> base.getBlob(blobId)
+              else base.getBlob(blobId)
+            }
+        }
+        duplicate <- BlobOpsUtils.begin(storage, registry, id, 0).either.forkScoped
+        _ <- entered.await
+        _ <- ZIO.addFinalizer(release.succeed(()).unit)
+        immediate <- BlobOpsUtils
+          .read(storage, registry, id, Duration.Zero)
+          .timeoutFail(new AssertionError("published blob hidden behind duplicate Begin"))(1.second)
+        waiting <- BlobOpsUtils
+          .read(storage, registry, id, 1.second)
+          .timeoutFail(new AssertionError("published read waited for rejected duplicate Begin"))(1.second)
+        _ <- release.succeed(())
+        rejected <- duplicate.join
+      } yield {
+        assertEquals(immediate, original)
+        assertEquals(waiting, original)
+        assertEquals(rejected, Left(YallmoError.BlobAlreadyExists(id)))
+      })
+    }
+  }
+
+  test("a waiting read retains its original upload across publication and a rejected duplicate Begin") {
+    check { base =>
+      ZIO.scoped(for {
+        id <- ZIO.succeed(BlobId.fresh())
+        registry <- BlobOpsUtils.registry
+        original <- BlobOpsUtils.begin(base, registry, id, bytes.size.toLong)
+        missingObserved <- Promise.make[Nothing, Unit]
+        releaseRead <- Promise.make[Nothing, Unit]
+        duplicateChecking <- Promise.make[Nothing, Unit]
+        releaseDuplicate <- Promise.make[Nothing, Unit]
+        checks <- Ref.make(0)
+        storage = new Storage {
+          export base.{
+            listMessages,
+            putMessage,
+            listBlobIds,
+            listSessions,
+            createSession,
+            updateSessionInfo,
+            setSessionArchived,
+            loadSession,
+            addSessionAgent,
+            putMessagesAndUpdateSession,
+            compareAndSetSessionHead,
+            fork,
+            putBlob,
+            readBlob,
+            beginBlobUpload
+          }
+          def getBlob(blobId: BlobId): IO[YallmoError, Blob] = checks.updateAndGet(_ + 1).flatMap {
+            case 1 =>
+              base.getBlob(blobId).exit.flatMap(result => missingObserved.succeed(()) *> releaseRead.await *> result)
+            case 2 => duplicateChecking.succeed(()) *> releaseDuplicate.await *> base.getBlob(blobId)
+            case _ => base.getBlob(blobId)
+          }
+        }
+        reader <- BlobOpsUtils.read(storage, registry, id, 5.seconds).forkScoped
+        _ <- missingObserved.await
+        _ <- original.append(0, bytes)
+        _ <- original.complete
+        duplicate <- BlobOpsUtils.begin(storage, registry, id, 0).either.forkScoped
+        _ <- duplicateChecking.await
+        _ <- ZIO.addFinalizer(releaseRead.succeed(()).unit *> releaseDuplicate.succeed(()).unit)
+        _ <- releaseRead.succeed(())
+        published <- reader.join.timeoutFail(new AssertionError("reader retargeted a rejected duplicate Begin"))(
+          1.second
+        )
+        _ <- releaseDuplicate.succeed(())
+        rejected <- duplicate.join
+      } yield {
+        assertEquals(published, Blob(id, bytes))
+        assertEquals(rejected, Left(YallmoError.BlobAlreadyExists(id)))
+      })
+    }
+  }
+
   test("unknown IDs fail immediately; invalid timeouts are explicit") {
     check { storage =>
       for {

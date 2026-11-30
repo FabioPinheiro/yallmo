@@ -354,7 +354,9 @@ final class OrchestratorWSClientSuite extends FunSuite {
     val h = new Harness(timeout = 30)
     val input = Message(MessageData(AgentId("human"), None, Instant.EPOCH, Message.User("hello")))
     val output =
-      Message(MessageData(AgentId("Transcriber"), Some(input.id), Instant.EPOCH, Message.Assistant("transcript")))
+      Message(
+        MessageData(AgentId("Transcriber-Gemma4"), Some(input.id), Instant.EPOCH, Message.Assistant("transcript"))
+      )
     val blobId = BlobId.fresh()
     for {
       _ <- h.initialize()
@@ -362,7 +364,7 @@ final class OrchestratorWSClientSuite extends FunSuite {
       uploadRequest <- h.awaitRequest(BlobsUpload.method)
       _ = h.reply(uploadRequest, BlobsUpload.Result.Begun(blobId): BlobsUpload.Result)
       _ <- begun
-      invocation = h.client.invokeAgent(AgentsInvoke.Params(AgentId("Transcriber"), input, input.agentId))
+      invocation = h.client.invokeAgent(AgentsInvoke.Params(AgentId("Transcriber-Gemma4"), input, input.agentId))
       request <- h.awaitRequest(AgentsInvoke.method)
       _ = assertEquals(decode[AgentsInvoke.Params](request.params.toJson).input, input)
       read = h.client.agents()

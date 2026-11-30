@@ -5,7 +5,7 @@ import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 import fmgp.yallmo.model.{AgentId, BlobId, BlobUploadLimits, Message, MessageId, UserId}
 import fmgp.yallmo.tool.{FunctionToolDefinition, FunctionKey, ToolDefinition, ToolKey}
 
-import fmgp.yallmo.model.llm.JsonSchema
+import fmgp.yallmo.model.llm.{JsonSchema, AudioLanguage, AudioSegmentId}
 import fmgp.yallmo.orchestration.{
   AgentResult,
   AgentTask,
@@ -201,8 +201,70 @@ object YallmoProtocol {
         methods: List[String],
         notifications: List[String],
         maxBlobChunkBytes: Int,
-        configuredAgentIds: Option[Chunk[AgentId]] = None
+        configuredAgentIds: Option[Chunk[AgentId]] = None,
+        streamingTranscribers: Chunk[StreamingTranscriberSettings] = Chunk.empty
     ) derives JsonCodec
+  }
+
+  /** Defaults only, never a readiness/capabilities promise. Start performs actual engine admission. */
+  final case class StreamingTranscriberSettings(agentId: AgentId, language: AudioLanguage, persistAudio: Boolean)
+      derives JsonCodec
+
+  enum AudioStorageResult derives JsonCodec {
+    case NotRequested
+    case Saved(blobId: BlobId)
+    case Uncertain(blobId: BlobId)
+    case Failed
+  }
+
+  /** Transient recording workflow events; partial text replaces, rather than appends to, its segment. */
+  enum AudioUpdate derives JsonCodec {
+    case Started(model: String)
+    case TextPartial(segmentId: AudioSegmentId, text: String)
+    case TextFinal(segmentId: AudioSegmentId, text: String)
+    case Persisting
+    case Completed(transcript: String, storage: AudioStorageResult)
+    case Cancelled
+    case Failed(code: String, message: String)
+  }
+
+  object AudioStart {
+    val method = "audio.start"
+    @jsonNoExtraFields
+    final case class Params(agentId: AgentId, nonce: String, language: Option[AudioLanguage] = None) derives JsonCodec
+    final case class Result(
+        recordingId: AudioRecordingId,
+        maxChunkBytes: Int = 6400,
+        maxRecordingBytes: Int = 960000,
+        maxDurationSeconds: Int = 30
+    ) derives JsonCodec
+  }
+  object AudioAppend {
+    val method = "audio.append"
+    @jsonNoExtraFields
+    final case class Params(recordingId: AudioRecordingId, sequence: Long, dataBase64: String) derives JsonCodec {
+      override def toString: String = s"AudioAppend($recordingId,$sequence,<redacted>)"
+    }
+    final case class Result(nextSequence: Long) derives JsonCodec
+  }
+  object AudioFinish {
+    val method = "audio.finish"
+    @jsonNoExtraFields
+    final case class Params(recordingId: AudioRecordingId, finalSequence: Long) derives JsonCodec
+    type Result = Empty
+  }
+  object AudioCancel {
+    val method = "audio.cancel"
+    @jsonNoExtraFields
+    final case class Params(recordingId: AudioRecordingId) derives JsonCodec
+    type Result = Empty
+  }
+  object AudioUpdated {
+    val method = "audio.update"
+    final case class Params(recordingId: AudioRecordingId, nonce: String, sequence: Long, update: AudioUpdate)
+        derives JsonCodec {
+      override def toString: String = s"AudioUpdate($recordingId,$sequence,<redacted>)"
+    }
   }
 
   final case class SkillSummary(
@@ -297,7 +359,7 @@ object YallmoProtocol {
   }
 
   enum ProviderKind derives JsonCodec {
-    case OAI, ChatGPT
+    case OAI, ChatGPT, SherpaOnnx
   }
 
   /** Presence only; configured credentials may be expired or revoked. No secrets or endpoints are exposed. */
@@ -646,5 +708,6 @@ object YallmoProtocol {
     val Conflict: Int = -32005
     val Busy: Int = -32006
     val Rejected: Int = -32007
+    val TimedOut: Int = -32008
   }
 }

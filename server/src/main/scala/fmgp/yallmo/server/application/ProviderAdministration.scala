@@ -29,8 +29,9 @@ final class ProviderAdministration private (
             ProviderSummary(
               ProviderId.value(entry.id),
               entry.providerType match {
-                case ProviderCatalog.ProviderType.OAI     => ProviderKind.OAI
-                case ProviderCatalog.ProviderType.ChatGPT => ProviderKind.ChatGPT
+                case ProviderCatalog.ProviderType.OAI        => ProviderKind.OAI
+                case ProviderCatalog.ProviderType.ChatGPT    => ProviderKind.ChatGPT
+                case ProviderCatalog.ProviderType.SherpaOnnx => ProviderKind.SherpaOnnx
               },
               entry.credentials match {
                 case ProviderCatalog.CredentialStatus.NotApplicable => ProviderCredentialStatus.NotApplicable

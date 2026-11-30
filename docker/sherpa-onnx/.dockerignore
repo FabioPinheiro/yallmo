@@ -1,0 +1,5 @@
+*
+!Dockerfile
+!requirements.txt
+!prepare_model.py
+!server.py

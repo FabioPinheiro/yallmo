@@ -61,6 +61,11 @@ final class ServerExecutionService private[application] (
     requestCaptures: Ref[VectorMap[SessionId, Path]],
     debugDirectory: Path = Path.of("debug")
 ) {
+
+  /** Live work is a child of this application and the browser connection, never detached chat execution. */
+  private[server] def openLiveAudio: UIO[application.liveAudio.Connection] =
+    application.liveAudio.open.provideEnvironment(ZEnvironment(scope))
+
   private val MaxCapturedSessions = 128
 
   /** Admits a session turn, resolves its agent, checks request policy and delegates prompt acceptance to orchestration.

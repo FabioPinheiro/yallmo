@@ -136,7 +136,7 @@ Dictation keys take priority over the composer and page/menu controls. The toolb
 while recording, and **Esc: cancel** while preparing/processing. The 30-second limit stops and transcribes automatically;
 nothing restarts automatically. Transcripts enter the draft, never send it to a chat agent.
 
-The website requires the configured `Transcriber` agent, upload/invoke capabilities, a supported browser, a secure
+The website requires the configured `Transcriber-Gemma4` agent, upload/invoke capabilities, a supported browser, a secure
 context and microphone permission. See [dictation setup, privacy and lifecycle](../web-harness/README.md#dictation).
 Send, preparing a new conversation and reconnect remain blocked while dictation is busy.
 
@@ -205,3 +205,24 @@ Keep IDs unchanged when editing wording. Feature/setup guides should link here, 
 ```sh
 sbt ';clientHarnessJVM/testOnly *;clientHarnessJS/testOnly *'
 ```
+
+### Live dictation (additive website control)
+
+With a configured `StreamingTranscriberAgent`, the Chat top bar shows **🌐 language**, **Live dictation**, and **Auto-read**, in
+that order. Click Live dictation to grant microphone access; click the same toggle again to stop the microphone and
+finalize recognized text. Its floating preview opens below the button with fixed outer dimensions and scrollable text.
+The close button hides only the preview (recording continues); the small caret reopens it. Use the main toggle to stop,
+or Cancel in the preview to discard.
+Completed text is inserted safely into the originating draft; it never sends a turn.
+Choose English, Portuguese/Portugal, or Auto (the engine can reject unsupported choices). Auto is not
+a mixed-language accuracy guarantee. Vocabulary hints are not exposed.
+
+**Cancel live dictation** stops unfinished recognition without Finish/replay. During persistence the control instead
+warns **Discard result (audio may be retained)**: a storage commit cannot be rolled back by closing the UI. On failure,
+finalized recovery text remains available to copy manually. Agent `config.persistAudio: false` is the default; an operator
+can explicitly enable end-only WAV retention. An uncertain-publication notice means the transcript is usable but audio
+may finish storing later; do not retry retention or assume deletion. Navigation, logout and disconnect cancel unfinished live capture.
+
+The previous batch **Dictation** action and its keys remain unchanged. No old shortcut is silently remapped to live
+recording. Old/new capture cannot run simultaneously; TTS/playback is stopped before capture starts. Real microphone
+permission/device behavior still requires a manual browser check on the target Mac.

@@ -426,7 +426,9 @@ Invocation waits only for known active dependencies with a bounded server read t
 ## Additive live dictation
 
 When a streaming transcription agent is configured, the right side of the Chat top bar groups **🌐 language**, **Live dictation**, and
-**Auto-read**. The compact language picker offers EN, PT-PT, and AUTO. Click Live dictation to start, and click
+**Auto-read**, followed by the configured agent selector and **Reconnect**. Username, Log out, and the keyboard-mode
+hint stay on the left; connection status appears only while connecting, read-only, or disconnected, without repeating
+the signed-in username. The compact language picker offers EN, PT-PT, and AUTO. Click Live dictation to start, and click
 it again to stop/finalize; the pressed state indicates an active workflow while its label/width remain stable. Language
 changes are disabled during recording/finalization. Start can reject unsupported options on the actual engine. There
 is no capabilities preflight or multilingual vocabulary-hint input. The existing batch **Dictation** (WAV upload +

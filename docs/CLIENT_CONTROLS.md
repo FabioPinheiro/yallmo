@@ -209,8 +209,10 @@ sbt ';clientHarnessJVM/testOnly *;clientHarnessJS/testOnly *'
 ### Live dictation (additive website control)
 
 With a configured `StreamingTranscriberAgent`, the Chat top bar shows **🌐 language**, **Live dictation**, and **Auto-read**, in
-that order. Click Live dictation to grant microphone access; click the same toggle again to stop the microphone and
-finalize recognized text. Its floating preview opens below the button with fixed outer dimensions and scrollable text.
+that order, followed by the configured agent selector and **Reconnect**. The keyboard-mode hint stays on the left
+beside the identity controls; the signed-in username is not repeated in a connection label. Connection warnings and
+read-only status remain visible. Click Live dictation to grant microphone access; click the same toggle again to stop the
+microphone and finalize recognized text. Its floating preview opens below the button with fixed outer dimensions and scrollable text.
 The close button hides only the preview (recording continues); the small caret reopens it. Use the main toggle to stop,
 or Cancel in the preview to discard.
 Completed text is inserted safely into the originating draft; it never sends a turn.

@@ -2,7 +2,7 @@ package fmgp.yallmo.webharness
 
 import com.raquo.laminar.api.L.*
 import fmgp.yallmo.clientharness.ControlAction
-import fmgp.yallmo.model.{AgentId, BlobId, UserId}
+import fmgp.yallmo.model.{AgentId, BlobId}
 import fmgp.yallmo.server.protocol.YallmoProtocol.{MessageSnapshot, SessionSnapshot}
 import org.scalajs.dom
 import scala.concurrent.Future
@@ -128,8 +128,7 @@ object App {
             providers.configure(info)
             refresh.emit(())
             connected.set(true)
-            connection.set(if OrchestratorWSClient.canChat(info) then s"Signed in · ${UserId.value(info.identity.id)}"
-            else "Read only")
+            connection.set(if OrchestratorWSClient.canChat(info) then "" else "Read only")
           case scala.util.Failure(error) if mounted =>
             connected.set(false)
             connecting.set(false)
@@ -324,21 +323,13 @@ object App {
           cls := "toolbar",
           span(cls := "username", idAttr := "username", tabIndex := 0, username),
           button(typ := "button", "Log out", onClick --> (_ => { close(); logout() })),
-          span(cls := "connection-status", role := "status", child.text <-- connection.signal),
-          ChatView.agentSelect(chat, scalamode.state.signal.map(_.pending).combineWith(branchBusy).map(_ || _)),
-          button(
-            typ := "button",
-            "Reconnect",
-            idAttr := "reconnect",
-            disabled <-- connecting.signal
-              .combineWith(chat.state.signal, scalamode.state.signal, providers.state.signal, branchBusy)
-              .map { case (busy, state, scalaState, providerState, branchPending) =>
-                busy || state.pending.nonEmpty || state.voiceBusy || scalaState.pending || providerState.busy || branchPending
-              },
-            title := "Refresh connection state.",
-            onClick --> (_ => connect())
-          ),
           keyboard.view(),
+          span(
+            cls := "connection-status",
+            role := "status",
+            hidden <-- connection.signal.map(_.isEmpty),
+            child.text <-- connection.signal
+          ),
           div(
             cls := "chat-toolbar-controls",
             LiveVoiceControls(
@@ -347,7 +338,20 @@ object App {
               () => liveDictationStarts.emit(()),
               route.signal.map(_ == ViewRoute.Chat)
             ),
-            speech.autoReadButton()
+            speech.autoReadButton(),
+            ChatView.agentSelect(chat, scalamode.state.signal.map(_.pending).combineWith(branchBusy).map(_ || _)),
+            button(
+              typ := "button",
+              "Reconnect",
+              idAttr := "reconnect",
+              disabled <-- connecting.signal
+                .combineWith(chat.state.signal, scalamode.state.signal, providers.state.signal, branchBusy)
+                .map { case (busy, state, scalaState, providerState, branchPending) =>
+                  busy || state.pending.nonEmpty || state.voiceBusy || scalaState.pending || providerState.busy || branchPending
+                },
+              title := "Refresh connection state.",
+              onClick --> (_ => connect())
+            )
           )
         ),
         div(

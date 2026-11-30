@@ -81,6 +81,16 @@ async function open(page, fixture) {
   expect(signedIn).toBe(true);
   await page.reload();
   await expect(page.locator('.live-voice-controls')).toBeVisible();
+  await expect(page.locator('.connection-status')).toBeHidden();
+  // DOM order is also keyboard focus order, including when controls wrap on mobile.
+  const toolbarOrder = await page.locator('.toolbar').evaluate(toolbar => {
+    const selectors = ['#username', '.keyboard-help', '.live-language-control select',
+      '#live-dictation', '#auto-read', '#configured-agent', '#reconnect'];
+    const controls = selectors.map(selector => toolbar.querySelector(selector));
+    return controls.every((control, index) => control && (index === 0 ||
+      Boolean(controls[index - 1].compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING)));
+  });
+  expect(toolbarOrder).toBe(true);
   const agentPicker = page.getByLabel('Live transcription agent', { exact: true });
   if (await agentPicker.locator('option').count() > 2) {
     await page.getByRole('button', { name: 'Toggle live dictation preview', exact: true }).click();
@@ -129,9 +139,15 @@ for (const [language, variable] of [['en', 'YALLMO_LIVE_EN_WAV'], ['pt-PT', 'YAL
     const buttonBox = await toggle.boundingBox();
     const languageBox = await page.getByLabel('Live dictation language').boundingBox();
     const autoReadBox = await page.locator('#auto-read').boundingBox();
+    const agentBox = await page.locator('#configured-agent').boundingBox();
+    const reconnectBox = await page.locator('#reconnect').boundingBox();
+    expect(agentBox !== null && reconnectBox !== null).toBe(true);
     expect(initialPanel !== null && buttonBox !== null && languageBox !== null && autoReadBox !== null).toBe(true);
     expect(languageBox.x < buttonBox.x && autoReadBox.x >= buttonBox.x + buttonBox.width
       && Math.abs(autoReadBox.y - buttonBox.y) < 3).toBe(true);
+    expect(agentBox.x >= autoReadBox.x + autoReadBox.width
+      && reconnectBox.x >= agentBox.x + agentBox.width
+      && Math.abs(reconnectBox.y - buttonBox.y) < 3).toBe(true);
     expect(Math.abs(initialPanel.x + initialPanel.width - buttonBox.x - buttonBox.width) < 2).toBe(true);
     expect(initialPanel.y >= buttonBox.y + buttonBox.height && initialPanel.width <= 420).toBe(true);
     expect(h.metrics.finish === 0 && h.metrics.persisting === 0).toBe(true);

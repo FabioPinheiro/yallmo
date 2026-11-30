@@ -12,8 +12,8 @@ import scala.scalajs.js
   * Desktop layout (App owns the shell, branding, navigation, identity controls and notifications):
   * {{{
   * +-------------------------+--------------------------------------------------+
-  * | YALLMO                  | Username | Connection | Agent v | Reconnect      |
-  * | Navigation links        |                         agentSelect(model)       |
+  * | YALLMO                  | User | Log out | Mode     🌐 | Live | Auto-read   |
+  * | Navigation links        |                            Agent v | Reconnect    |
   * |-------------------------+--------------------------------------------------+
   * | sidebar(model, ...)     | apply(model, client)                             |
   * |                         | Conversation title               Reload history |

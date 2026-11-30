@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>YallmoBuddy · UI preview</title><link rel="icon" type="image/svg+xml" href="Resources/YallmoBuddy.svg"><link rel="stylesheet" href="preview.css"><script src="preview.js" defer></script></head>
+<body>
+<div class="preview-note"><strong>UI preview</strong><span>Sample transcripts only · No microphone or cross-app typing in this browser.</span><a href="README.md">Native app instructions ↗</a></div>
+<div class="window">
+  <aside>
+    <div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div class="brand"><img class="brand-mark" src="Resources/YallmoBuddy.svg" alt=""><div><strong>YallmoBuddy</strong><small>YOUR VOICE, LOCALLY.</small></div></div>
+    <button id="workspace" class="workspace selected">◉ &nbsp; Live workspace</button>
+    <div class="section-label"><span>TRANSCRIPTS</span><span id="count">0</span></div>
+    <label class="search"><span class="sr-only">Search transcripts</span><input id="search" placeholder="Search transcripts…" type="search"></label>
+    <nav id="history" aria-label="Transcript history"></nav>
+    <div class="sidebar-bottom"><span>♧ &nbsp; Preview data stays in memory</span><button id="settings-button">⚙ &nbsp; Connection settings</button></div>
+  </aside>
+  <main>
+    <header><div><div class="eyebrow">A LITTLE LESS TYPING</div><h1>Your voice, at the cursor.</h1><p>Speak naturally. Keep your hands on what matters.</p></div><span class="local-badge">● LOCAL ENGINE</span></header>
+    <section class="connection" aria-label="Engine connection"><span id="connection-dot" class="dot"></span><div><strong id="connection-status" role="status">Not checked</strong><code id="endpoint-label">ws://localhost:6006/stream</code></div><button id="test">Test connection ↗</button></section>
+    <section class="transcript-card" aria-labelledby="card-title">
+      <div class="card-heading"><span id="card-title">◉ &nbsp; Ready when you are</span><span id="card-meta">30 SECOND LIMIT</span></div>
+      <div id="transcript" class="transcript empty" tabindex="0">Your words will appear here as you speak.</div>
+      <div class="card-actions"><label>Language <select id="language"><option value="en">English</option><option value="pt-PT">Portuguese (Portugal)</option><option value="auto">Auto</option></select></label><div><button id="copy" hidden>Copy sample</button><button class="record" disabled title="Recording and automatic typing are provided by the native Mac app.">◉ &nbsp; Record in native app</button></div></div>
+    </section>
+    <div class="shortcut"><kbd>fn / 🌐</kbd><span>Hold to record in the native app. Release to finish and type. No Enter or Send is pressed.</span></div>
+    <section class="permissions"><div><span class="permission-icon">♩</span><div><strong>Microphone</strong><small>Requested by the native app</small></div><span class="permission-pill">Native app</span></div><div><span class="permission-icon">⌨</span><div><strong>Accessibility</strong><small>For typing at your cursor</small></div><span class="permission-pill">Native app</span></div><div><span class="permission-icon">🌐</span><div><strong>Input Monitoring</strong><small>Fn hold-to-talk listener</small></div><span class="permission-pill">Native app</span></div></section>
+    <p class="notice">Fn requires Input Monitoring in the native app. Set the macOS Fn/Globe action to Do Nothing.</p>
+    <p class="notice" id="notice" role="status">Test connection checks the real WebSocket protocol without using your microphone. Start the sherpa container first.</p>
+    <details><summary>Connection diagnostics <span>no transcripts or tokens</span></summary><pre id="diagnostics">No checks yet.</pre></details>
+    <footer><span>NO AUDIO SAVED · NO CLOUD REQUIRED FOR LOCAL ASR</span><button id="samples">Load sample history</button></footer>
+  </main>
+</div>
+<dialog id="settings"><form method="dialog"><div class="eyebrow">CONNECTION SETTINGS</div><h2>Your recognition engine</h2><label>WebSocket endpoint<input id="endpoint" value="ws://localhost:6006/stream" spellcheck="false" autocomplete="off"></label><p>Use loopback ws:// or a trusted wss:// endpoint. This browser preview cannot supply bearer authentication headers; use the native app for an authenticated engine.</p><p>No settings, transcripts or tokens are saved by this preview.</p><div class="dialog-actions"><button value="cancel">Cancel</button><button id="save" value="save" class="record">Apply</button></div></form></dialog>
+</body></html>

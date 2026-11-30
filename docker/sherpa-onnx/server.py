@@ -199,11 +199,19 @@ async def serve(args):
         await asyncio.Future()
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--model-dir", default="/models")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=6006)
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--profile", choices=tuple(MODELS), default=os.environ.get("ASR_MODEL", "nemotron-multilingual"))
-    asyncio.run(serve(parser.parse_args()))
+    try:
+        asyncio.run(serve(parser.parse_args(argv)))
+    except KeyboardInterrupt:
+        # asyncio.run has already cancelled/cleaned up the server. Ctrl+C is an expected user exit.
+        pass
+
+
+if __name__ == "__main__":
+    main()

@@ -65,6 +65,18 @@ This selects `sherpa-onnx-streaming-zipformer-en-2023-06-26`; only `en` is accep
 protocol optionally accepts up to 50 ASCII hotwords of 100 characters. `/ : #` and line breaks are
 reserved. Yallmo's initial live-dictation UI does not expose hints.
 
+## Shutdown and CPU-identification warnings
+
+Ctrl+C in a foreground run is an expected stop, not an inference failure. Python's asyncio runner cancels the server
+before raising KeyboardInterrupt; the entry point handles that user interrupt without printing a cancellation traceback.
+Other runtime failures and unrelated cancellations remain visible. Rebuild the image to include source changes; an
+already-built container does not pick up an edited `server.py`.
+
+An ONNX Runtime `Unknown CPU vendor` warning is separate from shutdown. CPU identification may be incomplete in a VM;
+the warning alone does not establish a model failure, especially if Ready and actual recognition succeed. It is not
+suppressed here. If recognition or performance is affected, inspect the image architecture/runtime rather than assuming
+the warning is harmless. Native ARM64 remains preferred on Apple Silicon.
+
 ## Version 1 protocol
 
 HTTP `GET /ready` returns `{ "version": 1, "model": "...", "ready": true }` after model loading.

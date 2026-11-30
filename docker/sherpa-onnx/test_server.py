@@ -1,10 +1,13 @@
+import asyncio
+import contextlib
+import io
 import json
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch, sentinel
 
 import numpy as np
 
-from server import create_stream, decode, parse_config as parse_wire
+from server import create_stream, decode, main, parse_config as parse_wire
 
 def parse_config(message, profile="zipformer-en"):
     if isinstance(message, str):
@@ -85,6 +88,30 @@ class DecodeTests(unittest.TestCase):
     def test_rejects_odd_length_pcm(self):
         with self.assertRaises(ValueError):
             decode(self.recognizer(), Mock(), 16000, b"\x00")
+
+
+class MainTests(unittest.TestCase):
+    def test_ctrl_c_exits_without_a_traceback(self):
+        output = io.StringIO()
+        with patch("server.serve", new_callable=Mock, return_value=sentinel.workflow) as serve, \
+             patch("server.asyncio.run", side_effect=KeyboardInterrupt) as run, \
+             contextlib.redirect_stderr(output):
+            main([])
+        run.assert_called_once_with(sentinel.workflow)
+        self.assertEqual(serve.call_args.args[0].port, 6006)
+        self.assertEqual(output.getvalue(), "")
+
+    def test_runtime_failures_are_not_suppressed(self):
+        with patch("server.serve", new_callable=Mock, return_value=sentinel.workflow), \
+             patch("server.asyncio.run", side_effect=RuntimeError("synthetic failure")):
+            with self.assertRaises(RuntimeError):
+                main([])
+
+    def test_unrelated_cancellation_is_not_suppressed(self):
+        with patch("server.serve", new_callable=Mock, return_value=sentinel.workflow), \
+             patch("server.asyncio.run", side_effect=asyncio.CancelledError):
+            with self.assertRaises(asyncio.CancelledError):
+                main([])
 
 
 if __name__ == "__main__":

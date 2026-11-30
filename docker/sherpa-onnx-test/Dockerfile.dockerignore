@@ -1,0 +1,9 @@
+**
+!docker/
+!docker/sherpa-onnx-test/
+!docker/sherpa-onnx-test/Dockerfile
+!docker/sherpa-onnx-test/requirements.txt
+!docker/sherpa-onnx-test/prepare_model.py
+!docker/sherpa-onnx-test/server.py
+!browser-STT-TTS/
+!browser-STT-TTS/vosk.html

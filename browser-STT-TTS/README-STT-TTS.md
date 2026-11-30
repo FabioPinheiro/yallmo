@@ -1,5 +1,29 @@
 # Browser audio page
 
+## Standalone Vosk test
+
+Open [`vosk.html`](vosk.html) directly in **Chrome on your Mac**, click **Start**, and allow microphone access.
+No build, packages, REPL, or Yallmo server is needed. The default WebSocket address is `ws://localhost:2700`,
+for the Vosk Docker container published on your Mac's port 2700. Click **Stop** to flush the final transcript.
+Partial words update in place; finalized segments remain in the text box. **Clear** clears the text.
+If your browser blocks microphone access from a local file, serve this directory on localhost instead.
+
+For a native-architecture **sherpa-onnx streaming** comparison, follow
+[`docker/sherpa-onnx-test/README.md`](../docker/sherpa-onnx-test/README.md). Its container serves this same page
+at `http://localhost:6006` and selects its own WebSocket endpoint automatically. The default multilingual
+Nemotron profile supports **English, Portuguese (Portugal), Portuguese (Brazil), and Auto-detect**.
+Stop before changing language, then Start again. This profile disables vocabulary hints until its tokenizer
+integration is verified. The smaller `ASR_MODEL=zipformer-en` build retains English-only recognition with
+vocabulary hints. Vosk ignores language/hint selections; its English model remains English-only.
+
+This is a deliberately minimal prototype using the browser's deprecated `ScriptProcessorNode`, not the
+production AudioWorklet capture path below. Audio is streamed as mono PCM16; the browser requests 16 kHz
+and advertises its actual sample rate to Vosk. The page does not save audio or text; server-side handling
+is controlled by Vosk. There is no authentication: keep the Vosk port bound to host loopback. An HTTPS-hosted
+page needs a secure `wss://` endpoint rather than the default insecure `ws://` address.
+
+## REPL browser audio page
+
 Plain same-origin HTML/ES modules/CSS; no installation, build, framework, external assets or encoder. The REPL bridge serves these files from its classpath. Opening `index.html` as a file or using a separate web server does **not** connect to the REPL.
 
 Shared audio code lives in `web-harness/vite/`: `audio-core.js`, `browser-audio.js` and `capture-worklet.js`.

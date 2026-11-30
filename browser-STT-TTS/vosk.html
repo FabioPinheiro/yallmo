@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en" data-model="external">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live dictation — Vosk / sherpa-onnx</title>
+<style>
+  body { max-width: 760px; margin: 40px auto; padding: 0 16px; font: 16px system-ui; }
+  input, button, textarea { font: inherit; padding: 8px; }
+  input { width: min(100%, 340px); box-sizing: border-box; }
+  textarea { width: 100%; box-sizing: border-box; margin-top: 16px; }
+  #status { min-height: 1.5em; }
+  pre { padding: 12px; background: #f3f3f3; overflow-x: auto; }
+</style>
+<h1>Live dictation</h1>
+<p>Microphone → WebSocket → live text. Nothing is saved by this page.</p>
+<label>Speech server <input id="url" value="ws://localhost:2700" spellcheck="false"></label>
+<p><label>Language (multilingual sherpa only; Vosk remains English)
+<select id="language">
+  <option value="en">English</option>
+  <option value="pt-PT">Português (Portugal)</option>
+  <option value="pt-BR">Português (Brasil)</option>
+  <option value="auto">Auto-detect</option>
+</select></label></p>
+<p id="model-note">Select Portuguese only when connected to the multilingual sherpa server. Stop before changing language.</p>
+<p><label>Vocabulary hints (sherpa-onnx only; optional, one word or phrase per line)
+<textarea id="hotwords" rows="2" placeholder="Yallmo&#10;Scala&#10;Laminar&#10;ZIO" spellcheck="false"></textarea>
+</label></p>
+<p>
+  <button id="start">Start</button>
+  <button id="stop" disabled>Stop</button>
+  <button id="clear">Clear</button>
+</p>
+<p id="status" role="status">Ready. Click Start and allow microphone access.</p>
+<textarea id="transcript" rows="12" readonly aria-label="Live transcript"
+  placeholder="Your words will appear here. The last words may change until finalized."></textarea>
+<p>Use Chrome on your Mac. The microphone is captured by your browser; recognition runs in Docker.</p>
+<h2>Start the Vosk server</h2>
+<pre><code>docker run --rm \
+     --name vosk-asr \
+     --platform linux/amd64 \
+     -p 127.0.0.1:2700:2700 \
+     alphacep/kaldi-en:latest</code></pre>
+<h2>Try sherpa-onnx instead (English + Portuguese)</h2>
+<p>From the Yallmo repository root, build once, then run. Open
+<a href="http://localhost:6006">http://localhost:6006</a> for this page with sherpa already selected,
+or change the speech server above to <code>ws://localhost:6006</code>.
+Native ARM64 on Apple Silicon; no AMD64 emulation required. The default Nemotron multilingual model
+supports English, European Portuguese, Brazilian Portuguese, and automatic language detection.
+Vocabulary hints are not enabled for this model yet. First build downloads ~453 MiB.</p>
+<pre><code>docker build -t sherpa-asr -f docker/sherpa-onnx-test/Dockerfile .
+
+docker run --rm \
+     --name sherpa-asr \
+     --cpus=2 --memory=2g \
+     -p 127.0.0.1:6006:6006 \
+     sherpa-asr</code></pre>
+<script>
+  const url = document.getElementById('url');
+  const hotwords = document.getElementById('hotwords');
+  const language = document.getElementById('language');
+  const model = document.documentElement?.dataset?.model || 'external';
+  const supportsHotwords = model !== 'nemotron-multilingual';
+  hotwords.disabled = !supportsHotwords;
+  if (!supportsHotwords) document.getElementById('model-note').textContent =
+    'Nemotron multilingual: choose English, Portuguese, or Auto. Vocabulary hints are not enabled for this model yet.';
+  if (!url.value) url.value = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
+  const start = document.getElementById('start');
+  const stop = document.getElementById('stop');
+  const clear = document.getElementById('clear');
+  const status = document.getElementById('status');
+  const transcript = document.getElementById('transcript');
+  let session = null;
+  let finalText = '';
+  let partial = '';
+
+  function render() {
+    transcript.value = finalText + partial;
+    transcript.scrollTop = transcript.scrollHeight;
+  }
+
+  function releaseAudio(s) {
+    if (s.processor) {
+      s.processor.onaudioprocess = null;
+      s.processor.disconnect();
+    }
+    s.source?.disconnect();
+    s.stream?.getTracks().forEach(track => track.stop());
+    if (s.context && s.context.state !== 'closed') s.context.close().catch(() => {});
+  }
+
+  function finish(s, message) {
+    if (session !== s) return;
+    session = null;
+    clearTimeout(s.connectTimer);
+    clearTimeout(s.finishTimer);
+    releaseAudio(s);
+    // Keep any unfinalized words visible, but do not pretend they were finalized.
+    finalText += partial ? partial + '\n' : '';
+    partial = '';
+    render();
+    if (s.socket && s.socket.readyState < WebSocket.CLOSING) s.socket.close();
+    start.disabled = false;
+    stop.disabled = true;
+    url.disabled = false;
+    hotwords.disabled = !supportsHotwords;
+    language.disabled = false;
+    status.textContent = message;
+  }
+
+  start.onclick = async () => {
+    if (session) return;
+    const s = session = { stopping: false };
+    start.disabled = true;
+    stop.disabled = false;
+    url.disabled = true;
+    hotwords.disabled = true;
+    language.disabled = true;
+    status.textContent = 'Requesting microphone…';
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('Microphone unavailable. Open this file in Chrome, or serve it on localhost/HTTPS.');
+      }
+      // Ask the browser to resample to 16 kHz; tell the server the actual rate below.
+      s.context = new AudioContext({ sampleRate: 16000 });
+      await s.context.resume();
+      if (session !== s) return;
+      s.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+      if (session !== s) { releaseAudio(s); return; }
+      status.textContent = 'Connecting…';
+      const ws = s.socket = new WebSocket(url.value.trim());
+      s.connectTimer = setTimeout(() => finish(s, 'Connection timed out. Check the server address.'), 10000);
+      ws.onerror = () => finish(s, 'WebSocket failed. Check that the speech server is running and the address is correct.');
+      ws.onclose = event => finish(s, s.stopping && event.code === 1000
+        ? 'Stopped.' : `Connection closed (${event.code}). Any unfinished words are provisional.`);
+      ws.onmessage = event => {
+        if (session !== s) return;
+        try {
+          const result = JSON.parse(event.data);
+          if (result.error) { finish(s, result.error); return; }
+          if ('text' in result) {
+            if (result.text.trim()) finalText += result.text.trim() + '\n';
+            partial = '';
+          } else if ('partial' in result) {
+            partial = result.partial;
+          }
+          render();
+        } catch (error) {
+          finish(s, 'Invalid server response: ' + error.message);
+        }
+      };
+      ws.onopen = () => {
+        if (session !== s) { ws.close(); return; }
+        clearTimeout(s.connectTimer);
+        const config = { sample_rate: s.context.sampleRate };
+        if (language.value !== 'en') config.language = language.value;
+        const hints = hotwords.value.split('\n').map(word => word.trim()).filter(Boolean);
+        if (supportsHotwords && hints.length) config.hotwords = hints;
+        ws.send(JSON.stringify({ config }));
+        s.source = s.context.createMediaStreamSource(s.stream);
+        // Deliberately simple prototype: ScriptProcessor works without a separate
+        // worklet file/build. It is deprecated; use AudioWorklet for production.
+        s.processor = s.context.createScriptProcessor(2048, 1, 1);
+        s.processor.onaudioprocess = event => {
+          if (session !== s || s.stopping || ws.readyState !== WebSocket.OPEN) return;
+          if (ws.bufferedAmount > s.context.sampleRate * 2) {
+            finish(s, 'Connection cannot keep up with the microphone. Stopped.');
+            return;
+          }
+          const samples = event.inputBuffer.getChannelData(0);
+          const pcm = new ArrayBuffer(samples.length * 2);
+          const view = new DataView(pcm);
+          for (let i = 0; i < samples.length; i++) {
+            const sample = Math.max(-1, Math.min(1, samples[i]));
+            view.setInt16(i * 2, Math.round(sample * (sample < 0 ? 32768 : 32767)), true);
+          }
+          ws.send(pcm);
+          // Output is left silent: never play the microphone through the speakers.
+        };
+        s.source.connect(s.processor);
+        s.processor.connect(s.context.destination);
+        s.stream.getTracks().forEach(track => {
+          track.onended = () => finish(s, 'Microphone disconnected.');
+        });
+        status.textContent = `Listening (${s.context.sampleRate} Hz). Speak, then pause to finalize a sentence.`;
+      };
+    } catch (error) {
+      finish(s, error.message);
+    }
+  };
+
+  stop.onclick = () => {
+    const s = session;
+    if (!s || s.stopping) return;
+    s.stopping = true;
+    stop.disabled = true;
+    releaseAudio(s);
+    if (s.socket?.readyState === WebSocket.OPEN) {
+      status.textContent = 'Finalizing…';
+      // This server matches EOF literally, including spaces. Keep receiving
+      // queued results until the server closes the connection after its final.
+      s.socket.send('{"eof" : 1}');
+      s.finishTimer = setTimeout(() => finish(s, 'Finalization timed out. Last words may be provisional.'), 10000);
+    } else finish(s, 'Stopped.');
+  };
+
+  clear.onclick = () => { finalText = ''; partial = ''; render(); };
+  window.addEventListener('pagehide', () => { if (session) finish(session, 'Stopped.'); });
+</script>
+</html>

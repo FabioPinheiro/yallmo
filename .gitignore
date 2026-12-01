@@ -25,6 +25,7 @@ lixo/
 # Yallmo runtime storage: version skills only.
 /yallmo-storage/*
 !/yallmo-storage/skills/
+/yallmo-storage/skills/modern-web-guidance
 !/yallmo-storage/utpc/
 # Yallmo config does not need to secrets /yallmo.json /yallmo.yaml /yallmo.yml
 

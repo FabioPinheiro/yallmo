@@ -3,6 +3,7 @@
 
 - [Add metadata to Blob and Preview](docs/future-plan/Blob-metadata-and-media-preview.md)
 
+- [ ] Explore the [Google Modern Web Guidance](https://developer.chrome.com/docs/modern-web-guidance)
 
 ### Follow-ups from retired plans
 

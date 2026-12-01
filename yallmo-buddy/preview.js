@@ -1,5 +1,9 @@
 (() => {
   'use strict';
+  // The standalone preview has no bundler; older browsers load commands from the CDN.
+  if (!('commandForElement' in HTMLButtonElement.prototype)) {
+    import('https://esm.run/invokers-polyfill');
+  }
   const $ = id => document.getElementById(id);
   const samples = [
     { title: 'Project note', text: 'Let’s keep the first version simple. Hold Fn to record, release it to stop, and the words appear right where I’m working.', time: 'Sample · 10:42', language: 'EN', duration: '12.4s' },
@@ -45,7 +49,6 @@
   $('search').oninput = render;
   $('samples').onclick = () => { entries = samples; $('notice').textContent = 'Sample history loaded for layout testing. These are not real recordings.'; show(0); };
   $('copy').onclick = async () => { try { await navigator.clipboard.writeText(entries[selected].text); $('notice').textContent = 'Sample text copied.'; } catch { $('notice').textContent = 'Clipboard access is unavailable in this browser context.'; } };
-  $('settings-button').onclick = () => $('settings').showModal();
   $('save').onclick = event => { try { $('endpoint-label').textContent = endpoint(); status('Not checked'); } catch { event.preventDefault(); $('notice').textContent = 'Use a loopback ws:// or encrypted wss:// URL ending in /stream, without credentials or query parameters.'; $('endpoint').setCustomValidity('Invalid engine endpoint'); $('endpoint').reportValidity(); } };
   $('endpoint').oninput = () => $('endpoint').setCustomValidity('');
   $('test').onclick = () => {

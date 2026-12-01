@@ -4,13 +4,17 @@ import com.raquo.laminar.api.L.*
 import org.scalajs.dom
 import scala.concurrent.{ExecutionContext, Future}
 import scala.scalajs.js
-import scala.util.{Failure, Success}
+import scala.util.{Failure, Success, Try}
 import zio.json.*
 
 /** Only the server's HttpOnly cookie persists login. This gate mounts no application/socket before restoration. */
 private[webharness] object LoginView {
   private[webharness] def username(body: String): Option[String] =
     body.fromJson[Map[String, String]].toOption.flatMap(_.get("username")).filter(_.nonEmpty)
+
+  /** Only a definitive server response can revoke an established UI session. Network errors retain local drafts. */
+  private[webharness] def checkedUser(current: Option[String], result: Try[Option[String]]): Option[String] =
+    result.getOrElse(current)
 
   private def request(path: String, supplied: Option[(String, String)] = None): Future[dom.Response] = {
     val options = new dom.RequestInit {
@@ -40,9 +44,13 @@ private[webharness] object LoginView {
         }
         .onComplete { result =>
           restoring.set(false)
+          user.set(checkedUser(user.now(), result))
           result match {
-            case Success(value) => user.set(value)
-            case Failure(_)     => error.set("Unable to check session. Please sign in again."); user.set(None)
+            case Success(_) => error.set("")
+            case Failure(_) =>
+              error.set(
+                "Unable to check session while disconnected. Your current conversation and drafts are retained."
+              )
           }
         }
     }

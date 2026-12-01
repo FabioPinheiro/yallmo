@@ -531,7 +531,8 @@ object YallmoProtocol {
     }
 
     /** The actor authors the prompt; agentId selects the recipient. expectedHead is valid only for Existing. New
-      * returns its allocated session even if execution fails. No automatic retries, replay or rollback.
+      * returns its allocated session even if execution fails. recoveryId opts into bounded user-scoped status lookup,
+      * not idempotency or permission to replay. No automatic retries, replay or rollback.
       */
     @jsonNoExtraFields
     final case class Params(
@@ -540,7 +541,8 @@ object YallmoProtocol {
         task: AgentTask,
         actingAgentId: AgentId,
         expectedHead: Option[MessageId] = None,
-        resetContinuation: Boolean = false
+        resetContinuation: Boolean = false,
+        recoveryId: Option[String] = None
     ) derives JsonCodec
     type Result = TurnOutcome
 
@@ -556,6 +558,28 @@ object YallmoProtocol {
         -32601,
         -32602
       ).contains(code)
+  }
+
+  /** Read-only, authenticated lookup of one original submission. Never authoring replay or a retry token. Records are
+    * process-local and bounded; Unknown includes restart, expiry and requests never admitted. Terminal status
+    * deliberately excludes transcripts/provider output: recover history through a fresh subscription.
+    */
+  object TurnRecover {
+    val method: String = "turn.recover"
+    @jsonNoExtraFields
+    final case class Params(recoveryId: String) derives JsonCodec
+
+    @jsonDiscriminator("status")
+    sealed trait Result derives JsonCodec
+    object Result {
+      @jsonHint("running") final case class Running() extends Result
+      @jsonHint("succeeded") final case class Succeeded() extends Result
+      @jsonHint("failed") final case class Failed() extends Result
+      @jsonHint("unknown") final case class Unknown() extends Result
+    }
+
+    def validId(id: String): Boolean =
+      id.length == 36 && id.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
   }
 
   object BranchesSubmit {

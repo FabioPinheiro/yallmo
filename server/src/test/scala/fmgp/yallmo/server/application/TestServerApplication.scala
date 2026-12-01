@@ -24,6 +24,7 @@ private[server] object TestServerApplication {
       inFlight <- Ref.make(Set.empty[SessionId])
       continuations <- Ref.make(Map.empty[SessionId, (AgentId, Set[ProviderContinuation])])
       captures <- Ref.make(VectorMap.empty[SessionId, Path])
+      recovery <- TurnRecoveryRegistry.make()
       catalog <- ProviderCatalog.make(Path.of("unused-provider-config.json"))
       providers <- ProviderAdministration.make(catalog, OpenAiCodexAuth.oauthFlow(client.get[Client]))
     } yield new ServerExecutionService(
@@ -33,6 +34,7 @@ private[server] object TestServerApplication {
       scope,
       inFlight,
       continuations,
-      captures
+      captures,
+      recovery
     )
 }

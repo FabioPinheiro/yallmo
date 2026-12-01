@@ -78,7 +78,7 @@ optimistic ghosts are removed explicitly without discarding confirmed branches o
 Live off invalidates callbacks/unsubscribes and freezes sidebar summaries too; reconnect/keyboard refresh cannot bypass pause.
 Live on/visibility return catches up with a fresh baseline. Own branch responses merge while paused or before bootstrap.
 Graph reconnect suppresses Chat-owned list/history reads; returning to Chat reloads stale saved history before Send without
-losing its draft or resetting continuation. Reconnect remains explicit. Pushed updates preserve viewport, filter, selection,
+losing its draft or resetting continuation. Reconnect is automatic and bounded after transient socket loss; explicit Reconnect remains available. Pushed updates preserve viewport, filter, selection,
 search and persistent inspector; sidebar upserts never reload Chat transcripts. External-process filesystem writes are not watched.
 The bottom **Reply from** composer sends an unnamed branch from the exact selected stored message using the shared
 configured agent. It runs the full model/tool loop on persisted ancestry, creates no session and moves no pointers.
@@ -130,8 +130,17 @@ and literal Markdown outside top-level fenced blocks, while supporting Scala hig
 Raw HTML is never executed, Markdown image URLs never load, and code text remains selectable. Metadata, Read speech,
 attachment controls, stored content and SDLC Copy Markdown/Raw JSON exports are unchanged.
 
-One application-root WebSocket is shared across tabs, initialized on mount and closed on unmount/unload. Reconnect
-explicitly reconnects after a disconnect; failed queries are not replayed automatically. Attachment downloads validate
+One application-root WebSocket to `/rpc` is shared across tabs, initialized on mount and closed on unmount/unload.
+Transient closure triggers up to five initialization retries, with jittered 1/2/4/8/16-second backoff. The toolbar shows
+retry progress; **Reconnect** starts a fresh series after exhaustion. Connection/attempt starts, scheduled retries (with
+attempt number and delay), successful reconnection and final failures all use `UiNotifications` (toasts plus console logs).
+Authentication/policy, protocol and oversized-message
+closures do not auto-retry. Logout/unmount cancels retry and recovery timers. Failed queries/writes are never replayed.
+Browser notifications and console preserve the close code, bounded single-line reason and `wasClean`; code 1006 often
+has no reason because no close frame arrived. Browser error events wait for the following close event rather than hiding
+its details. Server-initiated limit/auth/event-sender closures log their reason and connection ID.
+Temporary `/auth/session` network failures preserve the mounted application/drafts; a confirmed expired session still
+returns to login. This is connection recovery, not persistent draft storage across page reload or logout. Attachment downloads validate
 and assemble bounded base64 chunks into a local browser Blob (64 MiB maximum), with local object-URL cleanup and
 visible partial-transfer errors. There is no HTTP blob fallback; Fetch is used only for SDLC inspection.
 
@@ -405,9 +414,17 @@ New messages, including pending cards, follow the scroll position only when near
 
 Failures preserve your next draft (or restore the submitted text if empty). Failed or unknown outcomes require explicit history
 reload and review before manual resend. A rejected first submission retains a local draft without inventing a remote session.
-Unknown first-submit results, including InternalError, block another send: inspect the session list and explicitly resume
-the saved conversation before manually resending. A disconnected turn **may still be running**: reconnect, inspect history, and avoid
-sending a duplicate prompt. Reconnect never replays requests. The client also exposes `diagnostics.request` through
+When the server advertises `turn.recover`, each submission captures a UUID `recoveryId` before Send. If its reply is lost,
+Chat retains the pending submission and draft, reconnects and reads status every two seconds. Running keeps Send blocked
+and follows saved progress. Succeeded clears the pending wait and requires a fresh canonical history baseline before Send;
+recovered replies never trigger Auto-read. Failed restores the captured prompt only if the next draft is empty and requires
+explicit review of refreshed history. Recovery reads stop on disconnect/logout and stale callbacks cannot restart them.
+Status is authenticated-user-scoped, process-local and bounded to 256 active/retained submissions. Active records never
+evict; terminal records expire 15 minutes after completion. Full capacity rejects tracked submissions before execution.
+Only status is retained, not provider output or a replayable terminal response. Server change, absent/expired status, three
+consecutive recovery-read failures, and older servers without this capability fall back to unknown-outcome history review.
+Unknown first-submit results block another send: inspect/resume the saved conversation before manually resending. A
+status-unavailable turn **may still be running**. Reconnect/status lookup never resends `turn.submit`, branches, tools or audio. The client also exposes `diagnostics.request` through
 the shared protocol DTOs; a diagnostics UI is intentionally deferred.
 
 Validation: `sbt ';webHarness/testOnly *;webHarness/compile;webHarness/fastLinkJS'`; production: `sbt 'webHarness/fullLinkJS'` then
@@ -415,6 +432,10 @@ Validation: `sbt ';webHarness/testOnly *;webHarness/compile;webHarness/fastLinkJ
 use a controlled execution context and event-driven fake-socket requests (no test polling). They cover subscription-before-Send,
 real pending/confirmed IDs, intermediate execution checkpoints, canonical revisions/rebases, sessionless branch exclusions,
 terminal/push deduplication, draft retention, scoped cancellation, route/sidebar freeze and explicit unknown-outcome recovery.
+`npm --prefix web-harness/vite run test:recovery` (after `sbt 'webHarness/fastLinkJS'`) runs a synthetic Chromium
+regression for running/succeeded/failed/unknown recovery, one-submit-only, close diagnostics and draft retention during
+an auth-check network failure. It starts its own Vite on loopback port 5188 and mocks all auth/RPC, with no live provider
+or existing server accessed. Install Playwright Chromium or set `YALLMO_TEST_CHROMIUM_EXECUTABLE`.
 `ChatSessionFeedSuite` covers bounded bootstrap/pending buffers, stream gaps/identity, ancestry failures and one read-only recovery. Manual smoke check: verify the default identity, edit a name and Reconnect, send to a configured agent, switch views
 while waiting, resume a REPL session, change agents, and verify narrow-screen sidebar and scroll behavior.
 

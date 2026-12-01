@@ -202,6 +202,7 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
                 if userId.nonEmpty then
                   methods ++ List(
                     TurnSubmit.method,
+                    TurnRecover.method,
                     SessionsRename.method,
                     BranchesSubmit.method,
                     DiagnosticsRequest.method,
@@ -335,6 +336,7 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
             for {
               request <- decode[TurnSubmit.Params](params)
               author <- acting(state, request.actingAgentId)
+              owner <- operator(state)
               outcome <- ZIO.logAnnotate(
                 "sessionId",
                 request.target match {
@@ -349,11 +351,19 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
                     request.agentId,
                     request.task.prompt,
                     request.expectedHead,
-                    request.resetContinuation
+                    request.resetContinuation,
+                    request.recoveryId.map(owner -> _)
                   )
                 }
               }
               result <- encode(outcome)
+            } yield result
+          case TurnRecover.method =>
+            for {
+              request <- decode[TurnRecover.Params](params)
+              owner <- operator(state)
+              status <- configured.recoverTurn(owner, request.recoveryId)
+              result <- encode(status)
             } yield result
           case BranchesSubmit.method =>
             for {

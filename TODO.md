@@ -34,6 +34,8 @@ Reasoning records sometimes appear after the final assistant reply in the web-ha
 ### TODO other
 
 - [ ] Authentication, cancellation/status APIs and richer run-management machinery.
+  - [x] Browser disconnect diagnostics, bounded automatic reconnect and authenticated status-only `turn.recover`, without authoring replay. Terminal status expires after 15 minutes; unavailable status still requires history review.
+  - [x] Retain mounted conversations/drafts on temporary login-check network failure. Page reload/logout persistence remains separate.
 - [x] Review test and check all test that extends FunSuite or `Unsafe.unsafe { unsafe ?=> ... }` and use munit-zio lib!
 - [ ] TerminalVoiceModeStatus.remoteConnection Remove!
 - [x] Rename web harness package to `fmgp.yallmo.webharness`

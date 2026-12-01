@@ -39,6 +39,27 @@ final class YallmoProtocolSuite extends FunSuite {
   private val head = MessageId.unsafe("sha256:" + "a" * 64)
   private val blobId = BlobId.from("00000000-0000-0000-0000-000000000001").fold(fail(_), identity)
 
+  test("turn recovery is an additive status-only contract with bounded canonical identities") {
+    val id = "00000000-0000-0000-0000-000000000001"
+    val params = TurnSubmit.Params(TurnSubmit.Target.New(Some(sessionId)), agentId, AgentTask("hello"), agentId)
+    assertEquals(params.toJson.fromJson[TurnSubmit.Params], Right(params))
+    assertEquals(
+      params.copy(recoveryId = Some(id)).toJson.fromJson[TurnSubmit.Params],
+      Right(params.copy(recoveryId = Some(id)))
+    )
+    assert(TurnRecover.validId(id))
+    for invalid <- List("", "../test", id.toUpperCase.replace('0', 'A'), id + "x") do
+      assert(!TurnRecover.validId(invalid))
+    val statuses: List[TurnRecover.Result] = List(
+      TurnRecover.Result.Running(),
+      TurnRecover.Result.Succeeded(),
+      TurnRecover.Result.Failed(),
+      TurnRecover.Result.Unknown()
+    )
+    for status <- statuses do assertEquals(status.toJson.fromJson[TurnRecover.Result], Right(status))
+    assertEquals((TurnRecover.Result.Running(): TurnRecover.Result).toJson, "{\"status\":\"running\"}")
+  }
+
   test("uncertain audio publication carries a stable blob identity without claiming successful storage") {
     val outcome: AudioStorageResult = AudioStorageResult.Uncertain(blobId)
     assertEquals(outcome.toJson.fromJson[AudioStorageResult], Right(outcome))

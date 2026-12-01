@@ -370,7 +370,8 @@ private[webharness] object ChatView {
               aria.live := "polite",
               hidden <-- state.map(s => s.pending.isEmpty),
               child.text <-- state.map { s =>
-                if s.currentPending.nonEmpty then "Waiting for the terminal result…"
+                if s.currentPending.exists(_.recovering) then "Recovering the original turn; no prompt will be resent…"
+                else if s.currentPending.nonEmpty then "Waiting for the terminal result…"
                 else if s.pending.nonEmpty then "Waiting for another conversation…"
                 else ""
               }

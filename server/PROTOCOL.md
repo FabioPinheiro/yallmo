@@ -21,7 +21,7 @@ backward-compatibility layer. JSON-RPC envelopes still require `"jsonrpc": "2.0"
 `OrchestratorWSClient.connect` initializes once before returning; `capabilities` reads that cached result without another request.
 
 Viewer methods: `initialize`, `sessions.list`, `sessions.get`, `messages.list`, `agents.list`, `tools.list`, `skills.list`, `skills.read`, `agents.skills`, `skills.availability`, `blobs.list`, `blobs.read`, `events.subscribe`, `events.unsubscribe`.
-Operator additionally advertises `turn.submit`, `sessions.rename`, `branches.submit`, `agents.invoke`, `blobs.upload` and the read-only `diagnostics.request`, plus `providers.list`, `providers.login.start`, `providers.login.complete` and
+Operator additionally advertises `turn.submit`, the read-only `turn.recover`, `sessions.rename`, `branches.submit`, `agents.invoke`, `blobs.upload` and the read-only `diagnostics.request`, plus `providers.list`, `providers.login.start`, `providers.login.complete` and
 `providers.login.cancel`. The implemented notification is `events.update` (only after subscribing).
 The server requires a configured backend; standalone startup requires `--config`. There is no viewer-only server mode.
 
@@ -91,8 +91,9 @@ results/IDs are retained. The handler validates envelopes/params beyond what der
   Outgoing text/control sends are serialized. Reads on the same socket remain responsive during a blocked turn.
 - JVM client: at most **128** pending requests; correlation by ID, late replies ignored after interruption/deadline.
   Read deadlines default to **15 seconds**; `turn.submit`, `branches.submit` and `providers.login.complete` deliberately have **no read deadline**.
-- Both clients fail pending waits on close/error and never reconnect/replay automatically. A deadline or disconnect
-  is a lost local wait, not evidence that server work stopped.
+- Both transports fail pending waits on close/error. The JVM client requires explicit reconnect; the browser retries
+  transient connection initialization up to five times (jittered 1/2/4/8/16-second backoff) and restores eligible read feeds.
+  Neither replays authoring requests. A deadline/disconnect is a lost local wait, not evidence that server work stopped.
 - JVM transport uses public JDK WebSocket, which sends no Origin by default. It retains strict Unicode/UTF-8 byte
   bounds across fragments, one-message callback backpressure and scoped bounded executor resources. Server-side
   pinned ZIO HTTP framing restrictions remain documented in [README](README.md#security-and-transport-limits).
@@ -195,8 +196,9 @@ agent tool call (`role: "tool_call"`), tool output (`"tool_result"`), and assist
 and timestamps as storage/live handlers run; they do not wait for the terminal `turn.submit` response. The prompt is
 persisted/published before agent execution starts, and managed checkpoints advance canonical heads during execution.
 The terminal response still owns completion/errors and unknown acceptance, not transcript discovery. A name collision
-or failed submit is not successful creation; do not retry/replay authoring automatically. Reconnect/resubscribe remains
-explicit. No durable replay cursor or event journal is introduced.
+or failed submit is not successful creation; do not retry/replay authoring automatically. The browser reconnects and
+resubscribes eligible feeds after transient loss; JVM recovery remains explicit. No durable replay cursor or event journal
+is introduced.
 
 The stream is ephemeral and application/master-local: no durable cursor, historical replay, cross-process filesystem
 watch, or persistence-format migration. Direct external-process writes are outside this in-process dispatcher.
@@ -226,7 +228,8 @@ watch, or persistence-format migration. Direct external-process writes are outsi
 | `providers.login.cancel` | `{attemptId: String}` | `{}` |
 | `diagnostics.request` | `{sessionId: SessionId}` | `{providerRequest?: JsonObject}` |
 | `branches.submit` | `{parentId: MessageId, agentId: AgentId, task: {prompt: String}, actingAgentId: AgentId}` (strict fields) | `BranchOutcome` (one terminal response, no session) |
-| `turn.submit` | `{target: SubmitTarget, agentId: AgentId, task: AgentTask, actingAgentId: AgentId, expectedHead?: MessageId, resetContinuation: Boolean = false}` | `TurnOutcome` (one terminal response) |
+| `turn.recover` | `{recoveryId: String}` (canonical lowercase UUID) | `{status: "running" | "succeeded" | "failed" | "unknown"}` |
+| `turn.submit` | `{target: SubmitTarget, agentId: AgentId, task: AgentTask, actingAgentId: AgentId, expectedHead?: MessageId, resetContinuation: Boolean = false, recoveryId?: String}` | `TurnOutcome` (one terminal response) |
 
 Existing domain types/codecs are reused. IDs encode as strings: safe path-segment `SessionId`, `sha256:` plus
 64 lowercase hex characters for `MessageId`, canonical lowercase UUID for `BlobId`. Timestamps use ISO-8601 `Instant`.
@@ -520,8 +523,9 @@ Terminal `TurnOutcome` is a discriminated **application result**, not a JSON-RPC
 - `{status: "succeeded", session: SessionSnapshot, result: AgentResult, newMessages: [MessageSnapshot]}`.
 - `{status: "failed", acceptance: "notAccepted" | "accepted" | "unknown", session?: SessionSnapshot, error: ApplicationError}`.
 
-Success includes the actual durable suffix (prompt plus generated output) with real persisted IDs. No runId, commandId,
-ledger, status, cancel, tombstone, deduplication, replay or exactly-once guarantee is active. An accepted typed failure
+Success includes the actual durable suffix (prompt plus generated output) with real persisted IDs. There is no runId,
+commandId, full-result ledger, cancel, tombstone, replay or exactly-once guarantee. The optional status-only recovery
+contract below does not enable command replay or durable idempotency. An accepted typed failure
 retains the prompt and earlier saved checkpoints and returns their safe snapshot. Missing accepted-session information is **Unknown**, never inferred
 NotAccepted. Defect/shutdown returns terminal Unknown with the best safely loadable snapshot; absence is not rollback.
 NotAccepted means known not persisted, Accepted means known persisted. Snapshot heads are last confirmed knowledge,
@@ -530,11 +534,29 @@ not a guarantee that an uncertain write cannot advance them.
 Application-scope work survives disconnect; only the connection wait is interrupted. Terminal delivery uses an
 application-owned Promise, including typed errors, defects, shutdown and already-closed-scope/startup races. Work and
 its finalizers stop **before** storage/tool ownership and root lease release. Uncooperative finalizers can delay shutdown.
-No terminal registry is retained. Ctrl+C abandons local waiting only; it never issues remote cancellation.
+No full terminal-result registry is retained. Ctrl+C abandons local waiting only; it never issues remote cancellation.
 
-After an unknown transport outcome, refresh `/history` for a known session, or inspect `/session list` and explicitly
-resume the saved conversation if the first reply was lost. Both clients block another submission until explicit recovery;
-there is no automatic retry. An InternalError also means unknown, not proof that no session was allocated.
+### Browser disconnect recovery
+
+An Operator may include a fresh canonical lowercase UUID `recoveryId` with `turn.submit` and subsequently call
+`turn.recover` from a new initialized connection authenticated as the **same user**. The actor is not the lookup owner;
+ownership comes from authenticated connection identity. Another user's token returns Unknown without disclosing status.
+The status-only registry admits at most **256** active/retained submissions globally. Running records never expire or evict;
+terminal records expire **15 minutes after completion**, with cleanup on reads/admission. Full capacity rejects with Busy
+before session mutation/execution. A retained duplicate ID conflicts before execution; this is not durable deduplication
+and the ID must never be treated as permission to resend after Unknown/expiry. No prompt, transcript or error cause is retained.
+
+Lookup returns Running, Succeeded, Failed or Unknown. A defect/interruption is Unknown, not known nonacceptance.
+Unknown also covers absence/expiry/restart or a request not observed by the server, and never authorizes an automatic retry.
+The browser checks `serverInstanceId`, polls only this read endpoint while recovering, preserves the originating pending
+turn across navigation and repeated disconnects, and restores canonical history via a fresh scoped subscription.
+Recovered success alone cannot enable Send before that baseline. Recovered failure/unavailability requires explicit
+history review. This does not recover branches, tool invocations or audio, persist browser drafts across reload, or expose
+`runs.get`/`runs.cancel`/`commands.get` drafts. Older clients may omit `recoveryId` and retain existing behavior.
+
+Without recoverable status, refresh `/history` for a known session, or inspect `/session list` and explicitly
+resume the saved conversation if the first reply was lost. Another submission stays gated until explicit recovery;
+there is no automatic authoring retry. An InternalError also means unknown, not proof that no session was allocated.
 A lost submit response may still yield durable completion. Busy/stale-head retains current client
 session/head; refresh before another manual attempt. There is no automatic reconciliation or safe replay claim.
 

@@ -3,7 +3,7 @@ package fmgp.yallmo.server.application
 import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 
 import fmgp.yallmo.{LlmDebugCapture, LlmProviderPayloadDebug}
-import fmgp.yallmo.model.{AgentId, AudioAgent, Message, MessageId, MessagePayload, YallmoError}
+import fmgp.yallmo.model.{AgentId, AudioAgent, Message, MessageId, MessagePayload, UserId, YallmoError}
 import fmgp.yallmo.model.llm.ProviderContinuation
 import fmgp.yallmo.orchestration.*
 import fmgp.yallmo.server.jsonrpc.JsonRpc
@@ -32,7 +32,8 @@ import zio.json.ast.Json
   * Agent construction/caching remains in the application's catalog, the decision/tool loop in AgentRunner, and
   * prompt/transcript persistence in OrchestratorLive. The in-flight set is session-submission admission, not a global
   * execution lock. Human registration is trusted authorship metadata, not authentication. This service retains no
-  * run-status/result registry and provides no cancellation, replay or exactly-once guarantee.
+  * full-result registry and provides no cancellation, replay or exactly-once guarantee. An optional bounded status-only
+  * registry lets authenticated browsers recover submission status after a connection loss.
   *
   * @param application
   *   shared catalog, tools and orchestration storage used by every operation
@@ -48,6 +49,8 @@ import zio.json.ast.Json
   *   per-session selected agent and opaque continuation identities excluded from provider requests, not stored history
   * @param requestCaptures
   *   bounded in-memory index of latest captured request paths per session; not a durable execution journal
+  * @param recovery
+  *   bounded authenticated-user status lookup for tracked submissions; never a full-result or replay ledger
   * @param debugDirectory
   *   destination for provider captures; standalone servers use the storage root's logs/debug directory
   */
@@ -59,6 +62,7 @@ final class ServerExecutionService private[application] (
     inFlight: Ref[Set[SessionId]],
     continuations: Ref[Map[SessionId, (AgentId, Set[ProviderContinuation])]],
     requestCaptures: Ref[VectorMap[SessionId, Path]],
+    recovery: TurnRecoveryRegistry,
     debugDirectory: Path = Path.of("debug")
 ) {
 
@@ -80,67 +84,72 @@ final class ServerExecutionService private[application] (
       agentId: AgentId,
       prompt: String,
       expectedHead: Option[MessageId] = None,
-      resetContinuation: Boolean = false
+      resetContinuation: Boolean = false,
+      recoveryKey: Option[(UserId, String)] = None
   ): IO[JsonRpc.Error, TurnOutcome] = ZIO.suspendSucceed {
     val sessionId = target match {
       case TurnSubmit.Target.Existing(id) => id
       case TurnSubmit.Target.New(name)    => name.getOrElse(SessionId.unsafe(s"main-${java.util.UUID.randomUUID()}"))
     }
-    owned {
-      ZIO.uninterruptibleMask { restore =>
-        for {
-          admitted <- inFlight.modify(ids => (!ids.contains(sessionId), ids + sessionId))
-          _ <- ZIO.fail(JsonRpc.Error(ErrorCode.Busy, "Session is busy")).unless(admitted)
-          outcome <- restore((for {
-            binding <- checked(application.resolve(agentId))
-            _ <- ZIO
-              .fail(JsonRpc.Error.InvalidParams)
-              .when(target.isInstanceOf[TurnSubmit.Target.New] && expectedHead.nonEmpty)
-            _ <- checked(application.registerUser(author))
-            previous <- target match {
-              case _: TurnSubmit.Target.Existing => checked(application.master.loadSession(sessionId))
-              case _: TurnSubmit.Target.New      =>
-                checked(application.master.createSession(sessionId, Chunk(author, agentId)))
-            }
-            _ <- ZIO
-              .fail(JsonRpc.Error(ErrorCode.Conflict, "Session head changed"))
-              .when(expectedHead.exists(head => !previous.messages.lastOption.exists(_.id == head)))
-            policies <- continuations.get
-            excluded = policies.get(sessionId) match {
-              case Some((id, values)) if id == agentId && !resetContinuation => values
-              case _ => AgentContinuations.continuations(previous.messages.map(_.payload))
-            }
-            _ <- continuations.update(_.updated(sessionId, (agentId, excluded)))
-            outcome <- captureRequest(sessionId)(
-              application.master
-                .submit(
-                  sessionId,
-                  author,
-                  AgentTask(prompt),
-                  AgentRunner.execution(
-                    binding,
-                    program => AgentContinuations.withCurrentContinuations(program, 0, Some(excluded))
+    val execution = ZIO.uninterruptibleMask { restore =>
+      for {
+        admitted <- inFlight.modify(ids => (!ids.contains(sessionId), ids + sessionId))
+        _ <- ZIO.fail(JsonRpc.Error(ErrorCode.Busy, "Session is busy")).unless(admitted)
+        outcome <- restore((for {
+          binding <- checked(application.resolve(agentId))
+          _ <- ZIO
+            .fail(JsonRpc.Error.InvalidParams)
+            .when(target.isInstanceOf[TurnSubmit.Target.New] && expectedHead.nonEmpty)
+          _ <- checked(application.registerUser(author))
+          previous <- target match {
+            case _: TurnSubmit.Target.Existing => checked(application.master.loadSession(sessionId))
+            case _: TurnSubmit.Target.New      =>
+              checked(application.master.createSession(sessionId, Chunk(author, agentId)))
+          }
+          _ <- ZIO
+            .fail(JsonRpc.Error(ErrorCode.Conflict, "Session head changed"))
+            .when(expectedHead.exists(head => !previous.messages.lastOption.exists(_.id == head)))
+          policies <- continuations.get
+          excluded = policies.get(sessionId) match {
+            case Some((id, values)) if id == agentId && !resetContinuation => values
+            case _ => AgentContinuations.continuations(previous.messages.map(_.payload))
+          }
+          _ <- continuations.update(_.updated(sessionId, (agentId, excluded)))
+          outcome <- captureRequest(sessionId)(
+            application.master
+              .submit(
+                sessionId,
+                author,
+                AgentTask(prompt),
+                AgentRunner.execution(
+                  binding,
+                  program => AgentContinuations.withCurrentContinuations(program, 0, Some(excluded))
+                )
+              )
+              .tapError(failure => ZIO.logErrorCause("Session execution failed", Cause.fail(failure.error)))
+              .fold(
+                failure =>
+                  TurnOutcome.Failed(
+                    if failure.acceptedSession.nonEmpty then PromptAcceptance.Accepted
+                    else PromptAcceptance.Unknown,
+                    Some(SessionSnapshot.from(failure.acceptedSession.getOrElse(previous))),
+                    ApplicationError("execution_failed", "Execution failed; refresh session before continuing")
+                  ),
+                turn =>
+                  TurnOutcome.Succeeded(
+                    SessionSnapshot.from(turn.session),
+                    turn.result,
+                    turn.session.messages.drop(previous.messages.size).map(MessageSnapshot.from)
                   )
-                )
-                .tapError(failure => ZIO.logErrorCause("Session execution failed", Cause.fail(failure.error)))
-                .fold(
-                  failure =>
-                    TurnOutcome.Failed(
-                      if failure.acceptedSession.nonEmpty then PromptAcceptance.Accepted
-                      else PromptAcceptance.Unknown,
-                      Some(SessionSnapshot.from(failure.acceptedSession.getOrElse(previous))),
-                      ApplicationError("execution_failed", "Execution failed; refresh session before continuing")
-                    ),
-                  turn =>
-                    TurnOutcome.Succeeded(
-                      SessionSnapshot.from(turn.session),
-                      turn.result,
-                      turn.session.messages.drop(previous.messages.size).map(MessageSnapshot.from)
-                    )
-                )
-            )
-          } yield outcome)).ensuring(inFlight.update(_ - sessionId))
-        } yield outcome
+              )
+          )
+        } yield outcome)).ensuring(inFlight.update(_ - sessionId))
+      } yield outcome
+    }
+    owned {
+      recoveryKey match {
+        case Some((owner, id)) => recovery.track(owner, id)(execution)
+        case None              => execution
       }
     } { cause =>
       cause.failureOption match {
@@ -157,6 +166,10 @@ final class ServerExecutionService private[application] (
     }
 
   }
+
+  /** Read-only owner-scoped status; never starts or replays work. */
+  private[server] def recoverTurn(owner: UserId, id: String): IO[JsonRpc.Error, TurnRecover.Result] =
+    recovery.get(owner, id)
 
   /** A configured, application-owned managed loop with immutable ancestry and no session publication at all. */
   def submitBranch(

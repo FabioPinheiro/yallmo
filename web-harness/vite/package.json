@@ -8,7 +8,8 @@
     "build": "vite build",
     "test": "node --test *.test.js",
     "preview": "vite preview --host 127.0.0.1",
-    "test:live-audio": "playwright test --config playwright.live.config.js"
+    "test:live-audio": "playwright test --config playwright.live.config.js",
+    "test:recovery": "playwright test --config playwright.recovery.config.js"
   },
   "devDependencies": {
     "@playwright/test": "1.58.2",

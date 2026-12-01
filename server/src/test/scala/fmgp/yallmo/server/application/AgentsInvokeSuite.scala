@@ -1226,6 +1226,7 @@ final class AgentsInvokeSuite extends FunSuite {
       inFlight <- Ref.make(Set.empty[SessionId])
       continuations <- Ref.make(Map.empty[SessionId, (AgentId, Set[fmgp.yallmo.model.llm.ProviderContinuation])])
       captures <- Ref.make(VectorMap.empty[SessionId, Path])
+      recovery <- TurnRecoveryRegistry.make()
       catalog <- ProviderCatalog.make(Path.of("unused-provider-config.json"))
       providers <- ProviderAdministration.make(
         catalog,
@@ -1238,7 +1239,8 @@ final class AgentsInvokeSuite extends FunSuite {
         scope,
         inFlight,
         continuations,
-        captures
+        captures,
+        recovery
       )
       rpc = new OrchestratorRpc(backend)
       connection <- rpc.openConnection

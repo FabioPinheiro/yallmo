@@ -5,7 +5,7 @@ import fmgp.yallmo.model.{AgentId, MessageId}
 import fmgp.yallmo.orchestration.{AgentTask, SessionId, SessionSummary}
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import scala.concurrent.ExecutionContext
-import scala.util.{Failure, Success}
+import scala.util.{Failure, Success, Try}
 
 /** Retained composer and canonical transcript. Captured input is bookkeeping, never a transcript message. */
 private[webharness] final case class ChatConversation(
@@ -28,7 +28,14 @@ private[webharness] final case class ChatConversation(
 )
 
 /** One captured submission, independent of subsequent draft edits and route changes. */
-private[webharness] final case class ChatPendingTurn(conversation: String, author: AgentId, prompt: String)
+private[webharness] final case class ChatPendingTurn(
+    conversation: String,
+    author: AgentId,
+    prompt: String,
+    recoveryId: Option[String] = None,
+    serverInstance: String = "",
+    recovering: Boolean = false
+)
 
 private[webharness] final case class ChatState(
     active: String = "",
@@ -76,9 +83,11 @@ private[webharness] final case class ChatState(
 private[webharness] final case class CompletedChatReply(conversation: String, text: String)
 
 /** App-owned drafts and terminal bookkeeping; mounted Chat alone owns the scoped event feed. No authoring replay. */
-private[webharness] final class ChatModel(client: OrchestratorWSClient, notify: UiNotice => Unit = _ => ())(using
-    ExecutionContext
-) {
+private[webharness] final class ChatModel(
+    client: OrchestratorWSClient,
+    notify: UiNotice => Unit = _ => (),
+    schedule: (Int, () => Unit) => (() => Unit) = ConnectionRecovery.schedule
+)(using ExecutionContext) {
   val state = Var(ChatState())
   val voiceInsertions = new EventBus[VoiceInsertion]
   val completedReplies = new EventBus[CompletedChatReply]
@@ -91,6 +100,18 @@ private[webharness] final class ChatModel(client: OrchestratorWSClient, notify: 
   private var inventoryEnabled = true
   private var feed = Option.empty[ChatSessionFeed]
   private var feedOwner = ""
+  private var connectionInfo = Option.empty[Initialize.Result]
+  private var recoveryVersion = 0L
+  private var recoveryReading = false
+  private var recoveryFailures = 0
+  private var cancelRecovery = Option.empty[() => Unit]
+
+  private def stopRecoveryRead(): Unit = {
+    recoveryVersion += 1
+    recoveryReading = false
+    cancelRecovery.foreach(_())
+    cancelRecovery = None
+  }
 
   private def retire(): Unit = {
     val previous = feed
@@ -176,6 +197,8 @@ private[webharness] final class ChatModel(client: OrchestratorWSClient, notify: 
   // Graph owns inventory while mounted, including when Live is paused. Defer Chat reads until it returns.
   def configure(info: Initialize.Result, refreshSessions: Boolean = true): Unit = {
     val wasConnected = connected
+    stopRecoveryRead()
+    connectionInfo = Some(info)
     connected = true
     if wasConnected then retire()
     inventoryEnabled = refreshSessions && mounted
@@ -191,10 +214,12 @@ private[webharness] final class ChatModel(client: OrchestratorWSClient, notify: 
     if inventoryEnabled then refreshList()
     if !refreshSessions then retire()
     attach()
+    recoverPending()
   }
 
   def disable(): Unit = {
     connected = false
+    stopRecoveryRead()
     listVersion += 1
     retire()
     state.update(_.copy(enabled = false))
@@ -347,7 +372,17 @@ private[webharness] final class ChatModel(client: OrchestratorWSClient, notify: 
           )
           current.copy(
             active = key,
-            pending = Some(ChatPendingTurn(key, initializedIdentity.get, s.current.draft)),
+            pending = Some(
+              ChatPendingTurn(
+                key,
+                initializedIdentity.get,
+                s.current.draft,
+                Option.when(connectionInfo.exists(_.methods.contains(TurnRecover.method)))(
+                  java.util.UUID.randomUUID().toString
+                ),
+                connectionInfo.fold("")(_.serverInstanceId)
+              )
+            ),
             conversations = if key == s.active then conversations else conversations.updated("", ChatConversation())
           )
         }
@@ -365,80 +400,176 @@ private[webharness] final class ChatModel(client: OrchestratorWSClient, notify: 
       AgentTask(s.pending.get.prompt),
       s.pending.get.author,
       conversation.snapshot.flatMap(_.messages.lastOption.map(_.id)),
-      conversation.resetContinuation
+      conversation.resetContinuation,
+      s.pending.get.recoveryId
     )
     edit(id)(_.copy(resetContinuation = false, loading = false, notice = ""))
     client.submitTurn(params).onComplete { result =>
-      // Terminal replies resolve execution bookkeeping, never overwrite a newer event-owned transcript.
-      val conversation = state.now().conversations(id)
-      val recoveryDraft = if conversation.draft.isEmpty then params.task.prompt else conversation.draft
-      val outcome = result match {
-        case Success(TurnOutcome.Succeeded(snapshot, _, _)) =>
-          val head = snapshot.messages.lastOption
-            .map(_.id)
-            .filterNot(id => conversation.snapshot.exists(_.messages.exists(_.id == id)))
-          conversation.copy(creating = false, terminalHead = head)
-        case Success(TurnOutcome.Failed(acceptance, _, error)) =>
-          notify(UiNotice(s"Turn failed: ${error.message}. Draft retained; reload history before resending.", "error"))
-          conversation.copy(
-            draft = recoveryDraft,
-            reloadRequired = true,
-            reviewRequired = true,
-            resetContinuation = true,
-            notice = if conversation.snapshot.nonEmpty then
-              s"${error.message} (prompt: $acceptance). Draft retained. Reload history before manually sending again."
-            else
-              s"${error.message} (prompt: $acceptance). Draft retained. Inspect the session list and resume any saved conversation before manually resending."
-          )
-        case Failure(error: OrchestratorWSClient.RpcException) if TurnSubmit.isKnownRejection(error.error.code) =>
-          notify(UiNotice(s"Turn rejected: ${error.getMessage}. Reload history before resending.", "error"))
-          conversation.copy(
-            draft = recoveryDraft,
-            reloadRequired = conversation.snapshot.nonEmpty,
-            creating = params.target.isInstanceOf[TurnSubmit.Target.New],
-            newSubmitted = false,
-            nameCollision = params.target.isInstanceOf[TurnSubmit.Target.New] && conversation.snapshot.nonEmpty,
-            reviewRequired = true,
-            resetContinuation = true,
-            notice = s"${error.getMessage}. Review the request before manually sending again."
-          )
-        case Failure(error) =>
-          notify(
-            UiNotice(
-              s"Turn result unknown: ${error.getMessage}. It may still be running; reconnect and reload history.",
-              "error"
-            )
-          )
-          conversation.copy(
-            draft = recoveryDraft,
-            reloadRequired = true,
-            reviewRequired = true,
-            resetContinuation = true,
-            notice =
-              s"Result unknown: ${error.getMessage}. The turn may still be running. Inspect the session list and resume the saved conversation before manually resending; do not duplicate a running turn."
-          )
+      val unknown = result match {
+        case Failure(error: OrchestratorWSClient.RpcException) => !TurnSubmit.isKnownRejection(error.error.code)
+        case Failure(_)                                        => true
+        case _                                                 => false
       }
-      val succeeded = result.toOption.exists(_.isInstanceOf[TurnOutcome.Succeeded])
-      val reconcilePublication = succeeded && (outcome.terminalHead.nonEmpty || outcome.serverPending.nonEmpty)
-      val updated = outcome.copy(
-        feedReady = outcome.feedReady && succeeded && !reconcilePublication,
-        serverPending = if succeeded then outcome.serverPending else Nil,
-        reloadRequired = outcome.reloadRequired || !outcome.feedReady || reconcilePublication
-      )
-      if !succeeded && feedOwner == id then retire()
-      state.update(s => s.copy(pending = None, conversations = s.conversations.updated(id, updated)))
-      // Reconcile lagging heads and stored-but-unpublished observations, even when a failed CAS kept the old head.
-      // This is one fresh read baseline, never authoring replay or terminal transcript replacement.
-      if reconcilePublication && state.now().active == id && mounted && visible && connected then {
-        retire()
-        attach()
-      }
-      result match {
-        case Success(TurnOutcome.Succeeded(_, answer, _)) =>
-          completedReplies.emit(CompletedChatReply(id, answer.text))
-        case _ => ()
-      }
-      refreshList()
+      if unknown && state.now().pending.exists(_.recoveryId.nonEmpty) then {
+        state.update(s => s.copy(pending = s.pending.map(_.copy(recovering = true))))
+        edit(id)(
+          _.copy(notice =
+            "Connection interrupted. Recovering the original turn's status; the prompt will not be resent."
+          )
+        )
+        recoverPending()
+      } else complete(id, params, result)
     }
+  }
+
+  /** Poll only the read-only status endpoint. The original turn.submit is never resent. */
+  private def recoverPending(): Unit = state.now().pending.filter(_.recovering).foreach { pending =>
+    if connected && !recoveryReading && cancelRecovery.isEmpty then {
+      val sameServer = connectionInfo
+        .exists(info => info.serverInstanceId == pending.serverInstance && info.methods.contains(TurnRecover.method))
+      if !sameServer then finishRecovery(pending, TurnRecover.Result.Unknown())
+      else {
+        val version = recoveryVersion
+        recoveryReading = true
+        client.recoverTurn(pending.recoveryId.get).onComplete { result =>
+          if version == recoveryVersion && connected && state.now().pending.contains(pending) then {
+            recoveryReading = false
+            result match {
+              case Success(_: TurnRecover.Result.Running) =>
+                recoveryFailures = 0
+                edit(pending.conversation)(
+                  _.copy(notice =
+                    "Reconnected. The original turn is still running; following saved progress. No prompt was resent."
+                  )
+                )
+                scheduleRecovery(version)
+              case Success(terminal)                             => finishRecovery(pending, terminal)
+              case Failure(_: OrchestratorWSClient.RpcException) =>
+                finishRecovery(pending, TurnRecover.Result.Unknown())
+              case Failure(_) =>
+                recoveryFailures += 1
+                if recoveryFailures >= 3 then finishRecovery(pending, TurnRecover.Result.Unknown())
+                else scheduleRecovery(version)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private def scheduleRecovery(version: Long): Unit = {
+    cancelRecovery = Some(
+      schedule(
+        2000,
+        () => {
+          if version == recoveryVersion && connected then {
+            cancelRecovery = None
+            recoverPending()
+          }
+        }
+      )
+    )
+  }
+
+  private def finishRecovery(pending: ChatPendingTurn, status: TurnRecover.Result): Unit = {
+    stopRecoveryRead()
+    recoveryFailures = 0
+    val succeeded = status.isInstanceOf[TurnRecover.Result.Succeeded]
+    val notice = status match {
+      case _: TurnRecover.Result.Succeeded =>
+        "Connection recovered. The original turn completed; refreshing saved history. No prompt was resent."
+      case _: TurnRecover.Result.Failed =>
+        "Connection recovered. The original turn failed. Review refreshed history before manually sending again."
+      case _ =>
+        "Turn status unavailable (server changed, record expired, or submission not observed). It may still be running. Review saved history before manually resending; do not duplicate the turn."
+    }
+    edit(pending.conversation)(c =>
+      c.copy(
+        draft = if !succeeded && c.draft.isEmpty then pending.prompt else c.draft,
+        reviewRequired = !succeeded,
+        reloadRequired = true,
+        feedReady = false,
+        resetContinuation = c.resetContinuation || !succeeded,
+        notice = notice
+      )
+    )
+    state.update(_.copy(pending = None))
+    notify(UiNotice(notice, if succeeded then "info" else "warn"))
+    // Recover canonical history, never a result snapshot or an auto-read/replayed completion event.
+    if state.now().active == pending.conversation then { retire(); attach() }
+    refreshList()
+  }
+
+  private def complete(id: String, params: TurnSubmit.Params, result: Try[TurnOutcome]): Unit = {
+    // Terminal replies resolve execution bookkeeping, never overwrite a newer event-owned transcript.
+    val conversation = state.now().conversations(id)
+    val recoveryDraft = if conversation.draft.isEmpty then params.task.prompt else conversation.draft
+    val outcome = result match {
+      case Success(TurnOutcome.Succeeded(snapshot, _, _)) =>
+        val head = snapshot.messages.lastOption
+          .map(_.id)
+          .filterNot(id => conversation.snapshot.exists(_.messages.exists(_.id == id)))
+        conversation.copy(creating = false, terminalHead = head)
+      case Success(TurnOutcome.Failed(acceptance, _, error)) =>
+        notify(UiNotice(s"Turn failed: ${error.message}. Draft retained; reload history before resending.", "error"))
+        conversation.copy(
+          draft = recoveryDraft,
+          reloadRequired = true,
+          reviewRequired = true,
+          resetContinuation = true,
+          notice = if conversation.snapshot.nonEmpty then
+            s"${error.message} (prompt: $acceptance). Draft retained. Reload history before manually sending again."
+          else
+            s"${error.message} (prompt: $acceptance). Draft retained. Inspect the session list and resume any saved conversation before manually resending."
+        )
+      case Failure(error: OrchestratorWSClient.RpcException) if TurnSubmit.isKnownRejection(error.error.code) =>
+        notify(UiNotice(s"Turn rejected: ${error.getMessage}. Reload history before resending.", "error"))
+        conversation.copy(
+          draft = recoveryDraft,
+          reloadRequired = conversation.snapshot.nonEmpty,
+          creating = params.target.isInstanceOf[TurnSubmit.Target.New],
+          newSubmitted = false,
+          nameCollision = params.target.isInstanceOf[TurnSubmit.Target.New] && conversation.snapshot.nonEmpty,
+          reviewRequired = true,
+          resetContinuation = true,
+          notice = s"${error.getMessage}. Review the request before manually sending again."
+        )
+      case Failure(error) =>
+        notify(
+          UiNotice(
+            s"Turn result unknown: ${error.getMessage}. It may still be running; reconnect and reload history.",
+            "error"
+          )
+        )
+        conversation.copy(
+          draft = recoveryDraft,
+          reloadRequired = true,
+          reviewRequired = true,
+          resetContinuation = true,
+          notice =
+            s"Result unknown: ${error.getMessage}. The turn may still be running. Inspect the session list and resume the saved conversation before manually resending; do not duplicate a running turn."
+        )
+    }
+    val succeeded = result.toOption.exists(_.isInstanceOf[TurnOutcome.Succeeded])
+    val reconcilePublication = succeeded && (outcome.terminalHead.nonEmpty || outcome.serverPending.nonEmpty)
+    val updated = outcome.copy(
+      feedReady = outcome.feedReady && succeeded && !reconcilePublication,
+      serverPending = if succeeded then outcome.serverPending else Nil,
+      reloadRequired = outcome.reloadRequired || !outcome.feedReady || reconcilePublication
+    )
+    if !succeeded && feedOwner == id then retire()
+    state.update(s => s.copy(pending = None, conversations = s.conversations.updated(id, updated)))
+    // Reconcile lagging heads and stored-but-unpublished observations, even when a failed CAS kept the old head.
+    // This is one fresh read baseline, never authoring replay or terminal transcript replacement.
+    if reconcilePublication && state.now().active == id && mounted && visible && connected then {
+      retire()
+      attach()
+    }
+    result match {
+      case Success(TurnOutcome.Succeeded(_, answer, _)) =>
+        completedReplies.emit(CompletedChatReply(id, answer.text))
+      case _ => ()
+    }
+    refreshList()
   }
 }

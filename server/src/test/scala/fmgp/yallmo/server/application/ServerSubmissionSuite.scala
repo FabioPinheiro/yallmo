@@ -238,7 +238,7 @@ final class ServerSubmissionSuite extends FunSuite {
             Chunk(human, UserId.websiteAgent(UserId(AgentId.value(human).stripPrefix("user-"))))
           )
         )
-        assertEquals(info.get.methods.size, 25)
+        assertEquals(info.get.methods.size, 26)
         assertEquals(info.get.configuredAgentIds, Some(Chunk(first, second)))
         assertEquals(count, 1)
         assertEquals(stored.messages.map(_.agentId), Chunk(human, first))
@@ -494,6 +494,60 @@ final class ServerSubmissionSuite extends FunSuite {
     })
   }
 
+  test("authenticated turn recovery follows original execution across disconnect and never replays provider work") {
+    run(ZIO.scoped {
+      val owner = UserId("local-human")
+      val token = "00000000-0000-0000-0000-000000000001"
+      def initialize(rpc: OrchestratorRpc, connection: OrchestratorRpc.Connection) =
+        rpc.handle(JsonRpc.Request(Json.Str("init"), Initialize.method, Initialize.Params("test")).toJson, connection)
+      def recover(rpc: OrchestratorRpc, connection: OrchestratorRpc.Connection) =
+        rpc
+          .handle(JsonRpc.Request(Json.Str("status"), TurnRecover.method, TurnRecover.Params(token)).toJson, connection)
+          .map(value => decode[JsonRpc.Success[TurnRecover.Result]](value.get).result)
+      for {
+        entered <- Promise.make[Nothing, Unit]
+        release <- Promise.make[Nothing, Unit]
+        calls <- Ref.make(0)
+        app <- application(_ => calls.update(_ + 1) *> entered.succeed(()) *> release.await.as(answer))
+        rpc = new OrchestratorRpc(app)
+        connection <- rpc.openAuthenticatedConnection(owner)
+        _ <- initialize(rpc, connection)
+        session <- seed(app, human, Some(SessionId.unsafe("recover-original")))
+        request = TurnSubmit.Params(
+          TurnSubmit.Target.Existing(session.id),
+          first,
+          AgentTask("keep"),
+          human,
+          recoveryId = Some(token)
+        )
+        waiter <- rpc.handle(JsonRpc.Request(Json.Str("turn"), TurnSubmit.method, request).toJson, connection).fork
+        _ <- entered.await
+        _ <- rpc.disconnect(connection)
+        _ <- waiter.interrupt
+        observer <- rpc.openAuthenticatedConnection(owner)
+        _ <- ZIO.addFinalizer(rpc.disconnect(observer))
+        _ <- initialize(rpc, observer)
+        during <- recover(rpc, observer)
+        other <- rpc.openAuthenticatedConnection(UserId("other"))
+        _ <- ZIO.addFinalizer(rpc.disconnect(other))
+        _ <- initialize(rpc, other)
+        privateStatus <- recover(rpc, other)
+        duplicate <- rpc.handle(JsonRpc.Request(Json.Str("duplicate"), TurnSubmit.method, request).toJson, observer)
+        _ <- release.succeed(())
+        terminal <- (ZIO.yieldNow *> recover(rpc, observer)).repeatUntil(_.isInstanceOf[TurnRecover.Result.Succeeded])
+        after <- app.application.master.loadSession(session.id)
+        count <- calls.get
+      } yield {
+        assertEquals(during, TurnRecover.Result.Running())
+        assertEquals(privateStatus, TurnRecover.Result.Unknown())
+        assertEquals(decode[JsonRpc.Failure](duplicate.get).error.code, ErrorCode.Conflict)
+        assertEquals(terminal, TurnRecover.Result.Succeeded())
+        assertEquals(after.messages.map(_.payload).size, 2)
+        assertEquals(count, 1)
+      }
+    })
+  }
+
   test("interrupting a local turn wait leaves server execution running once and the same socket usable") {
     run(ZIO.scoped {
       for {
@@ -602,9 +656,10 @@ final class ServerSubmissionSuite extends FunSuite {
       } yield {
         val info = decode[JsonRpc.Success[Initialize.Result]](response.get).result
         assertEquals(
-          info.methods.takeRight(11),
+          info.methods.takeRight(12),
           List(
             TurnSubmit.method,
+            TurnRecover.method,
             SessionsRename.method,
             BranchesSubmit.method,
             DiagnosticsRequest.method,
@@ -769,9 +824,10 @@ final class ServerSubmissionSuite extends FunSuite {
           )
         )
         assertEquals(
-          info.methods.takeRight(11),
+          info.methods.takeRight(12),
           List(
             TurnSubmit.method,
+            TurnRecover.method,
             SessionsRename.method,
             BranchesSubmit.method,
             DiagnosticsRequest.method,

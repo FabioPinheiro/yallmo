@@ -137,6 +137,28 @@ final class OrchestratorWSClientSuite extends FunSuite {
     }
   }
 
+  test("remote close preserves code, reason and clean status in pending-request failures") {
+    val h = new Harness()
+    for {
+      _ <- h.initialize()
+      pending = h.client.sessions()
+      _ <- h.awaitRequest(SessionsList.method)
+      closed = new OrchestratorWSClient.SocketClosed(1013, "Event sender stalled; reconnect and resubscribe", false)
+      _ = h.sockets.last.events.closed(closed)
+      error <- pending.failed
+    } yield {
+      assertEquals(error, closed)
+      assert(error.getMessage.contains("code=1013"))
+      assert(error.getMessage.contains("clean=false"))
+      assert(error.getMessage.contains("Event sender stalled"))
+      assert(h.sockets.last.closed)
+      val bounded = new OrchestratorWSClient.SocketClosed(1008, "reason\n" + "x" * 500, true)
+      assert(!bounded.getMessage.contains("\n"))
+      assert(bounded.getMessage.length < 230)
+      h.client.close()
+    }
+  }
+
   test("timeouts discard pending entries and late replies do not interfere with later queries") {
     val h = new Harness(timeout = 30)
     for {
@@ -563,7 +585,7 @@ private[webharness] object OrchestratorWSClientSuite {
       extends OrchestratorWSClient.Socket {
     var closed = false
     def send(text: String): Unit = sent(text)
-    def close(): Unit = { closed = true; events.closed() }
+    def close(): Unit = { closed = true; events.closed(new OrchestratorWSClient.SocketClosed(1000, "", true)) }
   }
 
   final class Harness(timeout: Int = 1000, maxBytes: Long = 1024, chunkSize: Int = MaxBlobChunkBytes)(using

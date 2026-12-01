@@ -91,10 +91,41 @@ object App {
     val refreshes = refresh.events.startWith(())
     var intentionalClose = false
     var mounted = false
+    val recovery = new ConnectionRecovery(
+      () => client.connect(),
+      () => { connecting.set(true); connection.set("Connecting…") },
+      info => {
+        connecting.set(false)
+        val graphOwnsInventory = route.now() == ViewRoute.Graph
+        chat.configure(info, refreshSessions = !graphOwnsInventory)
+        titles.configure(info)
+        scalamode.configure(info)
+        branch.configure(info)
+        voice.configure(info)
+        liveVoice.configure(info)
+        providers.configure(info)
+        refresh.emit(())
+        connected.set(true)
+        connection.set(if OrchestratorWSClient.canChat(info) then "" else "Read only")
+      },
+      (_, attempt, delay) => {
+        connecting.set(false)
+        connection.set(f"Disconnected. Reconnecting in ${delay / 1000.0}%.1fs ($attempt/5)…")
+      },
+      error => {
+        connecting.set(false)
+        connected.set(false)
+        connection.set(s"Disconnected: ${error.getMessage}. Use Reconnect to try again.")
+        checkSession()
+      },
+      notify = notifications.publish
+    )
     def close(): Unit = {
+      recovery.stop()
       connected.set(false)
       speech.stop()
       titles.disable()
+      chat.disable()
       voice.disable()
       liveVoice.disable()
       providers.disable()
@@ -106,45 +137,9 @@ object App {
       intentionalClose = false
     }
     def connect(): Unit = {
-      if !connecting
-          .now() && chat.state.now().pending.isEmpty && !chat.state
-          .now()
-          .voiceBusy && !scalamode.state.now().pending && branch.state.now().pending.isEmpty && !providers.state
-          .now()
-          .busy
-      then {
-        connecting.set(true)
-        connection.set("Connecting…")
-        client.connect().onComplete {
-          case scala.util.Success(info) if mounted =>
-            connecting.set(false)
-            val graphOwnsInventory = route.now() == ViewRoute.Graph
-            chat.configure(info, refreshSessions = !graphOwnsInventory)
-            titles.configure(info)
-            scalamode.configure(info)
-            branch.configure(info)
-            voice.configure(info)
-            liveVoice.configure(info)
-            providers.configure(info)
-            refresh.emit(())
-            connected.set(true)
-            connection.set(if OrchestratorWSClient.canChat(info) then "" else "Read only")
-          case scala.util.Failure(error) if mounted =>
-            connected.set(false)
-            connecting.set(false)
-            voice.disable()
-            liveVoice.disable()
-            chat.disable()
-            titles.disable()
-            providers.disable()
-            skills.suspend(clear = true)
-            scalamode.disable()
-            branch.disable()
-            connection.set(s"Disconnected: ${error.getMessage}")
-            notifications.publish(UiNotice(s"Connection failed: ${error.getMessage}", "error"))
-          case _ => ()
-        }
-      }
+      if !connecting.now() && chat.state.now().pending.forall(_.recovering) && !chat.state.now().voiceBusy &&
+        !scalamode.state.now().pending && branch.state.now().pending.isEmpty && !providers.state.now().busy
+      then recovery.reconnect()
     }
     def openChat(): Unit = {
       route.set(ViewRoute.Chat)
@@ -269,7 +264,7 @@ object App {
           branch.disable()
           connection.set(s"Disconnected: ${error.getMessage}")
           checkSession()
-          if !connecting.now() then notifications.publish(UiNotice(s"Disconnected: ${error.getMessage}", "error"))
+          recovery.disconnected(error)
         }
       },
       onMountCallback { _ => mounted = true; connect() },
@@ -347,7 +342,9 @@ object App {
               disabled <-- connecting.signal
                 .combineWith(chat.state.signal, scalamode.state.signal, providers.state.signal, branchBusy)
                 .map { case (busy, state, scalaState, providerState, branchPending) =>
-                  busy || state.pending.nonEmpty || state.voiceBusy || scalaState.pending || providerState.busy || branchPending
+                  busy || state.pending.exists(
+                    !_.recovering
+                  ) || state.voiceBusy || scalaState.pending || providerState.busy || branchPending
                 },
               title := "Refresh connection state.",
               onClick --> (_ => connect())

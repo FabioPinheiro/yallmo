@@ -66,9 +66,11 @@ final class OrchestratorWSServer(
                 workers <- Ref.make(0)
                 workerScope <- ZIO.service[Scope]
                 send = (frame: WebSocketFrame) => writes.withPermit(channel.send(ChannelEvent.Read(frame)))
+                closeWith = (code: Int, reason: String) =>
+                  ZIO.logWarning(s"WebSocket closing status=$code reason=$reason") *>
+                    send(WebSocketFrame.Close(code, Some(reason))).timeout(1.second).ignore *> channel.shutdown
                 _ <- (auth.untilRevoked(session) *>
-                  send(WebSocketFrame.Close(1008, Some("Session expired"))).timeout(1.second).ignore *>
-                  rpc.disconnect(connection) *> channel.shutdown).forkScoped
+                  closeWith(1008, "Session expired") *> rpc.disconnect(connection)).forkScoped
                 // One scoped sender, not a long-lived request worker. A stalled socket cannot hold a mutation open.
                 _ <- (rpc
                   .nextNotification(connection)
@@ -84,7 +86,7 @@ final class OrchestratorWSServer(
                   })
                   .forever
                   .catchAll { reason =>
-                    send(WebSocketFrame.Close(1013, Some(reason))).timeout(1.second).ignore *> channel.shutdown
+                    closeWith(1013, reason)
                   }
                   .forkScoped
                 _ <- channel
@@ -119,8 +121,7 @@ final class OrchestratorWSServer(
                                 _ <- ZIO.foreachDiscard(response) { output =>
                                   if RpcWire.size(output) > RpcWire.MaxMessageBytes then
                                     ZIO.logWarning("WebSocket response exceeds message limit; closing with 1009") *>
-                                      send(WebSocketFrame.Close(1009, Some("Response too large"))) *>
-                                      channel.shutdown
+                                      closeWith(1009, "Response too large")
                                   else
                                     for {
                                       _ <- send(WebSocketFrame.Text(output))
@@ -141,7 +142,7 @@ final class OrchestratorWSServer(
                                     case true =>
                                       work.ensuring(workers.update(_ - 1)).interruptible.forkIn(workerScope).unit
                                     case false =>
-                                      send(WebSocketFrame.Close(1013, Some("Too many requests"))) *> channel.shutdown
+                                      closeWith(1013, "Too many requests")
                                   }
                               }
                             }

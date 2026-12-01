@@ -37,19 +37,29 @@ final class ChatModelSuite extends FunSuite {
     Chunk.empty
   )
 
-  private class Harness {
+  private class Harness(recoverable: Boolean = false) {
     private val callbacks = mutable.Queue.empty[Runnable]
     given ExecutionContext = new ExecutionContext {
       def execute(runnable: Runnable): Unit = callbacks.enqueue(runnable)
       def reportFailure(error: Throwable): Unit = throw error
     }
     val socket = new OrchestratorWSClientSuite.Harness()
-    val model = new ChatModel(socket.client)
+    val recoveryTimers = mutable.ArrayBuffer.empty[() => Unit]
+    val cancelledRecoveryTimers = mutable.Set.empty[Int]
+    val model = new ChatModel(
+      socket.client,
+      schedule = (_, callback) => {
+        val index = recoveryTimers.size
+        recoveryTimers += callback
+        () => { cancelledRecoveryTimers += index; () }
+      }
+    )
     private val owner = new ManualOwner
     val replies = mutable.ListBuffer.empty[CompletedChatReply]
     model.completedReplies.events.foreach(reply => { replies += reply; () })(using owner)
     def flush(): Unit = while callbacks.nonEmpty do callbacks.dequeue().run()
-    val initialization = socket.initialize(methods = List(TurnSubmit.method), configured = Some(Chunk(assistant)))
+    val methods = List(TurnSubmit.method) ++ Option.when(recoverable)(TurnRecover.method)
+    val initialization = socket.initialize(methods = methods, configured = Some(Chunk(assistant)))
     flush()
     val info = initialization.value.get.get
     model.enter()
@@ -462,6 +472,117 @@ final class ChatModelSuite extends FunSuite {
     h.baseline(List(first))
     assert(!h.model.state.now().current.reviewRequired)
     assertEquals(h.socket.sent.count(_.method == TurnSubmit.method), 1)
+    h.close()
+  }
+
+  for existing <- List(false, true) do
+    test(
+      s"disconnect recovers the original running turn and canonical completion without authoring replay (existing=$existing)"
+    ) {
+      val h = new Harness(recoverable = true)
+      if existing then { h.model.resume(h.target.value); h.baseline(List(first)) }
+      else h.baseline()
+      val turn = h.send()
+      val token = h.params[TurnSubmit.Params](turn).recoveryId.get
+      assert(TurnRecover.validId(token))
+      h.model.draft("next draft")
+      h.model.disable()
+      h.socket.client.close()
+      h.flush()
+      assert(h.model.state.now().pending.exists(_.recovering))
+      assertEquals(h.model.state.now().current.draft, "next draft")
+      val init = h.socket.initialize(methods = h.methods, configured = Some(Chunk(assistant)))
+      h.flush()
+      h.model.configure(init.value.get.get)
+      h.flush()
+      h.baseline(List(first))
+      val lookup = h.request(TurnRecover.method)
+      assertEquals(h.params[TurnRecover.Params](lookup).recoveryId, token)
+      h.socket.reply(lookup, TurnRecover.Result.Running(): TurnRecover.Result)
+      h.flush()
+      assert(h.model.state.now().pending.nonEmpty)
+      assert(!h.model.state.now().canSend)
+      if existing then { h.model.resume(h.model.state.now().active); h.baseline(List(first)) }
+      h.recoveryTimers.last()
+      h.flush()
+      h.socket.reply(h.request(TurnRecover.method), TurnRecover.Result.Succeeded(): TurnRecover.Result)
+      h.flush()
+      assert(h.model.state.now().pending.isEmpty)
+      assert(!h.model.state.now().canSend) // Completion alone is not a canonical history baseline.
+      h.baseline(List(first, tool, output, reply), 2)
+      assert(h.model.state.now().canSend)
+      assert(!h.model.state.now().current.creating)
+      assertEquals(h.model.state.now().current.resetContinuation, existing)
+      assertEquals(h.model.state.now().current.draft, "next draft")
+      assertEquals(h.ids, List(first.id, tool.id, output.id, reply.id))
+      assertEquals(h.socket.sent.count(_.method == TurnSubmit.method), 1)
+      assert(h.replies.isEmpty) // Recovered history must not replay auto-read speech.
+      h.close()
+    }
+
+  for status <- List(TurnRecover.Result.Unknown(), TurnRecover.Result.Failed()) do
+    test(s"unavailable or failed recovered status retains draft and requires explicit review: $status") {
+      val h = new Harness(recoverable = true)
+      h.baseline()
+      h.send()
+      h.model.disable()
+      h.socket.client.close()
+      h.flush()
+      val init = h.socket.initialize(methods = h.methods, configured = Some(Chunk(assistant)))
+      h.flush()
+      h.model.configure(init.value.get.get)
+      h.flush()
+      h.socket.reply(h.request(TurnRecover.method), status: TurnRecover.Result)
+      h.flush()
+      h.baseline(List(first))
+      assertEquals(h.model.state.now().current.draft, "captured prompt")
+      assert(h.model.state.now().current.reviewRequired)
+      assert(!h.model.state.now().canSend)
+      assertEquals(h.socket.sent.count(_.method == TurnSubmit.method), 1)
+      h.close()
+    }
+
+  test("server restart never treats a missing status as completion and never resends") {
+    val h = new Harness(recoverable = true)
+    h.baseline()
+    h.send()
+    h.model.disable()
+    h.socket.client.close()
+    h.flush()
+    val init = h.socket.initialize(methods = h.methods, configured = Some(Chunk(assistant)))
+    h.flush()
+    h.model.configure(init.value.get.get.copy(serverInstanceId = "replacement"))
+    h.flush()
+    assert(h.model.state.now().pending.isEmpty)
+    assert(h.model.state.now().current.reviewRequired)
+    assertEquals(h.model.state.now().current.draft, "captured prompt")
+    assertEquals(h.socket.sent.count(_.method == TurnRecover.method), 0)
+    assertEquals(h.socket.sent.count(_.method == TurnSubmit.method), 1)
+    h.close()
+  }
+
+  test("repeated disconnect cancels recovery polling and stale callbacks cannot restart it") {
+    val h = new Harness(recoverable = true)
+    h.baseline()
+    h.send()
+    h.model.disable()
+    h.socket.client.close()
+    h.flush()
+    val init = h.socket.initialize(methods = h.methods, configured = Some(Chunk(assistant)))
+    h.flush()
+    h.model.configure(init.value.get.get)
+    h.flush()
+    h.socket.reply(h.request(TurnRecover.method), TurnRecover.Result.Running(): TurnRecover.Result)
+    h.flush()
+    h.model.disable()
+    h.socket.client.close()
+    h.flush()
+    assert(h.cancelledRecoveryTimers.contains(0))
+    val reads = h.socket.sent.count(_.method == TurnRecover.method)
+    h.recoveryTimers.head()
+    h.flush()
+    assertEquals(h.socket.sent.count(_.method == TurnRecover.method), reads)
+    assert(h.model.state.now().pending.exists(_.recovering))
     h.close()
   }
 

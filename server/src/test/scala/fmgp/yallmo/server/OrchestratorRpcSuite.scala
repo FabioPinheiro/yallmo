@@ -105,6 +105,7 @@ final class OrchestratorRpcSuite extends ZSuite {
             "events.subscribe",
             "events.unsubscribe",
             "turn.submit",
+            "turn.recover",
             "branches.submit",
             "diagnostics.request",
             "blobs.upload",
@@ -116,7 +117,7 @@ final class OrchestratorRpcSuite extends ZSuite {
             "providers.login.cancel"
           )
         )
-        assertEquals(result.methods.size, 25)
+        assertEquals(result.methods.size, 26)
         assertEquals(result.notifications, List(EventsUpdate.method))
         assertEquals(error(changed).code, ErrorCode.Conflict)
         assertEquals(error(removed).code, ErrorCode.Conflict)
@@ -410,6 +411,29 @@ final class OrchestratorRpcSuite extends ZSuite {
       assertEquals(error(unavailable).code, ErrorCode.NotFound)
       assertEquals(error(invalid), JsonRpc.Error.InvalidParams)
       assertEquals(error(closed).code, ErrorCode.Unauthorized)
+    })
+  }
+
+  testZ("turn recovery requires initialized Operator identity and is not advertised to viewers") {
+    ZIO.scoped(for {
+      configured <- backend
+      rpc = new OrchestratorRpc(configured)
+      connection <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(connection))
+      request = JsonRpc
+        .Request(
+          Json.Str("status"),
+          TurnRecover.method,
+          TurnRecover.Params("00000000-0000-0000-0000-000000000001")
+        )
+        .toJson
+      before <- rpc.handle(request, connection).map(_.get)
+      initialized <- init(rpc, connection, None)
+      denied <- rpc.handle(request, connection).map(_.get)
+    } yield {
+      assertEquals(error(before).code, ErrorCode.Unauthorized)
+      assert(!success[Initialize.Result](initialized).methods.contains(TurnRecover.method))
+      assertEquals(error(denied).code, ErrorCode.Forbidden)
     })
   }
 

@@ -202,7 +202,9 @@ Visible history is preserved; the client never sends continuation offsets or sto
 A short root-local filesystem mutation mutex coordinates publication/snapshot capture, **not provider/tool execution**.
 Nonwaiting same-session turn exclusion rejects Busy; independent sessions execute concurrently. There is no global
 agent/run gate. Already-closed scope cannot hang waits.
-There is no status/cancel API, run registry, command ledger, deduplication, replay or exactly-once/crash transaction claim.
+Browser submissions may opt into bounded, authenticated `turn.recover` status lookup; see
+[disconnect recovery](PROTOCOL.md#browser-disconnect-recovery). It retains only status, not a replayable response.
+There is no cancellation API, full-result run registry, durable command ledger, replay or exactly-once/crash transaction claim.
 Legacy/uncooperative separate storage owners still must not write the same root concurrently.
 
 ## Development
@@ -445,10 +447,13 @@ The JVM client and transport adapters remain in `server/`.
 
 Both clients correlate concurrent requests over one connection and bound pending requests to 128. Request deadlines
 are 15 seconds by default for reads/create; `turn.submit` and `branches.submit` have no short read deadline. Timeout/interruption abandons the local wait, not server work. Close/error fails pending
-requests; late replies are ignored. Neither client automatically reconnects or replays requests.
+requests; late replies are ignored. The JVM client reconnects explicitly; the browser automatically retries transient
+socket initialization up to five times with backoff. Neither replays requests.
 
 The browser socket belongs to the application root, opens on mount and closes on unmount/page unload. Tabs reuse it.
-Refresh explicitly reconnects if needed, then refreshes the current tab. Reconnection never replays abandoned queries.
+The toolbar reports reconnect progress and offers explicit Reconnect after exhaustion. Close code/reason/clean status
+reach the browser console and notification; server-initiated closes log reasons with connection IDs. A recovering Chat
+submission uses `turn.recover` and a fresh canonical history baseline, never resubmission or replay of abandoned queries.
 
 ## Website behavior and downloads
 

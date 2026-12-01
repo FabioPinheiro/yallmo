@@ -389,6 +389,7 @@ object ServerApplication {
       inFlight <- Ref.make(Set.empty[SessionId])
       continuations <- Ref.make(Map.empty[SessionId, (AgentId, Set[ProviderContinuation])])
       captures <- Ref.make(VectorMap.empty[SessionId, Path])
+      recovery <- TurnRecoveryRegistry.make()
       catalog <- ProviderCatalog.make(configPath)
       client <- ZIO.service[Client]
       providers <- ProviderAdministration.make(
@@ -404,6 +405,7 @@ object ServerApplication {
       inFlight,
       continuations,
       captures,
+      recovery,
       root.resolve("logs").resolve("debug")
     )
 

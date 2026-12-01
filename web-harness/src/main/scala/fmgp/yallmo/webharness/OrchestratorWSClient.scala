@@ -18,7 +18,7 @@ import zio.json.*
 import zio.json.ast.Json
 
 /** Browser adapter for the same JSON-RPC contract as the JVM client. One instance belongs to the application root:
-  * connect on mount, close on unmount, and explicitly reconnect on Refresh. Requests are never replayed on reconnect.
+  * connect on mount, close on unmount. The application owns reconnect policy; requests are never replayed.
   *
   * FIXME this is not an Orchestrator. It was much more ATM... TODO RENAME
   */
@@ -75,12 +75,10 @@ final class OrchestratorWSClient private[webharness] (
           }
         },
         message = text => if current == generation then receive(text),
-        closed = () =>
-          if current == generation then
-            terminate(new RuntimeException("Connection closed. Click Refresh to reconnect."))
+        closed = error => if current == generation then terminate(error)
       )
       openingTimer = Some(setTimeout(timeoutMillis) {
-        if current == generation then terminate(new RuntimeException("Connection timed out"))
+        if current == generation then terminate(new ConnectionTimeout)
       })
       try socket = Some(openSocket(endpoint, events))
       catch { case NonFatal(error) => terminate(error) }
@@ -96,6 +94,8 @@ final class OrchestratorWSClient private[webharness] (
       .flatMap(id => request(SessionsGet.method, SessionsGet.Params(id)))
   def renameSession(params: SessionsRename.Params): Future[SessionSnapshot] = request(SessionsRename.method, params)
   def submitTurn(params: TurnSubmit.Params): Future[TurnOutcome] = request(TurnSubmit.method, params)
+  private[webharness] def recoverTurn(id: String): Future[TurnRecover.Result] =
+    request(TurnRecover.method, TurnRecover.Params(id))
   def submitBranch(params: BranchesSubmit.Params): Future[BranchOutcome] = request(BranchesSubmit.method, params)
   def scalamodeCapabilities(): Future[ScalamodeCapabilities.Result] =
     request(ScalamodeCapabilities.method, Empty())
@@ -260,7 +260,7 @@ final class OrchestratorWSClient private[webharness] (
         method != TurnSubmit.method && method != BranchesSubmit.method && method != AgentsInvoke.method && method != ProvidersLoginComplete.method
       )(setTimeout(timeoutMillis) {
         pending.get(id).foreach { entry =>
-          val error = new RuntimeException("Request timed out")
+          val error = new RequestTimeout(method)
           // A late subscribe result has an unknown remote ID; close so server scope cleanup cannot be lost.
           if method == EventsSubscribe.method then terminate(error)
           else {
@@ -387,16 +387,40 @@ object OrchestratorWSClient {
     def send(text: String): Unit
     def close(): Unit
   }
-  private[webharness] final case class Events(opened: () => Unit, message: String => Unit, closed: () => Unit)
+
+  /** Browser close metadata. The reason is bounded, single-line text, never interpreted as HTML. */
+  final class SocketClosed(val code: Int, reason: String, val wasClean: Boolean)
+      extends RuntimeException(
+        s"WebSocket /rpc closed (code=$code, clean=$wasClean): ${reason.filterNot(_.isControl).take(160) match {
+            case ""    => "No close reason supplied"
+            case value => value
+          }}"
+      )
+  final class ConnectionTimeout extends RuntimeException("Connection timed out")
+  final class RequestTimeout(val method: String) extends RuntimeException("Request timed out")
+
+  private[webharness] def retryable(error: Throwable): Boolean = error match {
+    case closed: SocketClosed    => Set(1000, 1001, 1005, 1006, 1011, 1012, 1013).contains(closed.code)
+    case _: ConnectionTimeout    => true
+    case timeout: RequestTimeout => timeout.method == Initialize.method
+    case _                       => false
+  }
+
+  private[webharness] final case class Events(
+      opened: () => Unit,
+      message: String => Unit,
+      closed: SocketClosed => Unit
+  )
 
   private[webharness] def browserSocket(endpoint: String, events: Events): Socket = {
     val socket = new dom.WebSocket(endpoint)
     socket.onopen = _ => events.opened()
     socket.onmessage = event =>
       if js.typeOf(event.data.asInstanceOf[js.Any]) == "string" then events.message(event.data.asInstanceOf[String])
-      else events.closed()
-    socket.onclose = _ => events.closed()
-    socket.onerror = _ => events.closed()
+      else events.closed(new SocketClosed(1003, "Unexpected binary server message", false))
+    socket.onclose = event => events.closed(new SocketClosed(event.code, event.reason, event.wasClean))
+    // ErrorEvent has no close metadata. Wait for onclose instead of destroying its more useful diagnosis.
+    socket.onerror = _ => dom.console.warn("[web-harness] WebSocket /rpc transport error; awaiting close details.")
     new Socket {
       def send(text: String): Unit = socket.send(text)
       def close(): Unit = socket.close()

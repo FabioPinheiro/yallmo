@@ -14,7 +14,8 @@ private[webharness] final case class ChatFeedState(
     pending: List[MessageSnapshot] = Nil,
     loading: Boolean = true,
     error: Option[String] = None,
-    baseline: Boolean = false
+    baseline: Boolean = false,
+    revision: Long = 0L
 )
 
 /** A single session scope. Provenance routes observations; only revisioned head ancestry establishes membership. */
@@ -57,7 +58,13 @@ private[webharness] final class ChatSessionFeed(
         .distinctBy(_.id)
         .filterNot(m => seen.contains(m.id))
         .sortBy(m => (m.timestamp.toString, MessageId.value(m.id)))
-      last = ChatFeedState(snapshot, pending, loading = false, baseline = baseline)
+      last = ChatFeedState(
+        snapshot,
+        pending,
+        loading = false,
+        baseline = baseline,
+        revision = canonical.fold(0L)(_.revision)
+      )
       publish(last)
     }
     complete
@@ -148,7 +155,6 @@ private[webharness] final class ChatSessionFeed(
       case Success(initial) if valid =>
         if initial.scope != scope || initial.subscriptionId.isEmpty || initial.streamId.isEmpty || initial.startSequence < 0 ||
           initial.pending.size > MaxBufferedEvents ||
-          initial.toJson.getBytes(UTF_8).length > MaxBufferedBytes ||
           initial.sessions.exists(_.id != id)
         then invalid("Invalid Chat baseline.")
         else {

@@ -1,6 +1,6 @@
 package fmgp.yallmo.webharness
 
-import fmgp.yallmo.model.{AgentId, BlobId, Message, UserId}
+import fmgp.yallmo.model.{AgentId, BlobId, Message, MessageId, UserId}
 import fmgp.yallmo.orchestration.{SessionId, SessionSummary}
 import fmgp.yallmo.server.jsonrpc.JsonRpc
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
@@ -91,8 +91,43 @@ final class OrchestratorWSClient private[webharness] (
   def session(id: String): Future[SessionSnapshot] =
     Future
       .fromTry(Try(SessionId.from(id).fold(reason => throw new IllegalArgumentException(reason), identity)))
-      .flatMap(id => request(SessionsGet.method, SessionsGet.Params(id)))
-  def renameSession(params: SessionsRename.Params): Future[SessionSnapshot] = request(SessionsRename.method, params)
+      .flatMap(id => request[SessionsGet.Params, SessionSnapshot](SessionsGet.method, SessionsGet.Params(id)))
+      .flatMap(snapshot =>
+        snapshot.historyHead.fold(Future.successful(snapshot))(head =>
+          history(head).map(messages => snapshot.copy(messages = messages, historyHead = None))
+        )
+      )
+  def sessionState(id: SessionId): Future[SessionState] = request(SessionsState.method, SessionsState.Params(id))
+  def renameSession(params: SessionsRename.Params): Future[SessionState] = request(SessionsRename.method, params)
+
+  /** Read immutable pages from one captured head; later session pointer changes cannot mix snapshots. */
+  private def history(head: MessageId, cancelled: () => Boolean = () => false): Future[Seq[MessageSnapshot]] = {
+    def read(next: MessageId, accumulated: List[MessageSnapshot], seen: Set[MessageId]): Future[Seq[MessageSnapshot]] =
+      if cancelled() then Future.failed(new RuntimeException("History read cancelled"))
+      else if seen.contains(next) then Future.failed(new RuntimeException("Cyclic message ancestry"))
+      else
+        request[MessagesAncestors.Params, MessagesAncestors.Result](
+          MessagesAncestors.method,
+          MessagesAncestors.Params(next)
+        )
+          .flatMap { page =>
+            val messages = page.messages.toList
+            val valid = messages.nonEmpty && messages.size <= MessagesAncestors.MaxMessages &&
+              messages.map(_.id).distinct.size == messages.size && messages.forall(m =>
+                !seen.contains(m.id)
+              ) && page.toJson.getBytes(UTF_8).length <= MessagesAncestors.MaxBytes && messages.last.id == next &&
+              messages.sliding(2).forall(pair => pair.size < 2 || pair.last.parentId.contains(pair.head.id)) &&
+              page.next == messages.head.parentId
+            if !valid then Future.failed(new RuntimeException("Invalid ancestry page"))
+            else {
+              val collected = messages ::: accumulated
+              page.next.fold(Future.successful[Seq[MessageSnapshot]](collected))(id =>
+                read(id, collected, seen ++ messages.map(_.id))
+              )
+            }
+          }
+    read(head, Nil, Set.empty)
+  }
   def submitTurn(params: TurnSubmit.Params): Future[TurnOutcome] = request(TurnSubmit.method, params)
   private[webharness] def recoverTurn(id: String): Future[TurnRecover.Result] =
     request(TurnRecover.method, TurnRecover.Params(id))
@@ -117,13 +152,17 @@ final class OrchestratorWSClient private[webharness] (
       listener: EventsUpdate.Params => Unit,
       scope: SubscriptionScope = SubscriptionScope.All()
   ): EventSubscription = {
+    if eventListeners.size >= 8 then
+      return EventSubscription(Future.failed(new RuntimeException("Too many event subscriptions")), () => ())
     eventCounter += 1
     val nonce = s"events-$eventCounter"
     val connection = generation
     eventListeners(nonce) = listener
     var cancelled = false
     var subscriptionId = Option.empty[String]
-    def unsubscribe(id: String): Unit = if connection == generation then {
+    var unsubscribed = false
+    def unsubscribe(id: String): Unit = if connection == generation && !unsubscribed then {
+      unsubscribed = true
       val _ = request[EventsUnsubscribe.Params, Empty](EventsUnsubscribe.method, EventsUnsubscribe.Params(id))
     }
     val result =
@@ -131,15 +170,31 @@ final class OrchestratorWSClient private[webharness] (
         EventsSubscribe.method,
         EventsSubscribe.Params(nonce, scope)
       )
-        .map { value =>
-          if value.nonce != nonce || value.scope != scope then {
+        .flatMap { value =>
+          if value.nonce != nonce || value.scope != scope || value.subscriptionId.isEmpty || value.streamId.isEmpty || value.startSequence < 0
+          then {
             val error = new RuntimeException("Invalid event subscription identity or scope")
             terminate(error)
-            throw error
+            Future.failed(error)
+          } else {
+            subscriptionId = Some(value.subscriptionId)
+            if cancelled then unsubscribe(value.subscriptionId)
+            if value.historyDeferred && !cancelled then {
+              if !scope.isInstanceOf[SubscriptionScope.Session] || value.sessions.size != 1 || value.messages.nonEmpty
+              then Future.failed(new RuntimeException("Invalid deferred history baseline"))
+              else
+                value.sessions.head.head.fold(
+                  Future.failed[EventsSubscribe.Result](new RuntimeException("Missing history head"))
+                )(head =>
+                  history(head, () => cancelled || connection != generation)
+                    .map(messages => value.copy(messages = messages, historyDeferred = false))
+                )
+            } else Future.successful(value)
           }
-          subscriptionId = Some(value.subscriptionId)
-          if cancelled then unsubscribe(value.subscriptionId)
-          value
+        }
+        .andThen {
+          case Failure(_) if connection == generation => eventListeners -= nonce; subscriptionId.foreach(unsubscribe)
+          case _                                      => ()
         }
     EventSubscription(
       result,

@@ -238,7 +238,7 @@ final class ServerSubmissionSuite extends FunSuite {
             Chunk(human, UserId.websiteAgent(UserId(AgentId.value(human).stripPrefix("user-"))))
           )
         )
-        assertEquals(info.get.methods.size, 26)
+        assertEquals(info.get.methods.size, 28)
         assertEquals(info.get.configuredAgentIds, Some(Chunk(first, second)))
         assertEquals(count, 1)
         assertEquals(stored.messages.map(_.agentId), Chunk(human, first))
@@ -247,11 +247,92 @@ final class ServerSubmissionSuite extends FunSuite {
           Chunk(MessagePayload.User("prompt"), MessagePayload.Assistant("answer"))
         )
         val success = outcome.asInstanceOf[TurnOutcome.Succeeded]
-        assertEquals(success.session, SessionSnapshot.from(stored))
-        assertEquals(success.newMessages.map(_.id), stored.messages.map(_.id))
-        assertEquals(reloaded, success.session)
+        assertEquals(success.session, SessionState.from(stored))
+        assert(!outcome.toJson.contains("newMessages"))
+        assert(!outcome.toJson.contains("\"messages\""))
+        assertEquals(SessionState.from(reloaded), success.session)
       }
     })
+  }
+
+  test("real WebSocket plain turns retain the eight-notification budget as conversation history grows") {
+    def throughMarker(
+        client: OrchestratorWSClient,
+        subscriptionId: String,
+        marker: AgentId
+    ): IO[OrchestratorClient.Error, List[EventsUpdate.Params]] = {
+      def loop(events: List[EventsUpdate.Params]): IO[OrchestratorClient.Error, List[EventsUpdate.Params]] =
+        client.nextEventUpdate(subscriptionId).flatMap { event =>
+          val all = events :+ event
+          event.change match {
+            case EventChange.Confirmed(_, _, sessions) if sessions.exists(_.agentIds.contains(marker)) =>
+              ZIO.succeed(all)
+            case _ => loop(all)
+          }
+        }
+      loop(Nil)
+    }
+    run(ZIO.scoped(for {
+      calls <- Ref.make(0)
+      backend <- application(_ => calls.update(_ + 1).as(answer))
+      session <- seed(backend, human, Some(SessionId.unsafe("wire-notification-budget")))
+      master = backend.application.master
+      _ <- master.addSessionAgent(session.id, first)
+      _ <- master.append(session.id, human, Chunk(MessagePayload.User("earlier prompt")))
+      initial <- master.append(session.id, first, Chunk(MessagePayload.Assistant("earlier answer")))
+      head <- Ref.make(initial.messages.lastOption.map(_.id))
+      port <- TestWebSession.start(backend)
+      client <- TestWebSession.connect(s"ws://127.0.0.1:$port/rpc", userId = Some(UserId("local-human")))
+      inventory <- client.subscribeEvents("wire-inventory", SubscriptionScope.Sessions())
+      scoped <- client.subscribeEvents("wire-chat", SubscriptionScope.Session(session.id))
+      measurements <- ZIO.foreach(1 to 2) { index =>
+        for {
+          expected <- head.get
+          outcome <- client.submitTurn(
+            TurnSubmit.Target.Existing(session.id),
+            first,
+            AgentTask(s"prompt-$index"),
+            human,
+            expected
+          )
+          completed = outcome.asInstanceOf[TurnOutcome.Succeeded]
+          _ <- head.set(completed.session.head)
+          marker = AgentId(s"wire-marker-$index")
+          _ <- backend.application.registerUser(marker)
+          _ <- master.addSessionAgent(session.id, marker)
+          sessionEvents <- throughMarker(client, scoped.subscriptionId, marker)
+          inventoryEvents <- throughMarker(client, inventory.subscriptionId, marker)
+          saved <- master.loadSession(session.id)
+        } yield (index, completed, sessionEvents.dropRight(2), inventoryEvents.dropRight(1), saved)
+      }
+      executions <- calls.get
+    } yield {
+      assertEquals(executions, 2)
+      assertEquals(scoped.messages.size, 2)
+      measurements.foreach { (index, completed, sessionEvents, inventoryEvents, saved) =>
+        assertEquals(sessionEvents.size, 6)
+        assertEquals(inventoryEvents.size, 2)
+        assertEquals(sessionEvents.size + inventoryEvents.size, 8)
+        assertEquals(completed.session.messageCount, 2L + index * 2L)
+        assertEquals(completed.session.head, saved.messages.lastOption.map(_.id))
+        assert(sessionEvents.forall(_.subscriptionId == scoped.subscriptionId))
+        assert(inventoryEvents.forall(_.subscriptionId == inventory.subscriptionId))
+        assert(sessionEvents.sliding(2).forall(pair => pair.size < 2 || pair.last.sequence == pair.head.sequence + 1))
+        assert(inventoryEvents.sliding(2).forall(pair => pair.size < 2 || pair.last.sequence == pair.head.sequence + 1))
+        assert(inventoryEvents.forall(_.change match {
+          case EventChange.Confirmed(_, messages, sessions) => messages.isEmpty && sessions.size == 1
+          case _                                            => false
+        }))
+        val observedIds = sessionEvents
+          .flatMap(_.change match {
+            case EventChange.Pending(_, messages)      => messages.map(_.id)
+            case EventChange.Confirmed(_, messages, _) => messages.map(_.id)
+            case _                                     => Nil
+          })
+          .toSet
+        assertEquals(observedIds, saved.messages.takeRight(2).map(_.id).toSet)
+      }
+    }))
   }
 
   test("pre-submission storage failures log their cause before becoming an Internal error") {
@@ -327,7 +408,9 @@ final class ServerSubmissionSuite extends FunSuite {
       } yield {
         val failure = failed.asInstanceOf[TurnOutcome.Failed]
         assertEquals(failure.acceptance, PromptAcceptance.Accepted)
-        assertEquals(failure.session.get.messages.map(_.content), Chunk("keep"))
+        assertEquals(failure.session.get.messageCount, 1L)
+        assert(failure.session.get.head.nonEmpty)
+        assert(!failed.toJson.contains("\"messages\""))
         assert(!(failure: TurnOutcome).toJson.contains("PRIVATE"))
         assert(!(failure: TurnOutcome).toJson.contains("credential"))
         assert(logs.toString.contains("Session execution failed"))
@@ -361,7 +444,9 @@ final class ServerSubmissionSuite extends FunSuite {
       } yield {
         val failure = failed.asInstanceOf[TurnOutcome.Failed]
         assertEquals(failure.acceptance, PromptAcceptance.Unknown)
-        assertEquals(failure.session.get.messages.map(_.content), Chunk("keep"))
+        assertEquals(failure.session.get.messageCount, 1L)
+        assert(failure.session.get.head.nonEmpty)
+        assert(!failed.toJson.contains("\"messages\""))
         assert(!(failure: TurnOutcome).toJson.contains("PRIVATE"))
         assert(logs.toString.contains("Configured operation failed unexpectedly"))
         assert(logs.toString.contains("PRIVATE stack /secret credential"))
@@ -421,7 +506,7 @@ final class ServerSubmissionSuite extends FunSuite {
           TurnSubmit.Target.Existing(session.id),
           first,
           "matched",
-          current.messages.lastOption.map(_.id)
+          current.head
         )
       } yield {
         assertEquals(stale.left.toOption.map(_.code), Some(ErrorCode.Conflict))
@@ -616,7 +701,7 @@ final class ServerSubmissionSuite extends FunSuite {
         }
       } yield results.foreach { case (info, code) =>
         assertEquals(info.identity.role, Role.Viewer)
-        assertEquals(info.methods.size, 14)
+        assertEquals(info.methods.size, 16)
         assertEquals(code, ErrorCode.Forbidden)
       }
     })

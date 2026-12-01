@@ -12,7 +12,7 @@ import fmgp.yallmo.orchestration.{
   SessionSummary
 }
 import fmgp.yallmo.server.jsonrpc.JsonRpc
-import fmgp.yallmo.server.protocol.YallmoProtocol.{*, given}
+import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import java.time.Instant
 import munit.FunSuite
 import scala.collection.mutable
@@ -58,6 +58,7 @@ final class ChatModelSuite extends FunSuite {
     val replies = mutable.ListBuffer.empty[CompletedChatReply]
     model.completedReplies.events.foreach(reply => { replies += reply; () })(using owner)
     def flush(): Unit = while callbacks.nonEmpty do callbacks.dequeue().run()
+    def reconcilePublication(): Unit = { recoveryTimers.last.apply(); flush() }
     val methods = List(TurnSubmit.method) ++ Option.when(recoverable)(TurnRecover.method)
     val initialization = socket.initialize(methods = methods, configured = Some(Chunk(assistant)))
     flush()
@@ -71,6 +72,33 @@ final class ChatModelSuite extends FunSuite {
     }
     def params[A: JsonDecoder](request: JsonRpc.Request[Json.Obj]): A =
       request.params.toJson.fromJson[A].fold(fail(_), identity)
+    def inventoryRequest: JsonRpc.Request[Json.Obj] = socket.sent
+      .filter(_.method == EventsSubscribe.method)
+      .find(request => params[EventsSubscribe.Params](request).scope == SubscriptionScope.Sessions())
+      .get
+    def replyInventory(
+        request: JsonRpc.Request[Json.Obj],
+        summaries: Seq[SessionSummary],
+        revision: Long = 1L
+    ): Unit = {
+      val p = params[EventsSubscribe.Params](request)
+      socket.reply(
+        request,
+        EventsSubscribe.Result(
+          "inventory",
+          "stream",
+          p.nonce,
+          0L,
+          Nil,
+          summaries.map(s =>
+            EventSession(s.id, s.agentIds, s.messageCount, None, revision, meta = s.meta, info = s.info)
+          ),
+          Chunk.empty,
+          p.scope
+        )
+      )
+      flush()
+    }
     def subscribeCount: Int = socket.sent.count(_.method == EventsSubscribe.method)
     def target: SessionId = params[EventsSubscribe.Params](request(EventsSubscribe.method)).scope match {
       case SubscriptionScope.Session(id) => id
@@ -141,9 +169,8 @@ final class ChatModelSuite extends FunSuite {
       socket.reply(
         turn,
         TurnOutcome.Succeeded(
-          SessionSnapshot(id, Chunk(assistant), Chunk.fromIterable(messages)),
-          AgentResult(assistant, "done"),
-          Chunk.empty
+          SessionState.from(SessionSnapshot(id, Chunk(assistant), Chunk.fromIterable(messages))),
+          AgentResult(assistant, "done")
         ): TurnOutcome
       )
       flush()
@@ -233,6 +260,57 @@ final class ChatModelSuite extends FunSuite {
     h.close()
   }
 
+  test("successful live completion does not refetch inventory or lose streamed summaries to a late list response") {
+    val h = new Harness
+    val inventory = h.inventoryRequest
+    h.baseline()
+    val turn = h.send()
+    h.confirm(List(first, tool, output, reply), 2)
+    val reads = h.socket.sent.count(_.method == SessionsList.method)
+    h.finish(turn, List(first)) // The event-owned summary is newer than the terminal snapshot.
+    assertEquals(h.socket.sent.count(_.method == SessionsList.method), reads)
+    assertEquals(h.model.state.now().sessions.find(_.id == h.target).get.messageCount, 4L)
+    val other = SessionSummary(SessionId.unsafe("other"), 7L, Chunk(assistant))
+    h.replyInventory(inventory, List(SessionSummary(h.target, 0L, Chunk(assistant)), other))
+    h.flush()
+    assertEquals(h.model.state.now().sessions.find(_.id == h.target).get.messageCount, 4L)
+    assert(h.model.state.now().sessions.contains(other))
+    h.close()
+  }
+
+  test("a reply before streamed history reconciles the summary without a sessions.list request") {
+    val h = new Harness
+    h.baseline()
+    val turn = h.send()
+    val reads = h.socket.sent.count(_.method == SessionsList.method)
+    val subscriptions = h.subscribeCount
+    h.finish(turn, List(first, reply))
+    assertEquals(h.socket.sent.count(_.method == SessionsList.method), reads)
+    assertEquals(h.subscribeCount, subscriptions)
+    assertEquals(h.model.state.now().sessions, Nil) // Terminal replies do not fabricate event-owned state.
+    h.confirm(List(first, tool, output, reply), 2)
+    assert(!h.model.state.now().current.reloadRequired)
+    h.reconcilePublication() // A cancelled timeout cannot trigger a late baseline.
+    assertEquals(h.subscribeCount, subscriptions)
+    assertEquals(h.model.state.now().sessions.find(_.id == h.target).get.messageCount, 4L)
+    assertEquals(h.socket.sent.count(_.method == SessionsList.method), reads)
+    h.close()
+  }
+
+  test("successful background completion relies on the independent inventory feed without refetching") {
+    val h = new Harness
+    h.model.resume("origin")
+    h.baseline(List(first))
+    val turn = h.send()
+    h.model.resume("other")
+    h.baseline(List(first))
+    val reads = h.socket.sent.count(_.method == SessionsList.method)
+    h.finish(turn, List(first, tool))
+    assertEquals(h.socket.sent.count(_.method == SessionsList.method), reads)
+    assertEquals(h.model.state.now().active, "other")
+    h.close()
+  }
+
   test(
     "terminal before first observation creates no transcript and waits for canonical membership before the next Send"
   ) {
@@ -244,7 +322,7 @@ final class ChatModelSuite extends FunSuite {
     assertEquals(h.ids, Nil)
     assert(h.model.state.now().pending.isEmpty)
     assert(!h.model.state.now().canSend)
-    h.baseline(List(first))
+    h.confirm(List(first), 1)
     assert(h.model.state.now().canSend)
     assertEquals(h.ids, List(first.id))
     h.close()
@@ -284,6 +362,8 @@ final class ChatModelSuite extends FunSuite {
     assertEquals(h.ids, List(first.id))
     assertEquals(h.model.state.now().current.terminalHead, Some(tool.id))
     assert(!h.model.state.now().canSend)
+    assertEquals(h.subscribeCount, subscriptions)
+    h.reconcilePublication()
     assertEquals(h.subscribeCount, subscriptions + 1)
     h.model.send()
     h.flush()
@@ -313,6 +393,8 @@ final class ChatModelSuite extends FunSuite {
       assertEquals(h.model.state.now().current.serverPending.map(_.id), List(tool.id))
       val subscriptions = h.subscribeCount
       h.finish(turn, List(first))
+      assertEquals(h.subscribeCount, subscriptions)
+      h.reconcilePublication()
       assertEquals(h.model.state.now().current.terminalHead, None)
       assertEquals(h.model.state.now().current.serverPending, Nil)
       assertEquals(h.ids, List(first.id))
@@ -360,6 +442,39 @@ final class ChatModelSuite extends FunSuite {
     assertEquals(h.model.state.now().current.draft, "captured next draft")
     assertEquals(h.ids, List(first.id, tool.id, output.id))
     assertEquals(h.socket.sent.count(_.method == TurnSubmit.method), 1)
+    h.close()
+  }
+
+  test("independent inventory updates a background conversation without changing the selected transcript or polling") {
+    val h = new Harness
+    h.replyInventory(h.inventoryRequest, Nil)
+    h.baseline()
+    val turn = h.send()
+    val origin = h.target
+    h.model.resume("other")
+    h.baseline(List(first))
+    val inventory = h.params[EventsSubscribe.Params](h.inventoryRequest)
+    h.socket.sockets.last.events.message(
+      JsonRpc
+        .Notification(
+          EventsUpdate.method,
+          EventsUpdate.Params(
+            "inventory",
+            "stream",
+            inventory.nonce,
+            1L,
+            EventChange
+              .Confirmed("background", Nil, List(EventSession(origin, List(assistant), 4L, Some(reply.id), 5L)))
+          )
+        )
+        .toJson
+    )
+    h.flush()
+    h.finish(turn, List(first, tool, output, reply))
+    assertEquals(h.model.state.now().sessions.find(_.id == origin).get.messageCount, 4L)
+    assertEquals(h.model.state.now().active, "other")
+    assertEquals(h.ids, List(first.id))
+    assert(!h.socket.sent.exists(_.method == SessionsList.method))
     h.close()
   }
 
@@ -619,7 +734,7 @@ final class ChatModelSuite extends FunSuite {
       meta = Some(SessionMetadata(createdAt = Some(first.timestamp.plusSeconds(1)))),
       info = Some(SessionInfo(title = Some("Recent")))
     )
-    h.socket.reply(h.request(SessionsList.method), Chunk(old, recent))
+    h.replyInventory(h.inventoryRequest, Chunk(old, recent))
     h.flush()
     assertEquals(h.model.state.now().sessions, List(recent, old))
     h.model.updateSummaries(List(old, recent))
@@ -644,10 +759,10 @@ final class ChatModelSuite extends FunSuite {
 
   test("late aggregate inventory read preserves live session summaries and other sessions") {
     val h = new Harness
-    val list = h.request(SessionsList.method)
+    val list = h.inventoryRequest
     h.baseline(List(first))
     h.confirm(List(first, tool), 2)
-    h.socket.reply(
+    h.replyInventory(
       list,
       Chunk(
         SessionSummary(h.target, 0L, Chunk.empty),

@@ -27,7 +27,7 @@ final class OrchestrationEvents private (
       bootstrap <- Ref.make(Chunk.empty[PendingObservation])
       subscription <- state.modifyZIO { current =>
         val pending = Chunk.fromIterable(current.pending.values).filter(p => accepts(scope, p.origin))
-        if current.subscribers.size >= MaxSubscribers || current.untrackedPending > 0
+        if current.subscribers.size >= MaxSubscribers || (scope != EventScope.Sessions && current.untrackedPending > 0)
         then ZIO.fail("Event capacity exceeded; resubscribe")
         else {
           val id = UUID.randomUUID().toString
@@ -66,7 +66,8 @@ final class OrchestrationEvents private (
       pending: EventUpdate.Pending,
       confirmed: Boolean,
       sessions: Chunk[Session],
-      origin: Option[EventOrigin] = None
+      origin: Option[EventOrigin] = None,
+      ancestors: Map[SessionId, Seq[EventMessage]] = Map.empty
   ): UIO[Unit] =
     state.updateZIO { current =>
       val sequence = current.sequence + 1
@@ -74,7 +75,7 @@ final class OrchestrationEvents private (
         if confirmed then
           EventUpdate.Confirmed(pending.operationId, pending.messages, sessions.map(EventSession.from(_, sequence)))
         else EventUpdate.Uncertain(pending.operationId)
-      broadcast(current, SequencedEventUpdate(sequence, change, origin), sessions).as(
+      broadcast(current, SequencedEventUpdate(sequence, change, origin), ancestors).as(
         current.copy(
           sequence = sequence,
           pending = current.pending - pending.operationId,
@@ -96,23 +97,27 @@ final class OrchestrationEvents private (
   private def broadcast(
       current: State,
       event: SequencedEventUpdate,
-      sessions: Chunk[Session] = Chunk.empty
+      ancestors: Map[SessionId, Seq[EventMessage]] = Map.empty
   ): UIO[Unit] =
     ZIO.foreachDiscard(current.subscribers.values) { subscriber =>
       val selected = subscriber.scope match {
-        case EventScope.All                 => Some(event)
+        case EventScope.All      => Some(event)
+        case EventScope.Sessions =>
+          event.change match {
+            case EventUpdate.Confirmed(operation, _, metadata) if metadata.nonEmpty =>
+              Some(event.copy(change = EventUpdate.Confirmed(operation, Chunk.empty, metadata)))
+            case _: EventUpdate.Uncertain if event.origin.nonEmpty => Some(event)
+            case _                                                 => None
+          }
         case scope @ EventScope.Session(id) =>
           event.change match {
             case EventUpdate.Confirmed(operationId, messages, metadata) =>
-              val canonical = sessions.filter(_.id == id)
               val pointers = metadata.filter(_.id == id)
               Option.when(accepts(scope, event.origin) || pointers.nonEmpty)(
                 event.copy(change =
                   EventUpdate.Confirmed(
                     operationId,
-                    (messages.filter(_ => accepts(scope, event.origin)) ++ canonical.flatMap(
-                      _.messages.map(EventMessage.from)
-                    ))
+                    (messages.filter(_ => accepts(scope, event.origin)) ++ ancestors.getOrElse(id, Seq.empty))
                       .distinctBy(_.id),
                     pointers
                   )
@@ -150,6 +155,7 @@ object OrchestrationEvents {
 
   private def accepts(scope: EventScope, origin: Option[EventOrigin]): Boolean = scope match {
     case EventScope.All         => true
+    case EventScope.Sessions    => false
     case EventScope.Session(id) => origin.exists(_.sessionId == id)
   }
 
@@ -203,14 +209,49 @@ object OrchestrationEvents {
         sequence += 1
         val selected = event.copy(sequence = sequence)
         val size = eventBytes(selected)
-        if size > MaxQueuedBytes || current + size > MaxQueuedBytes then
-          failed.succeed("Event buffer overflow; reconnect and resubscribe").as(current)
+        if size > MaxQueuedBytes then overflow("event_too_large", selected, size, current).as(current)
+        else if current + size > MaxQueuedBytes then overflow("queued_bytes_limit", selected, size, current).as(current)
         else
           queue.offer((selected, size)).flatMap {
             case true  => ZIO.succeed(current + size)
-            case false => failed.succeed("Event buffer overflow; reconnect and resubscribe").as(current)
+            case false => overflow("queued_events_limit", selected, size, current).as(current)
           }
       }
+
+    /** Keep wire errors sanitized and stable; emit payload-free diagnostics only on the first failure. Byte counts are
+      * conservative estimates, not encoded frame sizes. Queue depth is sampled while consumers may drain it.
+      */
+    private def overflow(
+        cause: String,
+        event: SequencedEventUpdate,
+        eventSize: Long,
+        queuedBytes: Long
+    ): UIO[Unit] =
+      for {
+        first <- failed.succeed("Event buffer overflow; reconnect and resubscribe")
+        _ <- ZIO.when(first) {
+          val (eventType, messageCount, sessionCount) = event.change match {
+            case EventUpdate.Pending(_, messages)             => ("pending", messages.size, 0)
+            case EventUpdate.Confirmed(_, messages, sessions) => ("confirmed", messages.size, sessions.size)
+            case _: EventUpdate.Uncertain                     => ("uncertain", 0, 0)
+          }
+          val (eventScope, sessionId) = scope match {
+            case EventScope.All         => ("all", Option.empty[String])
+            case EventScope.Sessions    => ("inventory", Option.empty[String])
+            case EventScope.Session(id) => ("session", Some(id.value))
+          }
+          for {
+            queuedEvents <- queue.size
+            _ <- ZIO.logWarning(
+              s"Event subscription buffer overflow cause=$cause subscriptionId=$id streamId=${owner.streamId} " +
+                s"scope=$eventScope sessionId=${sessionId.toJson} sequence=${event.sequence} eventType=$eventType " +
+                s"messageCount=$messageCount sessionCount=$sessionCount estimatedEventBytes=$eventSize " +
+                s"estimatedQueuedBytes=$queuedBytes maxQueuedBytes=$MaxQueuedBytes " +
+                s"sampledQueuedEvents=${queuedEvents.max(0)} maxQueuedEvents=$MaxQueuedEvents"
+            )
+          } yield ()
+        }
+      } yield ()
 
     def take: IO[String, SequencedEventUpdate] =
       failed.poll.flatMap {

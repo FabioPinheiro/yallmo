@@ -44,12 +44,12 @@ private[webharness] final class ConversationGraphModel(
   // Own acknowledged metadata can merge while Live is paused, without changing event revisions or session heads.
   private var titleOverrides = Map.empty[String, SessionSummary]
 
-  def acceptTitleInfo(snapshot: SessionSnapshot): Unit = if enabled then {
+  def acceptTitleInfo(snapshot: SessionState): Unit = if enabled then {
     val id = snapshot.id.value
     if titleOverrides.get(id).forall(_.meta.fold(0L)(_.revision) <= snapshot.meta.fold(0L)(_.revision)) then
       titleOverrides += id -> SessionSummary(
         snapshot.id,
-        snapshot.messages.size.toLong,
+        snapshot.messageCount,
         snapshot.agentIds,
         snapshot.meta,
         snapshot.info

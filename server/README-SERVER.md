@@ -409,16 +409,18 @@ interface. `connect` completes initialization before returning; `close` is avail
 ## Protocol and clients
 
 Initialized clients can opt into `events.subscribe` / `events.unsubscribe` and receive redacted `events.update`
-notifications on the same `/rpc` socket. Storage and pending live delivery run in parallel; terminal confirmation or
+notifications on the same `/rpc` socket. `events.subscriptions` (`{}`) lists only that socket's active subscription
+descriptors (ID, stream ID, nonce, scope, original start sequence), without messages or side effects;
+the JVM client exposes this as `listEventSubscriptions`. Storage and pending live delivery run in parallel; terminal confirmation or
 uncertainty is explicit, and only canonical ordered outcomes move session pointers. Register-before-snapshot bootstrap
-includes bounded in-flight observations. Each connection has one scoped sender and a 128-event / 2-MiB buffer; overflow
+includes bounded in-flight observations. Each connection supports up to eight independent feeds, each with a 128-event / 2-MiB buffer; overflow
 or a 5-second send stall closes that socket with 1013 for snapshot recovery. Storage and other subscribers are not
 subject to browser eviction. There is no durable replay or external-process filesystem watching. See the protocol's
 subscription section for nonce, revision, bootstrap and failure semantics.
-Scope is additive: omit `scope` for the global graph, or pass
+Omitted scope selects metadata-only inventory. Pass `{"kind":"all"}` explicitly for the global graph, or
 `{"kind":"session","sessionId":"chat-<uuid>"}` for canonical ancestry plus session/turn-attributed live observations.
 A missing session can be subscribed before `TurnSubmit.Target.New(Some(id))` without creating it. Canonical updates
-include ancestry; origin metadata never implies message ownership or successful head publication. Sequence is contiguous
+include newly required ancestry deltas, not full history; origin metadata never implies message ownership or successful head publication. Sequence is contiguous
 per subscription, independent of canonical session revisions. See `PROTOCOL.md` for reconciliation and pre-Send Chat.
 
 [PROTOCOL.md](PROTOCOL.md) specifies exact JSON-RPC method names, params/results, errors and notifications. Wire DTOs
@@ -428,8 +430,8 @@ model types. Only message/session snapshots exclude private provider continuatio
 Enabled methods:
 
 - `initialize`
-- `sessions.list`, `sessions.get`
-- `messages.list`, `agents.list`
+- `sessions.list`, `sessions.state`, `sessions.get`
+- `messages.list`, `messages.ancestors`, `agents.list`
 - `blobs.list`, `blobs.read`
 
 Configured trusted-environment Operators additionally enable `turn.submit` with explicit New/Existing targets and `branches.submit` for a truly

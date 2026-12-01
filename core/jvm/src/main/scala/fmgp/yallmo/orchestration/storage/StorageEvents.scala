@@ -7,9 +7,12 @@ import zio.*
 /** All orchestration mutation paths share this decoration, including CAS and acknowledgement recovery. */
 private[orchestration] final class StorageEvents(base: Storage, updates: OrchestrationEvents) extends Storage {
   private val RecoveryTimeout = 2.seconds
-  private def dispatch[A](messages: Seq[Message], sessionId: Option[SessionId], successSessions: A => Chunk[Session])(
-      storage: IO[YallmoError, A]
-  ): IO[YallmoError, A] =
+  private def dispatch[A](
+      messages: Seq[Message],
+      sessionId: Option[SessionId],
+      successSessions: A => Chunk[Session],
+      previousAncestry: Option[Seq[Message]] = None
+  )(storage: IO[YallmoError, A]): IO[YallmoError, A] =
     ZIO.uninterruptibleMask { restore =>
       for {
         context <- updates.executionOrigin.get
@@ -39,7 +42,17 @@ private[orchestration] final class StorageEvents(base: Storage, updates: Orchest
           observation,
           canonical.exists(_._1),
           canonical.fold(Chunk.empty[Session])(_._2),
-          origin
+          origin,
+          // Compute once per mutation, not once per subscriber. No subscription-lifetime seen-ID cache.
+          previousAncestry.fold(Map.empty[SessionId, Seq[EventMessage]]) { previous =>
+            val known = previous.iterator.map(_.id).toSet
+            canonical
+              .fold(Chunk.empty[Session])(_._2)
+              .map { session =>
+                session.id -> session.messages.filterNot(m => known.contains(m.id)).map(EventMessage.from)
+              }
+              .toMap
+          }
         )
         result <- exit
       } yield result
@@ -72,10 +85,27 @@ private[orchestration] final class StorageEvents(base: Storage, updates: Orchest
     session(id)(base.updateSessionInfo(id, expectedRevision, info))
   override def setSessionArchived(id: SessionId, expectedRevision: Long, archived: Boolean) =
     session(id)(base.setSessionArchived(id, expectedRevision, archived))
-  override def addSessionAgent(id: SessionId, agentId: AgentId) = session(id)(base.addSessionAgent(id, agentId))
+  override def addSessionAgent(id: SessionId, agentId: AgentId) = updates.mutationGate.withPermit {
+    for {
+      previous <- base.loadSession(id)
+      // Keep backend validation/errors, but an already-enrolled participant is not a new observation.
+      saved <-
+        if previous.agentIds.contains(agentId) then base.addSessionAgent(id, agentId)
+        else dispatch[Session](Chunk.empty, Some(id), saved => Chunk(saved))(base.addSessionAgent(id, agentId))
+    } yield saved
+  }
   override def compareAndSetSessionHead(id: SessionId, expectedHead: Option[MessageId], newHead: Option[MessageId]) =
-    session(id)(base.compareAndSetSessionHead(id, expectedHead, newHead))
-  override def fork(source: SessionId, target: SessionId) = session(target)(base.fork(source, target))
+    updates.mutationGate.withPermit {
+      for {
+        previous <- base.loadSession(id)
+        saved <- dispatch[Session](Chunk.empty, Some(id), saved => Chunk(saved), Some(previous.messages))(
+          base.compareAndSetSessionHead(id, expectedHead, newHead)
+        )
+      } yield saved
+    }
+  override def fork(source: SessionId, target: SessionId) = updates.mutationGate.withPermit {
+    dispatch[Session](Chunk.empty, Some(target), saved => Chunk(saved), Some(Seq.empty))(base.fork(source, target))
+  }
 
   override def putMessagesAndUpdateSession(
       id: SessionId,
@@ -87,7 +117,7 @@ private[orchestration] final class StorageEvents(base: Storage, updates: Orchest
       _ <- ZIO.fromEither(
         StoreageUtils.validateMessageBatch(id, expectedHead, previous.messages.lastOption.map(_.id), messages)
       )
-      saved <- dispatch[Session](messages, Some(id), saved => Chunk(saved))(
+      saved <- dispatch[Session](messages, Some(id), saved => Chunk(saved), Some(previous.messages))(
         base.putMessagesAndUpdateSession(id, expectedHead, messages)
       )
     } yield saved

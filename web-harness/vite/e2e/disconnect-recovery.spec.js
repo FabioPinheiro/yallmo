@@ -28,19 +28,21 @@ for (const terminal of ['succeeded', 'failed', 'unknown']) {
           case 'initialize': return reply({
             serverInstanceId: 'synthetic-server',
             identity: { id: 'test', role: 'operator', agentIds: ['user-test', 'web-user-test'] },
-            methods: ['turn.submit', 'turn.recover', 'events.subscribe', 'events.unsubscribe', 'sessions.list'],
+            methods: ['turn.submit', 'turn.recover', 'events.subscribe', 'events.unsubscribe', 'sessions.list', 'messages.ancestors'],
             notifications: ['events.update'], maxBlobChunkBytes: 16384, configuredAgentIds: ['assistant'],
           });
           case 'sessions.list': return reply(submitted
             ? [{ id: submitted.target.name, agentIds: ['user-test', 'assistant'], messageCount: completed ? 2 : 1 }] : []);
           case 'events.subscribe': {
-            const messages = submitted ? (completed ? [prompt, answer] : [prompt]) : [];
+            const inventory = request.params.scope.kind === 'inventory';
+            const history = submitted ? (completed ? [prompt, answer] : [prompt]) : [];
+            const messages = inventory ? [] : history;
             return reply({
               subscriptionId: `sub-${requests.length}`, streamId: 'stream', nonce: request.params.nonce,
               startSequence: 0, messages,
               sessions: submitted ? [{
-                id: request.params.scope.sessionId, agentIds: ['user-test', 'assistant'],
-                messageCount: messages.length, head: messages.at(-1).id, revision: completed ? 2 : 1,
+                id: submitted.target.name, agentIds: ['user-test', 'assistant'],
+                messageCount: history.length, head: history.at(-1).id, revision: completed ? 2 : 1,
               }] : [], pending: [], scope: request.params.scope,
             });
           }

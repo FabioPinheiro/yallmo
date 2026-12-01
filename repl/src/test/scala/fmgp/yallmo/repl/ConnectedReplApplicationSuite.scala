@@ -226,9 +226,23 @@ final class ConnectedReplApplicationSuite extends FunSuite {
     }
     var turnError: Option[OrchestratorClient.Error] = None
     val empty = SessionSnapshot(id, Chunk(user), Chunk.empty)
-    val reply = message.copy(id = MessageId.sha256("answer"), agentId = agent, role = "assistant", content = "answer")
+    val reply = message.copy(
+      id = MessageId.sha256("answer"),
+      parentId = Some(message.id),
+      agentId = agent,
+      role = "assistant",
+      content = "answer"
+    )
     val completed = empty.copy(messages = Chunk(message, reply))
-    var outcome: TurnOutcome = TurnOutcome.Succeeded(completed, AgentResult(agent, "answer"), Chunk(message, reply))
+    var history = completed.messages
+    var ancestryReads = Vector.empty[(MessageId, Option[MessageId])]
+    override def readHistory(head: MessageId, stopBefore: Option[MessageId]) = ZIO.suspendSucceed {
+      ancestryReads :+= ((head, stopBefore))
+      val throughHead = history.take(history.indexWhere(_.id == head) + 1)
+      val start = stopBefore.fold(0)(id => throughHead.indexWhere(_.id == id) + 1)
+      ZIO.succeed(Chunk.fromIterable(throughHead.drop(start)))
+    }
+    var outcome: TurnOutcome = TurnOutcome.Succeeded(SessionState.from(completed), AgentResult(agent, "answer"))
     override def capabilities = ZIO.some(info)
     override def submitTurn(
         target: TurnSubmit.Target,
@@ -298,12 +312,13 @@ final class ConnectedReplApplicationSuite extends FunSuite {
     run(for {
       app <- ConnectedReplApplication.make(client, user, Some(agent))
       first <- app.submit(app.initialState, "hello")
-      next = client.reply.copy(id = MessageId.sha256("next answer"), content = "next answer")
+      next = client.reply
+        .copy(id = MessageId.sha256("next answer"), parentId = Some(client.reply.id), content = "next answer")
       _ <- ZIO.succeed {
+        client.history = client.completed.messages :+ next
         client.outcome = TurnOutcome.Succeeded(
-          client.completed.copy(messages = client.completed.messages :+ next),
-          AgentResult(agent, "next answer"),
-          Chunk(next)
+          SessionState.from(client.completed.copy(messages = client.completed.messages :+ next)),
+          AgentResult(agent, "next answer")
         )
       }
       second <- app.submit(first.state, "again")
@@ -346,7 +361,7 @@ final class ConnectedReplApplicationSuite extends FunSuite {
     val client = new Writes
     client.outcome = TurnOutcome.Failed(
       PromptAcceptance.Accepted,
-      Some(client.completed.copy(messages = Chunk(message))),
+      Some(client.completed.copy(messages = Chunk(message))).map(SessionState.from),
       ApplicationError("private", "PRIVATE path/credentials")
     )
     run(for {

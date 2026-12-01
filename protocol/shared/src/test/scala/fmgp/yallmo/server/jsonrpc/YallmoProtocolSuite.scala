@@ -192,6 +192,21 @@ final class YallmoProtocolSuite extends FunSuite {
     assertEquals(pending.toJson.fromJson[EventPending], Right(pending))
   }
 
+  test("subscription listing codecs contain only descriptors and reject nonempty params") {
+    assertWire(EventsSubscriptions.Params(), "{}")
+    assert("""{"subscriptionId":"s"}""".fromJson[EventsSubscriptions.Params].isLeft)
+    assert(Json.Obj("subscriptionId" -> Json.Str("s")).as[EventsSubscriptions.Params].isLeft)
+    assertEquals(Json.Obj().as[EventsSubscriptions.Params], Right(EventsSubscriptions.Params()))
+    val listed: EventsSubscriptions.Result = Chunk(
+      EventsSubscriptions.Subscription("s", "stream", "nonce", SubscriptionScope.Session(sessionId), 42L)
+    )
+    assertWire(
+      listed,
+      s"""[{"subscriptionId":"s","streamId":"stream","nonce":"nonce","scope":{"kind":"session","sessionId":${sessionId.toJson}},"startSequence":42}]"""
+    )
+    assertEquals("[]".fromJson[EventsSubscriptions.Result], Right(Chunk.empty))
+  }
+
   test("event subscription codecs preserve nonce, pending versus confirmed, revisions and strict params") {
     val session = EventSession(sessionId, Chunk(agentId), 1L, Some(head), 42L)
     val message = Message(MessageData(agentId, None, Instant.EPOCH, MessagePayload.User("hello")))
@@ -201,7 +216,7 @@ final class YallmoProtocolSuite extends FunSuite {
     val baseline =
       EventsSubscribe.Result("subscription", "stream", "nonce", 40L, Chunk(snapshot), Chunk(session), Chunk(pending))
     assertEquals(baseline.toJson.fromJson[EventsSubscribe.Result], Right(baseline))
-    assertWire(EventsSubscribe.Params("nonce"), """{"nonce":"nonce","scope":{"kind":"all"}}""")
+    assertWire(EventsSubscribe.Params("nonce"), """{"nonce":"nonce","scope":{"kind":"inventory"}}""")
     assertWire(EventsUnsubscribe.Params("subscription"), """{"subscriptionId":"subscription"}""")
     assert("""{"nonce":"n","history":[]}""".fromJson[EventsSubscribe.Params].isLeft)
     assert("""{"subscriptionId":"s","all":true}""".fromJson[EventsUnsubscribe.Params].isLeft)
@@ -330,6 +345,27 @@ final class YallmoProtocolSuite extends FunSuite {
     assert("""{"clientName":"repl","userId":" "}""".fromJson[Initialize.Params].isLeft)
   }
 
+  test(
+    "Sessions retains the inventory wire kind as the safe default scope and metadata replies cannot contain transcripts"
+  ) {
+    assertWire[SubscriptionScope](SubscriptionScope.Sessions(), """{"kind":"inventory"}""")
+    assertEquals(SubscriptionScope.Sessions().domain, fmgp.yallmo.orchestration.EventScope.Sessions)
+    assertEquals(
+      """{"nonce":"default"}""".fromJson[EventsSubscribe.Params],
+      Right(EventsSubscribe.Params("default", SubscriptionScope.Sessions()))
+    )
+    assertWire(EventsSubscribe.Params("inventory"), """{"nonce":"inventory","scope":{"kind":"inventory"}}""")
+    assertWire(EventsSubscribe.Params("graph", SubscriptionScope.All()), """{"nonce":"graph","scope":{"kind":"all"}}""")
+    assert("""{"kind":"inventory","sessionId":"s1"}""".fromJson[SubscriptionScope].isLeft)
+    val state = SessionState(sessionId, List(agentId), 10000L, Some(head))
+    assertWire(state, s"""{"id":"s1","agentIds":["agent1"],"messageCount":10000,"head":"${MessageId.value(head)}"}""")
+    assert(!state.toJson.contains("messages"))
+    assertWire(SessionsState.Params(sessionId), """{"sessionId":"s1"}""")
+    val page = MessagesAncestors.Result(Chunk.empty, Some(head))
+    assertEquals(page.toJson.fromJson[MessagesAncestors.Result], Right(page))
+    assert("""{"head":"bad","all":true}""".fromJson[MessagesAncestors.Params].isLeft)
+  }
+
   test("parameterless queries use an empty object, not an invented tagged command") {
     val request = JsonRpc.Request(Json.Str("r2"), SessionsList.method, Empty())
     assertWire(request, """{"id":"r2","method":"sessions.list","params":{},"jsonrpc":"2.0"}""")
@@ -431,9 +467,8 @@ final class YallmoProtocolSuite extends FunSuite {
     val message =
       Message(MessageData(agentId, Some(head), Instant.parse("2026-10-23T12:00:00Z"), MessagePayload.Assistant("Hi")))
     val outcome: TurnOutcome = TurnOutcome.Succeeded(
-      SessionSnapshot(sessionId, Chunk(agentId), Chunk(MessageSnapshot.from(message))),
-      AgentResult(agentId, "Hi"),
-      Chunk(MessageSnapshot.from(message))
+      SessionState.from(SessionSnapshot(sessionId, Chunk(agentId), Chunk(MessageSnapshot.from(message)))),
+      AgentResult(agentId, "Hi")
     )
     val encoded = JsonRpc.Success(Json.Str("r3"), outcome).toJson
     val decoded = encoded.fromJson[JsonRpc.Success[TurnOutcome]].fold(fail(_), identity)
@@ -441,13 +476,13 @@ final class YallmoProtocolSuite extends FunSuite {
     assert(encoded.contains("\"status\":\"succeeded\""))
     assert(!encoded.contains("Succeeded"))
     assert(!encoded.contains("\"error\":"))
-    val snapshot = s"""{"id":"${MessageId.value(message.id)}","agentId":"agent1","parentId":"${MessageId.value(
-        head
-      )}","timestamp":"2026-10-23T12:00:00Z","role":"assistant","content":"Hi","blobIds":[]}"""
     assertEquals(
       encoded,
-      s"""{"id":"r3","result":{"status":"succeeded","session":{"id":"s1","agentIds":["agent1"],"messages":[$snapshot]},"result":{"agentId":"agent1","text":"Hi"},"newMessages":[$snapshot]},"jsonrpc":"2.0"}"""
+      s"""{"id":"r3","result":{"status":"succeeded","session":{"id":"s1","agentIds":["agent1"],"messageCount":1,"head":"${MessageId
+          .value(message.id)}"},"result":{"agentId":"agent1","text":"Hi"}},"jsonrpc":"2.0"}"""
     )
+    assert(!encoded.contains("\"messages\""))
+    assert(!encoded.contains("newMessages"))
     assert(!encoded.contains("runId"))
     assert(!encoded.contains("commandId"))
   }
@@ -469,7 +504,7 @@ final class YallmoProtocolSuite extends FunSuite {
       )
       val withSnapshot: TurnOutcome = TurnOutcome.Failed(
         acceptance,
-        Some(SessionSnapshot(sessionId, Chunk(agentId), Chunk.empty)),
+        Some(SessionSnapshot(sessionId, Chunk(agentId), Chunk.empty)).map(SessionState.from),
         ApplicationError("execution_failed", "Execution failed")
       )
       assertEquals(withSnapshot.toJson.fromJson[TurnOutcome], Right(withSnapshot))

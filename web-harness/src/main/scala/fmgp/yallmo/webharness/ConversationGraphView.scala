@@ -4,7 +4,7 @@ import com.raquo.laminar.api.L.*
 import fmgp.yallmo.model.{AgentId, MessageId}
 import fmgp.yallmo.orchestration.{SessionId, SessionSummary}
 import fmgp.yallmo.server.protocol.YallmoProtocol.MessageSnapshot
-import fmgp.yallmo.server.protocol.YallmoProtocol.{SessionSnapshot, SubscriptionScope}
+import fmgp.yallmo.server.protocol.YallmoProtocol.{SessionState, SubscriptionScope}
 import org.scalajs.dom
 import scala.concurrent.ExecutionContext.Implicits.global
 import scala.scalajs.js
@@ -70,7 +70,7 @@ private[webharness] object ConversationGraphView {
       updateSummaries: List[SessionSummary] => Unit,
       busy: Signal[Boolean],
       titles: ConversationTitleModel,
-      titleUpdates: EventStream[SessionSnapshot],
+      titleUpdates: EventStream[SessionState],
       editTitle: EventStream[Unit]
   ): HtmlElement = {
     var ready = false

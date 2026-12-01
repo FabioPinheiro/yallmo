@@ -1,6 +1,6 @@
 package fmgp.yallmo.server
 
-import fmgp.yallmo.model.{AgentId, BlobId}
+import fmgp.yallmo.model.{AgentId, BlobId, MessageId}
 import fmgp.yallmo.orchestration.{SessionId, SessionSummary}
 import fmgp.yallmo.server.jsonrpc.JsonRpc
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
@@ -24,7 +24,7 @@ trait OrchestratorClient {
     ZIO.fail(OrchestratorClient.Error.Remote(JsonRpc.Error.MethodNotFound))
 
   /** Optional title-only mutation; None resets the title without changing the session ID. */
-  def renameSession(params: SessionsRename.Params): IO[OrchestratorClient.Error, SessionSnapshot] = {
+  def renameSession(params: SessionsRename.Params): IO[OrchestratorClient.Error, SessionState] = {
     val _ = params
     ZIO.fail(OrchestratorClient.Error.Remote(JsonRpc.Error.MethodNotFound))
   }
@@ -55,7 +55,20 @@ trait OrchestratorClient {
     ZIO.fail(OrchestratorClient.Error.Remote(JsonRpc.Error.MethodNotFound))
 
   def listSessions: IO[OrchestratorClient.Error, Chunk[SessionSummary]]
+  def sessionState(id: SessionId): IO[OrchestratorClient.Error, SessionState] = {
+    val _ = id
+    ZIO.fail(OrchestratorClient.Error.Remote(JsonRpc.Error.MethodNotFound))
+  }
   def loadSession(id: SessionId): IO[OrchestratorClient.Error, SessionSnapshot]
+
+  /** Explicit immutable ancestry read. Stops before an already known head; does not execute or replay a turn. */
+  def readHistory(
+      head: MessageId,
+      stopBefore: Option[MessageId] = None
+  ): IO[OrchestratorClient.Error, Chunk[MessageSnapshot]] = {
+    val _ = (head, stopBefore)
+    ZIO.fail(OrchestratorClient.Error.Remote(JsonRpc.Error.MethodNotFound))
+  }
   def listMessages: IO[OrchestratorClient.Error, Chunk[MessageSnapshot]]
   def listAgentIds: IO[OrchestratorClient.Error, Chunk[AgentId]]
   def listBlobIds: IO[OrchestratorClient.Error, Chunk[BlobId]]

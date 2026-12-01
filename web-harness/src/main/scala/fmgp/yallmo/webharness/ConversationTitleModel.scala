@@ -21,7 +21,7 @@ private[webharness] final case class ConversationTitleDraft(
 /** Application-owned title editing shared by Chat and Graph. No view owns the mutation's lifetime. */
 private[webharness] final class ConversationTitleModel(
     client: OrchestratorWSClient,
-    updated: SessionSnapshot => Unit,
+    updated: SessionState => Unit,
     notify: UiNotice => Unit
 )(using ExecutionContext) {
   val enabled = Var(false)
@@ -116,7 +116,7 @@ private[webharness] final class ConversationTitleModel(
     drafts.now().get(id).filter(draft => enabled.now() && !draft.saving).foreach { _ =>
       val connection = client.connectionVersion
       edit(id)(_.copy(saving = true))
-      client.session(id.value).onComplete {
+      client.sessionState(id).onComplete {
         case Success(snapshot) if connected && connection == client.connectionVersion =>
           updated(snapshot)
           edit(id)(

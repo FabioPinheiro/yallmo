@@ -1,6 +1,6 @@
 package fmgp.yallmo.server
 
-import fmgp.yallmo.model.{AgentId, BlobId, UserId}
+import fmgp.yallmo.model.{AgentId, BlobId, MessageId, UserId}
 import fmgp.yallmo.orchestration.{SessionId, SessionSummary}
 import fmgp.yallmo.server.OrchestratorClient.Error
 import fmgp.yallmo.server.jsonrpc.JsonRpc
@@ -59,7 +59,7 @@ final class OrchestratorWSClient private (
       TurnSubmit.Params(target, agentId, task, actingAgentId, expectedHead, resetContinuation)
     )
 
-  override def renameSession(params: SessionsRename.Params): IO[Error, SessionSnapshot] =
+  override def renameSession(params: SessionsRename.Params): IO[Error, SessionState] =
     request(SessionsRename.method, params)
 
   override def submitBranch(params: BranchesSubmit.Params): IO[Error, BranchOutcome] =
@@ -79,8 +79,43 @@ final class OrchestratorWSClient private (
   override def cancelProviderLogin(params: ProvidersLoginCancel.Params): IO[Error, Empty] =
     request(ProvidersLoginCancel.method, params)
   override def listSessions: IO[Error, Chunk[SessionSummary]] = request(SessionsList.method, Empty())
+  override def sessionState(id: SessionId): IO[Error, SessionState] =
+    request(SessionsState.method, SessionsState.Params(id))
   override def loadSession(id: SessionId): IO[Error, SessionSnapshot] =
-    request(SessionsGet.method, SessionsGet.Params(id))
+    request[SessionsGet.Params, SessionSnapshot](SessionsGet.method, SessionsGet.Params(id)).flatMap(snapshot =>
+      snapshot.historyHead.fold[IO[Error, SessionSnapshot]](ZIO.succeed(snapshot))(head =>
+        readHistory(head).map(messages => snapshot.copy(messages = messages, historyHead = None))
+      )
+    )
+
+  override def readHistory(head: MessageId, stopBefore: Option[MessageId] = None): IO[Error, Chunk[MessageSnapshot]] = {
+    def read(
+        next: MessageId,
+        accumulated: List[MessageSnapshot],
+        seen: Set[MessageId]
+    ): IO[Error, Chunk[MessageSnapshot]] =
+      if stopBefore.contains(next) then ZIO.succeed(Chunk.fromIterable(accumulated))
+      else if seen.contains(next) then ZIO.fail(Error.InvalidResponse)
+      else
+        request[MessagesAncestors.Params, MessagesAncestors.Result](
+          MessagesAncestors.method,
+          MessagesAncestors.Params(next, stopBefore)
+        )
+          .flatMap { page =>
+            val messages = page.messages.toList
+            val valid = messages.nonEmpty && messages.size <= MessagesAncestors.MaxMessages &&
+              messages.map(_.id).distinct.size == messages.size && messages.forall(m => !seen.contains(m.id)) && RpcWire
+                .size(page.toJson) <= MessagesAncestors.MaxBytes && messages.last.id == next &&
+              messages.sliding(2).forall(pair => pair.size < 2 || pair.last.parentId.contains(pair.head.id)) &&
+              page.next == messages.head.parentId.filterNot(stopBefore.contains)
+            if !valid then ZIO.fail(Error.InvalidResponse)
+            else
+              page.next.fold[IO[Error, Chunk[MessageSnapshot]]](
+                ZIO.succeed(Chunk.fromIterable(messages ::: accumulated))
+              )(id => read(id, messages ::: accumulated, seen ++ messages.map(_.id)))
+          }
+    read(head, Nil, Set.empty)
+  }
   override def listMessages: IO[Error, Chunk[MessageSnapshot]] = request(MessagesList.method, Empty())
   override def listAgentIds: IO[Error, Chunk[AgentId]] = request(AgentsList.method, Empty())
   def listSkills: IO[Error, SkillsList.Result] = request(SkillsList.method, Empty())
@@ -93,7 +128,9 @@ final class OrchestratorWSClient private (
   override def readBlob(id: BlobId, offset: Long, maxBytes: Int): IO[Error, BlobsRead.Result] =
     request(BlobsRead.method, BlobsRead.Params(id, offset, maxBytes))
 
-  /** Registers local demultiplexing before sending, so notification-before-response is safe. One feed per socket. */
+  /** Registers local demultiplexing before sending, so notification-before-response is safe. Up to eight independently
+    * ordered feeds per socket.
+    */
   def subscribeEvents(
       nonce: String,
       scope: SubscriptionScope = SubscriptionScope.All()
@@ -104,16 +141,30 @@ final class OrchestratorWSClient private (
         _ <- state
           .modify { current =>
             if current.closed then (Left(Error.Disconnected), current)
-            else if current.events.nonEmpty || current.retiredNonces.contains(nonce) then
-              (Left(Error.TooManyPendingRequests), current)
-            else (Right(()), current.copy(events = Some(inbox)))
+            else if current.events.size >= MaxSubscriptions || current.events.contains(nonce) || current.retiredNonces
+                .contains(nonce)
+            then (Left(Error.TooManyPendingRequests), current)
+            else (Right(()), current.copy(events = current.events.updated(nonce, inbox)))
           }
           .flatMap(ZIO.fromEither)
         result <- restore(for {
-          result <- request[EventsSubscribe.Params, EventsSubscribe.Result](
+          initial <- request[EventsSubscribe.Params, EventsSubscribe.Result](
             EventsSubscribe.method,
             EventsSubscribe.Params(nonce, scope)
           )
+          result <-
+            if initial.historyDeferred then {
+              if !scope
+                  .isInstanceOf[SubscriptionScope.Session] || initial.sessions.size != 1 || initial.messages.nonEmpty
+              then ZIO.fail(Error.InvalidResponse)
+              else
+                ZIO
+                  .fromOption(initial.sessions.head.head)
+                  .orElseFail(Error.InvalidResponse)
+                  .flatMap(head =>
+                    readHistory(head).map(messages => initial.copy(messages = messages, historyDeferred = false))
+                  )
+            } else ZIO.succeed(initial)
           _ <- ZIO
             .fail(Error.InvalidResponse)
             .unless(
@@ -130,31 +181,39 @@ final class OrchestratorWSClient private (
     */
   def nextEventUpdate: IO[Error, EventsUpdate.Params] =
     state.get
-      .flatMap(current => ZIO.fromOption(current.events).orElseFail(Error.Disconnected))
-      .flatMap(_.take)
-      .tapError {
-        case Error.InvalidResponse => close
-        case _                     => ZIO.unit
+      .flatMap { current =>
+        if current.events.isEmpty then ZIO.fail(Error.Disconnected)
+        else if current.events.size != 1 then ZIO.fail(Error.InvalidResponse)
+        else current.events.values.head.take
       }
+      .tapError { case Error.InvalidResponse => close; case _ => ZIO.unit }
+
+  def nextEventUpdate(subscriptionId: String): IO[Error, EventsUpdate.Params] =
+    for {
+      inboxes <- state.get.map(_.events.values.toList)
+      matches <- ZIO.filter(inboxes)(_.baseline.get.map(_.exists(_.subscriptionId == subscriptionId)))
+      inbox <- ZIO.fromOption(matches.headOption).orElseFail(Error.Disconnected)
+      event <- inbox.take.tapError { case Error.InvalidResponse => close; case _ => ZIO.unit }
+    } yield event
+
+  /** Query the server's connection-owned registry without changing local event inboxes or consuming events. */
+  def listEventSubscriptions: IO[Error, EventsSubscriptions.Result] =
+    request(EventsSubscriptions.method, EventsSubscriptions.Params())
 
   def unsubscribeEvents(subscriptionId: String): IO[Error, Unit] =
     ZIO.uninterruptibleMask { restore =>
       for {
-        events <- state.get.map(_.events)
-        current <- ZIO.foreach(events)(inbox => inbox.baseline.get.map(baseline => inbox -> baseline))
-        previous <- state.modify { state =>
-          val matches = current.exists { (inbox, baseline) =>
-            state.events.contains(inbox) && baseline.exists(_.subscriptionId == subscriptionId)
-          }
-          if matches then
-            (
-              state.events,
-              state.copy(
-                events = None,
-                retiredNonces = (state.events.map(_.nonce).toList ++ state.retiredNonces).take(MaxRetiredNonces)
-              )
+        inboxes <- state.get.map(_.events.values.toList)
+        matching <- ZIO.filter(inboxes)(_.baseline.get.map(_.exists(_.subscriptionId == subscriptionId)))
+        previous <- state.modify { current =>
+          val removed = matching.filter(inbox => current.events.get(inbox.nonce).contains(inbox))
+          (
+            removed,
+            current.copy(
+              events = current.events -- removed.map(_.nonce),
+              retiredNonces = (removed.map(_.nonce) ++ current.retiredNonces).take(MaxRetiredNonces)
             )
-          else (None, state)
+          )
         }
         _ <- ZIO.foreachDiscard(previous)(_.fail(Error.Disconnected))
         _ <- restore(
@@ -216,6 +275,7 @@ final class OrchestratorWSClient private (
 }
 
 object OrchestratorWSClient {
+  private val MaxSubscriptions = 8
   private val MaxPendingRequests = 128
   private val MaxRetiredNonces = 128
   private val MaxEventUpdates = 128
@@ -269,7 +329,7 @@ object OrchestratorWSClient {
       nextId: Long = 1L,
       pending: Map[String, Promise[Error, Json]] = Map.empty,
       closed: Boolean = false,
-      events: Option[EventInbox] = None,
+      events: Map[String, EventInbox] = Map.empty,
       retiredNonces: List[String] = Nil
   )
 
@@ -399,8 +459,8 @@ object OrchestratorWSClient {
     state
       .modify(current =>
         (
-          (current.pending.values.toList, !current.closed, current.events),
-          current.copy(pending = Map.empty, closed = true, events = None)
+          (current.pending.values.toList, !current.closed, current.events.values.toList),
+          current.copy(pending = Map.empty, closed = true, events = Map.empty)
         )
       )
       .flatMap { (pending, wasOpen, events) =>
@@ -441,7 +501,7 @@ object OrchestratorWSClient {
       case Right(Some(event)) =>
         state.get
           .flatMap { current =>
-            current.events.filter(_.nonce == event.nonce) match {
+            current.events.get(event.nonce) match {
               case Some(inbox)                                         => inbox.offer(event, RpcWire.size(input).toLong)
               case None if current.retiredNonces.contains(event.nonce) => ZIO.unit
               case None                                                => ZIO.fail(Error.InvalidResponse)

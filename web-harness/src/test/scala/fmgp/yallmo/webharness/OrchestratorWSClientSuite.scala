@@ -5,7 +5,7 @@ import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 import fmgp.yallmo.model.UserId
 import fmgp.yallmo.model.{AgentId, BlobId, Message, MessageData, MessageId}
 import java.time.Instant
-import fmgp.yallmo.orchestration.{AgentTask, SessionId}
+import fmgp.yallmo.orchestration.{AgentTask, EventSession, SessionId}
 import zio.Chunk
 import fmgp.yallmo.server.jsonrpc.JsonRpc
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
@@ -291,7 +291,11 @@ final class OrchestratorWSClientSuite extends FunSuite {
       _ = assert(!turn.isCompleted, "turn must remain pending beyond a read timeout")
       _ = h.reply(
         turnRequest,
-        TurnOutcome.Failed(PromptAcceptance.NotAccepted, Some(snapshot), ApplicationError("test", "test")): TurnOutcome
+        TurnOutcome.Failed(
+          PromptAcceptance.NotAccepted,
+          Some(snapshot).map(SessionState.from),
+          ApplicationError("test", "test")
+        ): TurnOutcome
       )
       _ <- turn
     } yield {
@@ -490,6 +494,86 @@ final class OrchestratorWSClientSuite extends FunSuite {
       _ = h.sockets.last.events.message(JsonRpc.Notification(EventsUpdate.method, event.copy(sequence = 2)).toJson)
     } yield {
       assertEquals(observed.size, 1)
+      assert(!h.sockets.last.closed)
+      h.client.close()
+    }
+  }
+
+  test("deferred session baselines assemble immutable pages before completing and keep early events routed") {
+    val h = new Harness()
+    val id = SessionId.unsafe("paged")
+    val root = MessageSnapshot.from(Message(MessageData(AgentId("author"), None, Instant.EPOCH, Message.User("root"))))
+    val head = root.copy(id = MessageId.sha256("head"), parentId = Some(root.id), content = "head")
+    val observed = mutable.ArrayBuffer.empty[EventsUpdate.Params]
+    for {
+      _ <- h.initialize()
+      feed = h.client.subscribeEvents(event => { observed += event; () }, SubscriptionScope.Session(id))
+      subscribe <- h.awaitRequest(EventsSubscribe.method)
+      params = decode[EventsSubscribe.Params](subscribe.params.toJson)
+      _ = h.reply(
+        subscribe,
+        EventsSubscribe.Result(
+          "sub",
+          "stream",
+          params.nonce,
+          0L,
+          Nil,
+          List(EventSession(id, List(AgentId("author")), 2L, Some(head.id), 1L)),
+          Chunk.empty,
+          params.scope,
+          historyDeferred = true
+        )
+      )
+      newest <- h.awaitRequest(MessagesAncestors.method, 0)
+      _ = assertEquals(decode[MessagesAncestors.Params](newest.params.toJson).head, head.id)
+      event = EventsUpdate.Params("sub", "stream", params.nonce, 1L, EventChange.Confirmed("metadata", Nil, Nil))
+      _ = h.sockets.last.events.message(JsonRpc.Notification(EventsUpdate.method, event).toJson)
+      _ = h.reply(newest, MessagesAncestors.Result(Chunk(head), Some(root.id)))
+      oldest <- h.awaitRequest(MessagesAncestors.method, 1)
+      _ = assert(!feed.result.isCompleted)
+      _ = h.reply(oldest, MessagesAncestors.Result(Chunk(root), None))
+      baseline <- feed.result
+    } yield {
+      assertEquals(baseline.messages, List(root, head))
+      assert(!baseline.historyDeferred)
+      assertEquals(observed.toList, List(event))
+      h.client.close()
+    }
+  }
+
+  test("cancelling while history pages load unsubscribes immediately and does not request the next page") {
+    val h = new Harness()
+    val id = SessionId.unsafe("paged")
+    val root = MessageSnapshot.from(Message(MessageData(AgentId("author"), None, Instant.EPOCH, Message.User("root"))))
+    val head = root.copy(id = MessageId.sha256("head"), parentId = Some(root.id))
+    for {
+      _ <- h.initialize()
+      feed = h.client.subscribeEvents(_ => fail("retired callback"), SubscriptionScope.Session(id))
+      subscribe <- h.awaitRequest(EventsSubscribe.method)
+      params = decode[EventsSubscribe.Params](subscribe.params.toJson)
+      _ = h.reply(
+        subscribe,
+        EventsSubscribe.Result(
+          "sub",
+          "stream",
+          params.nonce,
+          0L,
+          Nil,
+          List(EventSession(id, Nil, 2L, Some(head.id), 1L)),
+          Chunk.empty,
+          params.scope,
+          historyDeferred = true
+        )
+      )
+      page <- h.awaitRequest(MessagesAncestors.method)
+      _ = feed.cancel()
+      unsubscribe <- h.awaitRequest(EventsUnsubscribe.method)
+      _ = h.reply(unsubscribe, Empty())
+      _ = h.reply(page, MessagesAncestors.Result(Chunk(head), Some(root.id)))
+      _ <- feed.result.failed
+    } yield {
+      assertEquals(h.sent.count(_.method == MessagesAncestors.method), 1)
+      assertEquals(h.sent.count(_.method == EventsUnsubscribe.method), 1)
       assert(!h.sockets.last.closed)
       h.client.close()
     }

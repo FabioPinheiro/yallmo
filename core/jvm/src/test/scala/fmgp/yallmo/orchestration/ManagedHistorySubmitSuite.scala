@@ -1719,6 +1719,62 @@ final class ManagedHistorySubmitSuite extends FunSuite {
       }
     }
 
+    for mode <- List("object-save", "pre-publication", "post-publication", "post-publication-reload") do
+      test(s"$backend: final checkpoint retries $mode failure even without further generated work") {
+        withStorage(backend) { storage =>
+          for {
+            publicationAttempts <- Ref.make(0)
+            objectAttempts <- Ref.make(0)
+            failedReads <- Ref.make(0)
+            probe = new StorageProbe(storage) {
+              override def putMessage(message: Message): IO[YallmoError, Message] =
+                objectAttempts.getAndUpdate(_ + 1).flatMap { attempt =>
+                  if mode == "object-save" && attempt == 0 then ZIO.fail(failure)
+                  else super.putMessage(message)
+                }
+              override def compareAndSetSessionHead(
+                  id: SessionId,
+                  old: Option[MessageId],
+                  next: Option[MessageId]
+              ): IO[YallmoError, Session] = publicationAttempts.getAndUpdate(_ + 1).flatMap { attempt =>
+                if attempt != 0 || mode == "object-save" then super.compareAndSetSessionHead(id, old, next)
+                else if mode == "pre-publication" then ZIO.fail(failure)
+                else
+                  super.compareAndSetSessionHead(id, old, next) *>
+                    // Fail both StorageEvents' and the producer's recovery read in this variant.
+                    failedReads.set(if mode == "post-publication-reload" then 2 else 0) *> ZIO.fail(failure)
+              }
+              override def loadSession(id: SessionId): IO[YallmoError, Session] =
+                failedReads.modify(remaining => (remaining > 0, (remaining - 1).max(0))).flatMap {
+                  case true  => ZIO.fail(failure)
+                  case false => super.loadSession(id)
+                }
+            }
+            orchestrator <- make(probe)
+            execution = new AgentExecution[Any] {
+              val agentId = ManagedHistorySubmitSuite.this.agentId
+              private[orchestration] def run(task: AgentTask, history: ManagedHistory) =
+                history
+                  .append(Chunk(MessagePayload.Assistant("only generated message")))
+                  .as(AgentTurnResult(AgentResult(agentId, "done"), RunContext()))
+            }
+            turn <- orchestrator.submit(sessionId, userId, AgentTask("final retry"), execution)
+            attempts <- publicationAttempts.get
+            objects <- objectAttempts.get
+            saved <- storage.loadSession(sessionId)
+            inventory <- storage.listMessages
+          } yield {
+            assertEquals(attempts, if mode == "object-save" then 1 else 2)
+            assertEquals(objects, if mode == "object-save" then 2 else 1)
+            assertEquals(turn.session, saved)
+            assertEquals(saved.messages.size, 2)
+            assertEquals(saved.messages.last.payload, MessagePayload.Assistant("only generated message"))
+            assertEquals(inventory.map(_.id).toSet, saved.messages.map(_.id).toSet)
+            assertEquals(inventory.size, 2)
+          }
+        }
+      }
+
     for mode <- List("pre-object", "post-object", "post-session", "post-session-reload") do {
       test(s"$backend: $mode failure retries exact identified objects without duplication") {
         withStorage(backend) { storage =>

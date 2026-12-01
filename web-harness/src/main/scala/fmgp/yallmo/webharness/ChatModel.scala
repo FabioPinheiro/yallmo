@@ -2,7 +2,7 @@ package fmgp.yallmo.webharness
 
 import com.raquo.laminar.api.L.{EventBus, Var}
 import fmgp.yallmo.model.{AgentId, MessageId}
-import fmgp.yallmo.orchestration.{AgentTask, SessionId, SessionSummary}
+import fmgp.yallmo.orchestration.{AgentTask, EventSession, SessionId, SessionSummary}
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import scala.concurrent.ExecutionContext
 import scala.util.{Failure, Success, Try}
@@ -14,6 +14,7 @@ private[webharness] final case class ChatConversation(
     newSubmitted: Boolean = false,
     nameCollision: Boolean = false,
     terminalHead: Option[MessageId] = None,
+    publicationPending: Boolean = false,
     name: Option[SessionId] = None,
     draft: String = "",
     draftVersion: Long = 0L,
@@ -92,7 +93,8 @@ private[webharness] final class ChatModel(
   val voiceInsertions = new EventBus[VoiceInsertion]
   val completedReplies = new EventBus[CompletedChatReply]
   private var initializedIdentity = Option.empty[AgentId]
-  private var listVersion = 0L
+  private var inventory = Option.empty[SessionInventoryFeed]
+  private var summaryRevisions = Map.empty[SessionId, Long]
   private var liveSummaries = Map.empty[SessionId, SessionSummary]
   private var mounted = false
   private var visible = true
@@ -105,6 +107,14 @@ private[webharness] final class ChatModel(
   private var recoveryReading = false
   private var recoveryFailures = 0
   private var cancelRecovery = Option.empty[() => Unit]
+  private var cancelPublication = Option.empty[() => Unit]
+  private var publicationVersion = 0L
+
+  private def stopPublicationRead(): Unit = {
+    publicationVersion += 1
+    cancelPublication.foreach(_())
+    cancelPublication = None
+  }
 
   private def stopRecoveryRead(): Unit = {
     recoveryVersion += 1
@@ -114,6 +124,7 @@ private[webharness] final class ChatModel(
   }
 
   private def retire(): Unit = {
+    stopPublicationRead()
     val previous = feed
     feed = None
     previous.foreach(_.stop())
@@ -135,10 +146,11 @@ private[webharness] final class ChatModel(
     inventoryEnabled = true
     if connected then { refreshList(); attach() }
   }
-  def leave(): Unit = { mounted = false; inventoryEnabled = false; listVersion += 1; retire() }
+  def leave(): Unit = { mounted = false; inventoryEnabled = false; stopInventory(); retire() }
   def visibilityChanged(value: Boolean): Unit = if visible != value then {
     visible = value
-    if visible then attach() else { listVersion += 1; retire() }
+    if visible then { refreshList(); attach() }
+    else { stopInventory(); retire() }
   }
 
   private def attach(reviewed: Boolean = false): Unit = if mounted && visible && connected && feed.isEmpty then {
@@ -160,16 +172,21 @@ private[webharness] final class ChatModel(
           val collision = c.creating && !c.newSubmitted && value.snapshot.nonEmpty
           val converged = c.terminalHead.exists(head => value.snapshot.exists(_.messages.exists(_.id == head))) ||
             (value.baseline && !value.loading && value.error.isEmpty && value.snapshot.nonEmpty && terminalAtSubscribe == c.terminalHead)
+          val reconciled = c.publicationPending && (c.terminalHead.isEmpty || converged) &&
+            !value.loading && value.error.isEmpty && value.pending.isEmpty
           c.copy(
             snapshot = if collision then c.snapshot else value.snapshot.orElse(c.snapshot),
             creating = c.creating && !(c.newSubmitted && value.snapshot.nonEmpty),
             nameCollision = collision,
             terminalHead = if converged then None else c.terminalHead,
+            publicationPending = c.publicationPending && !reconciled,
             serverPending = if collision then Nil else value.pending,
             loading = value.loading,
             feedReady = !value.loading && value.error.isEmpty,
             reloadRequired =
-              if value.error.nonEmpty then true else if c.loading && !value.loading then false else c.reloadRequired,
+              if value.error.nonEmpty then true
+              else if reconciled || (c.loading && !value.loading) then false
+              else c.reloadRequired,
             reviewRequired =
               if reviewed && c.loading && !value.loading && value.error.isEmpty then false else c.reviewRequired,
             notice = if collision then
@@ -177,12 +194,20 @@ private[webharness] final class ChatModel(
             else value.error.getOrElse(c.notice)
           )
         }
+        if !state.now().conversations(feedOwner).publicationPending then stopPublicationRead()
         value.snapshot.foreach { snapshot =>
-          val summary =
-            SessionSummary(snapshot.id, snapshot.messages.size.toLong, snapshot.agentIds, snapshot.meta, snapshot.info)
-          liveSummaries += snapshot.id -> summary
-          state.update(s =>
-            s.copy(sessions = SessionPresentation.sorted(s.sessions.filterNot(_.id == snapshot.id) :+ summary))
+          mergeSummaries(
+            List(
+              EventSession(
+                snapshot.id,
+                snapshot.agentIds,
+                snapshot.messages.size.toLong,
+                snapshot.messages.lastOption.map(_.id),
+                value.revision,
+                meta = snapshot.meta,
+                info = snapshot.info
+              )
+            )
           )
         }
       }
@@ -198,6 +223,9 @@ private[webharness] final class ChatModel(
   def configure(info: Initialize.Result, refreshSessions: Boolean = true): Unit = {
     val wasConnected = connected
     stopRecoveryRead()
+    stopInventory()
+    summaryRevisions = Map.empty
+    liveSummaries = Map.empty
     connectionInfo = Some(info)
     connected = true
     if wasConnected then retire()
@@ -220,12 +248,13 @@ private[webharness] final class ChatModel(
   def disable(): Unit = {
     connected = false
     stopRecoveryRead()
-    listVersion += 1
+    stopInventory()
     retire()
     state.update(_.copy(enabled = false))
   }
 
   def refresh(): Unit = {
+    stopInventory()
     refreshList()
     reload()
   }
@@ -233,26 +262,56 @@ private[webharness] final class ChatModel(
   /** Inventory-only update from the graph snapshot; never reload an active transcript or change its draft/continuation.
     */
   def updateSummaries(summaries: List[SessionSummary]): Unit = {
-    listVersion += 1
     liveSummaries = Map.empty
+    summaryRevisions = Map.empty
     state.update(_.copy(sessions = SessionPresentation.sorted(summaries), listError = ""))
   }
 
-  private def refreshList(): Unit = if inventoryEnabled && mounted && visible && connected then {
-    listVersion += 1
-    val version = listVersion
-    liveSummaries = Map.empty
-    client.sessions().onComplete {
-      case Success(sessions) if version == listVersion =>
-        val inventory = SessionPresentation.sorted((sessions.map(s => s.id -> s).toMap ++ liveSummaries).values.toList)
-        state.update(_.copy(sessions = inventory, listError = ""))
-      case Failure(error) if version == listVersion => state.update(_.copy(listError = error.getMessage))
-      case _                                        => ()
+  private def stopInventory(): Unit = {
+    inventory.foreach(_.stop())
+    inventory = None
+  }
+
+  private def mergeSummaries(updates: List[EventSession]): Unit = {
+    updates.foreach { update =>
+      if summaryRevisions.get(update.id).forall(_ <= update.revision) then {
+        summaryRevisions += update.id -> update.revision
+        val next = SessionSummary(update.id, update.messageCount, update.agentIds, update.meta, update.info)
+        // A title acknowledgement may be ahead of an older live metadata revision.
+        val selected = liveSummaries.get(update.id) match {
+          case Some(own) if own.meta.fold(0L)(_.revision) > next.meta.fold(0L)(_.revision) =>
+            next.copy(meta = own.meta, info = own.info)
+          case _ => next
+        }
+        liveSummaries += update.id -> selected
+      }
     }
+    state.update(s =>
+      s.copy(
+        sessions = SessionPresentation.sorted(
+          (s.sessions.map(summary => summary.id -> summary).toMap ++ liveSummaries).values.toList
+        ),
+        listError = ""
+      )
+    )
+  }
+
+  private def refreshList(): Unit = if inventoryEnabled && mounted && visible && connected && inventory.isEmpty then {
+    var initial = true
+    val next = new SessionInventoryFeed(
+      callback => client.subscribeEvents(callback, SubscriptionScope.Sessions()),
+      updates => {
+        if initial then { state.update(_.copy(sessions = Nil)); initial = false }
+        mergeSummaries(updates)
+      },
+      error => state.update(_.copy(listError = error))
+    )
+    inventory = Some(next)
+    next.start()
   }
 
   /** Merge metadata only: a rename response must not replace newer transcript, pending-work or composer state. */
-  def acceptTitleInfo(snapshot: SessionSnapshot): Unit = {
+  def acceptTitleInfo(snapshot: SessionState): Unit = {
     val id = snapshot.id.value
     def newer(meta: Option[fmgp.yallmo.orchestration.SessionMetadata]): Boolean =
       snapshot.meta.fold(0L)(_.revision) >= meta.fold(0L)(_.revision)
@@ -268,7 +327,7 @@ private[webharness] final class ChatModel(
         case Some(value) if newer(value.meta) => value.copy(meta = snapshot.meta, info = snapshot.info)
         case Some(value)                      => value
         case None                             =>
-          SessionSummary(snapshot.id, snapshot.messages.size.toLong, snapshot.agentIds, snapshot.meta, snapshot.info)
+          snapshot.summary
       }
       liveSummaries += snapshot.id -> summary
       s.copy(
@@ -497,7 +556,6 @@ private[webharness] final class ChatModel(
     notify(UiNotice(notice, if succeeded then "info" else "warn"))
     // Recover canonical history, never a result snapshot or an auto-read/replayed completion event.
     if state.now().active == pending.conversation then { retire(); attach() }
-    refreshList()
   }
 
   private def complete(id: String, params: TurnSubmit.Params, result: Try[TurnOutcome]): Unit = {
@@ -505,9 +563,8 @@ private[webharness] final class ChatModel(
     val conversation = state.now().conversations(id)
     val recoveryDraft = if conversation.draft.isEmpty then params.task.prompt else conversation.draft
     val outcome = result match {
-      case Success(TurnOutcome.Succeeded(snapshot, _, _)) =>
-        val head = snapshot.messages.lastOption
-          .map(_.id)
+      case Success(TurnOutcome.Succeeded(snapshot, _)) =>
+        val head = snapshot.head
           .filterNot(id => conversation.snapshot.exists(_.messages.exists(_.id == id)))
         conversation.copy(creating = false, terminalHead = head)
       case Success(TurnOutcome.Failed(acceptance, _, error)) =>
@@ -555,21 +612,39 @@ private[webharness] final class ChatModel(
     val updated = outcome.copy(
       feedReady = outcome.feedReady && succeeded && !reconcilePublication,
       serverPending = if succeeded then outcome.serverPending else Nil,
-      reloadRequired = outcome.reloadRequired || !outcome.feedReady || reconcilePublication
+      reloadRequired = outcome.reloadRequired || !outcome.feedReady || reconcilePublication,
+      publicationPending = reconcilePublication
     )
     if !succeeded && feedOwner == id then retire()
     state.update(s => s.copy(pending = None, conversations = s.conversations.updated(id, updated)))
-    // Reconcile lagging heads and stored-but-unpublished observations, even when a failed CAS kept the old head.
-    // This is one fresh read baseline, never authoring replay or terminal transcript replacement.
+    // Give the ordered live feed time to catch up with the independently delivered reply. Only a genuinely
+    // stalled/unpublished outcome needs one fresh baseline; normal reply-before-event ordering must not reload history.
     if reconcilePublication && state.now().active == id && mounted && visible && connected then {
-      retire()
-      attach()
+      stopPublicationRead()
+      val version = publicationVersion
+      cancelPublication = Some(
+        schedule(
+          2000,
+          () => {
+            if version == publicationVersion then {
+              cancelPublication = None
+              if state
+                  .now()
+                  .active == id && state.now().conversations(id).publicationPending && mounted && visible && connected
+              then {
+                retire()
+                attach()
+              }
+            }
+          }
+        )
+      )
     }
     result match {
-      case Success(TurnOutcome.Succeeded(_, answer, _)) =>
+      case Success(TurnOutcome.Succeeded(_, answer)) =>
         completedReplies.emit(CompletedChatReply(id, answer.text))
       case _ => ()
     }
-    refreshList()
+    // Inventory is independently subscribed: terminal replies never refetch session lists or history.
   }
 }

@@ -83,6 +83,44 @@ final class OrchestratorWebSocketSuite extends FunSuite {
     })
   }
 
+  test("JVM client lists only its socket's active subscriptions without consuming events") {
+    run(ZIO.scoped(for {
+      backend <- live
+      master = backend.application.master
+      port <- fmgp.yallmo.server.TestWebSession.start(backend)
+      client <- fmgp.yallmo.server.TestWebSession.connect(s"ws://127.0.0.1:$port/rpc")
+      other <- fmgp.yallmo.server.TestWebSession.connect(s"ws://127.0.0.1:$port/rpc")
+      empty <- client.listEventSubscriptions
+      inventory <- client.subscribeEvents("sessions", SubscriptionScope.Sessions())
+      session <- client.subscribeEvents("chat", SubscriptionScope.Session(sessionId))
+      foreign <- other.subscribeEvents("other", SubscriptionScope.All())
+      _ <- master.createSession(sessionId, Chunk(author))
+      listed <- client.listEventSubscriptions
+      isolated <- other.listEventSubscriptions
+      event <- client.nextEventUpdate(session.subscriptionId)
+      _ <- client.unsubscribeEvents(session.subscriptionId)
+      remaining <- client.listEventSubscriptions
+      _ <- client.unsubscribeEvents(inventory.subscriptionId)
+      stopped <- client.listEventSubscriptions
+    } yield {
+      def descriptor(baseline: EventsSubscribe.Result): EventsSubscriptions.Subscription =
+        EventsSubscriptions.Subscription(
+          baseline.subscriptionId,
+          baseline.streamId,
+          baseline.nonce,
+          baseline.scope,
+          baseline.startSequence
+        )
+      assertEquals(empty, Chunk.empty)
+      assertEquals(listed, Chunk(descriptor(inventory), descriptor(session)).sortBy(_.subscriptionId))
+      assertEquals(isolated, Chunk(descriptor(foreign)))
+      assertEquals(event.subscriptionId, session.subscriptionId)
+      assertEquals(event.sequence, session.startSequence + 1)
+      assertEquals(remaining, Chunk(descriptor(inventory)))
+      assertEquals(stopped, Chunk.empty)
+    }))
+  }
+
   test("JVM scoped client waits before creation and ignores unrelated stream traffic without sequence gaps") {
     run(ZIO.scoped {
       for {
@@ -108,6 +146,96 @@ final class OrchestratorWebSocketSuite extends FunSuite {
         assertEquals(finalChange.sessions.map(_.id), Chunk(sessionId))
       }
     })
+  }
+
+  test("concurrent inventory and paged session history keep a small append proportional to the new message") {
+    run(ZIO.scoped(for {
+      backend <- live
+      master = backend.application.master
+      _ <- master.createSession(sessionId, Chunk(author))
+      _ <- ZIO.foreachDiscard(1 to 8)(index =>
+        master.append(sessionId, author, Chunk(MessagePayload.User(s"PRIVATE_HISTORY_$index" + "x" * 200000)))
+      )
+      port <- fmgp.yallmo.server.TestWebSession.start(backend)
+      client <- fmgp.yallmo.server.TestWebSession.connect(s"ws://127.0.0.1:$port/rpc")
+      inventory <- client.subscribeEvents("inventory", SubscriptionScope.Sessions())
+      baseline <- client.subscribeEvents("chat", SubscriptionScope.Session(sessionId))
+      loaded <- client.loadSession(sessionId)
+      saved <- master.append(sessionId, author, Chunk(MessagePayload.User("tiny new message")))
+      pending <- client.nextEventUpdate(baseline.subscriptionId)
+      confirmed <- client.nextEventUpdate(baseline.subscriptionId)
+      summary <- client.nextEventUpdate(inventory.subscriptionId)
+      title <- client.renameSession(SessionsRename.Params(sessionId, 0L, Some("Renamed")))
+      metadata <- client.sessionState(sessionId)
+      _ <- client.unsubscribeEvents(baseline.subscriptionId)
+      _ <- master.append(sessionId, author, Chunk(MessagePayload.User("inventory remains active")))
+      renameSummary <- client.nextEventUpdate(inventory.subscriptionId)
+      nextSummary <- client.nextEventUpdate(inventory.subscriptionId)
+    } yield {
+      assert(inventory.messages.isEmpty && inventory.pending.isEmpty)
+      assertEquals(inventory.sessions.head.messageCount, 8L)
+      assertEquals(baseline.messages.size, 8)
+      assertEquals(loaded.messages, baseline.messages)
+      assert(!baseline.historyDeferred) // Client assembles bounded pages before publishing the baseline.
+      assertEquals(pending.sequence, baseline.startSequence + 1)
+      assertEquals(confirmed.sequence, baseline.startSequence + 2)
+      val change = confirmed.change.asInstanceOf[EventChange.Confirmed]
+      assertEquals(change.messages.map(_.content), Chunk("tiny new message"))
+      assertEquals(change.sessions.head.head, saved.messages.lastOption.map(_.id))
+      assertEquals(change.sessions.head.messageCount, 9L)
+      val summaryChange = summary.change.asInstanceOf[EventChange.Confirmed]
+      assert(summaryChange.messages.isEmpty)
+      assertEquals(summaryChange.sessions.head.messageCount, 9L)
+      val wire = JsonRpc.Notification(EventsUpdate.method, confirmed).toJson
+      assert(RpcWire.size(wire) < 4096)
+      assert(!wire.contains("PRIVATE_HISTORY"))
+      assert(!title.toJson.contains("\"messages\""))
+      assertEquals(title.messageCount, 9L)
+      assertEquals(metadata, title)
+      assertEquals(title.info.flatMap(_.title), Some("Renamed"))
+      assert(renameSummary.change.asInstanceOf[EventChange.Confirmed].messages.isEmpty)
+      assertEquals(nextSummary.change.asInstanceOf[EventChange.Confirmed].sessions.head.messageCount, 10L)
+    }))
+  }
+
+  test("a single oversized observation logs payload-free diagnostics correlated with the WebSocket close") {
+    val overflows = new LinkedBlockingQueue[String]()
+    val closures = new LinkedBlockingQueue[String]()
+    val capture = ZLogger.default.map { line =>
+      if line.contains("Event subscription buffer overflow") then overflows.offer(line)
+      if line.contains("WebSocket closing status=1013") then closures.offer(line)
+      ()
+    }
+    def awaitLog(queue: LinkedBlockingQueue[String]): Task[String] = ZIO.attemptBlocking {
+      Option(queue.poll(5, TimeUnit.SECONDS)).getOrElse(throw new AssertionError("Missing overflow/closure log"))
+    }
+    run(ZIO.scoped(for {
+      _ <- MainServer.configureLogging(LogLevel.Info, capture).build
+      backend <- live
+      master = backend.application.master
+      _ <- master.createSession(sessionId, Chunk(author))
+      // Existing history fits the baseline. A separately oversized new message must still fail explicitly.
+      _ <- master.append(sessionId, author, Chunk(MessagePayload.User("PRIVATE_TRANSCRIPT" + "x" * 400000)))
+      port <- fmgp.yallmo.server.TestWebSession.start(backend)
+      client <- fmgp.yallmo.server.TestWebSession.connect(s"ws://127.0.0.1:$port/rpc")
+      baseline <- client.subscribeEvents("overflow-diagnostics", SubscriptionScope.Session(sessionId))
+      saved <- master.append(sessionId, author, Chunk(MessagePayload.User("NEW_PRIVATE" + "y" * 400000)))
+      overflow <- awaitLog(overflows)
+      closure <- awaitLog(closures)
+    } yield {
+      assertEquals(saved.messages.size, 2) // Subscription overflow must not reject reliable storage.
+      assert(overflow.contains("cause=event_too_large"))
+      assert(overflow.contains("eventType=pending"))
+      assert(overflow.contains("messageCount=1"))
+      assert(overflow.contains("sessionCount=0"))
+      assert(overflow.contains(s"subscriptionId=${baseline.subscriptionId}"))
+      assert(overflow.contains(s"streamId=${baseline.streamId}"))
+      assert(closure.contains(s"subscriptionId=${baseline.subscriptionId}"))
+      assert(closure.contains("connectionId="))
+      assert(closure.contains("reason=Event buffer overflow; reconnect and resubscribe"))
+      assert(!overflow.contains("PRIVATE_TRANSCRIPT"))
+      assert(!closure.contains("PRIVATE_TRANSCRIPT"))
+    }))
   }
 
   test("JVM graph demultiplexing accepts notification before subscribe response and interleaved request IDs") {

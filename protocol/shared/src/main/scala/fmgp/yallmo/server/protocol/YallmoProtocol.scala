@@ -75,7 +75,8 @@ object YallmoProtocol {
       agentIds: Seq[AgentId],
       messages: Seq[MessageSnapshot],
       meta: Option[SessionMetadata] = None,
-      info: Option[SessionInfo] = None
+      info: Option[SessionInfo] = None,
+      historyHead: Option[MessageId] = None
   ) derives JsonCodec
 
   object SessionSnapshot {
@@ -89,6 +90,42 @@ object YallmoProtocol {
       )
   }
 
+  /** Metadata and immutable head reference only. Mutation replies never carry a transcript. */
+  final case class SessionState(
+      id: SessionId,
+      agentIds: Seq[AgentId],
+      messageCount: Long,
+      head: Option[MessageId],
+      meta: Option[SessionMetadata] = None,
+      info: Option[SessionInfo] = None
+  ) derives JsonCodec {
+    def summary: SessionSummary = SessionSummary(id, messageCount, agentIds, meta, info)
+  }
+  object SessionState {
+    def from(session: Session): SessionState =
+      SessionState(
+        session.id,
+        session.agentIds,
+        session.messages.size.toLong,
+        session.messages.lastOption.map(_.id),
+        session.meta,
+        session.info
+      )
+
+    /** Project a fully loaded snapshot; deferred histories must be resolved before deriving their message count. */
+    def from(snapshot: SessionSnapshot): SessionState = {
+      require(snapshot.historyHead.isEmpty, "Resolve deferred session history before projecting its state")
+      SessionState(
+        snapshot.id,
+        snapshot.agentIds,
+        snapshot.messages.size.toLong,
+        snapshot.messages.lastOption.map(_.id),
+        snapshot.meta,
+        snapshot.info
+      )
+    }
+  }
+
   given JsonCodec[EventSession] = DeriveJsonCodec.gen[EventSession]
 
   given JsonCodec[EventOrigin] = DeriveJsonCodec.gen[EventOrigin]
@@ -100,20 +137,26 @@ object YallmoProtocol {
     final case class All() extends SubscriptionScope {
       def domain: EventScope = EventScope.All
     }
+    final case class Sessions() extends SubscriptionScope {
+      def domain: EventScope = EventScope.Sessions
+    }
     final case class Session(sessionId: SessionId) extends SubscriptionScope {
       def domain: EventScope = EventScope.Session(sessionId)
     }
 
+    // The Scala Sessions scope retains the existing "inventory" wire kind.
     @jsonNoExtraFields
     private final case class Wire(kind: String, sessionId: Option[SessionId] = None) derives JsonCodec
     given JsonCodec[SubscriptionScope] = summon[JsonCodec[Wire]].transformOrFail(
       {
         case Wire("all", None)         => Right(All())
+        case Wire("inventory", None)   => Right(Sessions())
         case Wire("session", Some(id)) => Right(Session(id))
-        case _                         => Left("Expected all or session subscription scope")
+        case _                         => Left("Expected all, inventory or session subscription scope")
       },
       {
         case All()       => Wire("all")
+        case Sessions()  => Wire("inventory")
         case Session(id) => Wire("session", Some(id))
       }
     )
@@ -141,7 +184,7 @@ object YallmoProtocol {
   object EventsSubscribe {
     val method: String = "events.subscribe"
     @jsonNoExtraFields
-    final case class Params(nonce: String, scope: SubscriptionScope = SubscriptionScope.All()) derives JsonCodec
+    final case class Params(nonce: String, scope: SubscriptionScope = SubscriptionScope.Sessions()) derives JsonCodec
     final case class Result(
         subscriptionId: String,
         streamId: String,
@@ -150,8 +193,35 @@ object YallmoProtocol {
         messages: Seq[MessageSnapshot],
         sessions: Seq[EventSession],
         pending: Chunk[EventPending],
-        scope: SubscriptionScope = SubscriptionScope.All()
+        scope: SubscriptionScope = SubscriptionScope.All(),
+        historyDeferred: Boolean = false
     ) derives JsonCodec
+  }
+
+  /** Read-only snapshot of subscriptions registered on the calling connection, without history or pending messages. */
+  object EventsSubscriptions {
+    val method: String = "events.subscriptions"
+    final case class Params()
+    object Params {
+      // Validate both textual JSON and AST decoding; an empty derived product accepts extra AST fields.
+      given JsonCodec[Params] = summon[JsonCodec[Json]].transformOrFail(
+        {
+          case Json.Obj(fields) if fields.isEmpty => Right(Params())
+          case _                                  => Left("Expected empty subscription listing params")
+        },
+        _ => Json.Obj()
+      )
+    }
+
+    /** `startSequence` is the original subscription baseline, not a current cursor or a durable replay position. */
+    final case class Subscription(
+        subscriptionId: String,
+        streamId: String,
+        nonce: String,
+        scope: SubscriptionScope,
+        startSequence: Long
+    ) derives JsonCodec
+    type Result = Chunk[Subscription]
   }
 
   object EventsUnsubscribe {
@@ -307,10 +377,20 @@ object YallmoProtocol {
     final case class Result(agents: Chunk[SkillAgentAvailability]) derives JsonCodec
   }
 
+  /** Metadata-only inventory: never includes message bodies, message IDs, or transcript snapshots. Fetch selected
+    * history explicitly with sessions.get or a session-scoped events.subscribe.
+    */
   object SessionsList {
     val method: String = "sessions.list"
     type Params = Empty
     type Result = Chunk[SessionSummary]
+  }
+
+  /** Read one session's metadata/head without loading history onto the wire. */
+  object SessionsState {
+    val method = "sessions.state"
+    final case class Params(sessionId: SessionId) derives JsonCodec
+    type Result = SessionState
   }
 
   object SessionsGet {
@@ -331,7 +411,7 @@ object YallmoProtocol {
         expectedRevision: Long,
         @jsonExplicitNull title: Option[String]
     ) derives JsonCodec
-    type Result = SessionSnapshot
+    type Result = SessionState
   }
 
   object SessionsFork {
@@ -343,7 +423,24 @@ object YallmoProtocol {
         name: Option[SessionId] = None,
         expectedHead: Option[MessageId] = None
     ) derives JsonCodec
-    type Result = SessionSnapshot
+    type Result = SessionState
+  }
+
+  /** Bounded traversal of immutable ancestry, anchored to a captured head, independent of later pointer changes. Each
+    * page is in transcript order; next is the parent preceding its oldest message. stopBefore is excluded.
+    */
+  object MessagesAncestors {
+    val method = "messages.ancestors"
+    val MaxMessages = 64
+    val MaxBytes = 768 * 1024
+    @jsonNoExtraFields
+    final case class Params(
+        head: MessageId,
+        stopBefore: Option[MessageId] = None,
+        maxMessages: Int = MaxMessages,
+        maxBytes: Int = MaxBytes
+    ) derives JsonCodec
+    final case class Result(messages: Chunk[MessageSnapshot], next: Option[MessageId]) derives JsonCodec
   }
 
   object MessagesList {
@@ -631,15 +728,14 @@ object YallmoProtocol {
   object TurnOutcome {
     @jsonHint("succeeded")
     final case class Succeeded(
-        session: SessionSnapshot,
-        result: AgentResult,
-        newMessages: Seq[MessageSnapshot]
+        session: SessionState,
+        result: AgentResult
     ) extends TurnOutcome
 
     @jsonHint("failed")
     final case class Failed(
         acceptance: PromptAcceptance,
-        session: Option[SessionSnapshot],
+        session: Option[SessionState],
         error: ApplicationError
     ) extends TurnOutcome
   }

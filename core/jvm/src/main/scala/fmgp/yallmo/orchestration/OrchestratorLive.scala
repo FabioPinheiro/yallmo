@@ -157,6 +157,7 @@ final class OrchestratorLive[-R] private[orchestration] (
         storedCount <- Ref.make(initial.size)
         published <- Ref.make(publication)
         attemptedPublication <- Ref.make(initialSnapshot)
+        acknowledgedPublication <- Ref.make(Option.empty[Chunk[Message]])
         queue <- Queue.unbounded[Option[UIO[Unit]]]
         persistObjects =
           for {
@@ -171,6 +172,8 @@ final class OrchestratorLive[-R] private[orchestration] (
               val id = accepted.id
               val target = next.lastOption.map(_.id)
               for {
+                // Recovery reads can recognize a persisted target, but only a successful CAS acknowledges this work.
+                _ <- acknowledgedPublication.set(None)
                 pending <- attemptedPublication.get
                 _ <- storage.loadSession(id).exit.flatMap {
                   case Exit.Success(saved) if saved.messages == pending => published.set(Some(saved))
@@ -183,7 +186,7 @@ final class OrchestratorLive[-R] private[orchestration] (
                   storage
                     .compareAndSetSessionHead(id, expected, target)
                     .flatMap(saved =>
-                      published.set(Some(saved)) *> ZIO
+                      published.set(Some(saved)) *> acknowledgedPublication.set(Some(next)) *> ZIO
                         .logDebug(s"Session pointer published session=${id.value} old=$expected new=$target")
                     )).catchAllCause { _ =>
                   // A ref may have succeeded before its acknowledgement failed. Recognize ONLY the exact target;
@@ -196,10 +199,12 @@ final class OrchestratorLive[-R] private[orchestration] (
                 }
               } yield ()
           }
-        checkpoint = (next: Chunk[Message]) =>
-          (persistObjects *> publish(next)).catchAllCause(cause =>
-            ZIO.logErrorCause(s"$label checkpoint persistence failed", cause)
-          )
+        checkpoint = (next: Chunk[Message], finalCheckpoint: Boolean) =>
+          (persistObjects *> acknowledgedPublication.get.flatMap {
+            // Only the finalizer may skip acknowledged work. Ordinary queued publications preserve A -> B -> A.
+            case Some(saved) if finalCheckpoint && saved == next => ZIO.unit
+            case _                                               => publish(next)
+          }).catchAllCause(cause => ZIO.logErrorCause(s"$label checkpoint persistence failed", cause))
         writer <- queue.take
           .flatMap {
             case Some(work) => work.as(true)
@@ -230,7 +235,7 @@ final class OrchestratorLive[-R] private[orchestration] (
             _ <- journal.update(_ ++ batch)
             _ <- audit.update(_ ++ batch)
             _ <- active.set(next)
-            _ <- queue.offer(Some(checkpoint(next)))
+            _ <- queue.offer(Some(checkpoint(next, false)))
           } yield next.lastOption.map(_.id)
           override private[orchestration] def append(payloads: Seq[MessagePayload]): IO[YallmoError, Unit] =
             gate.withPermit(appendLocked(payloads).unit.uninterruptible)
@@ -249,7 +254,7 @@ final class OrchestratorLive[-R] private[orchestration] (
                     batch <- allocate(payloads, expectedParent)
                     _ <- journal.update(_ ++ batch)
                     _ <- audit.update(_ ++ batch)
-                    _ <- queue.offer(Some(checkpoint(current)))
+                    _ <- queue.offer(Some(checkpoint(current, false)))
                     _ <- ZIO.fail(
                       YallmoError.InvalidAgentDecision(
                         "History changed during work; stale execution retained, continuation stopped"
@@ -312,7 +317,7 @@ final class OrchestratorLive[-R] private[orchestration] (
         }
         // Close under the same local gate: a retained capability cannot enqueue into a dead writer.
         finish = gate.withPermit(
-          closed.set(true) *> active.get.flatMap(next => queue.offer(Some(checkpoint(next))))
+          closed.set(true) *> active.get.flatMap(next => queue.offer(Some(checkpoint(next, true))))
         ) *>
           queue.offer(None) *> writer.join *> journal.get.zip(storedCount.get).flatMap { case (all, count) =>
             ZIO

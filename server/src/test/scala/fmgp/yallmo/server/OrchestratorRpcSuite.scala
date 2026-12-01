@@ -8,6 +8,7 @@ import java.nio.file.Files
 import scala.jdk.CollectionConverters.*
 import fmgp.yallmo.server.jsonrpc.JsonRpc
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
+import fmgp.yallmo.server.protocol.YallmoProtocol.given
 import munit.ZSuite
 import zio.{Config as _, *}
 import zio.json.*
@@ -92,8 +93,10 @@ final class OrchestratorRpcSuite extends ZSuite {
             "initialize",
             "sessions.list",
             "sessions.get",
+            "sessions.state",
             "sessions.rename",
             "messages.list",
+            "messages.ancestors",
             "agents.list",
             "tools.list",
             "skills.list",
@@ -103,6 +106,7 @@ final class OrchestratorRpcSuite extends ZSuite {
             "blobs.list",
             "blobs.read",
             "events.subscribe",
+            "events.subscriptions",
             "events.unsubscribe",
             "turn.submit",
             "turn.recover",
@@ -117,7 +121,7 @@ final class OrchestratorRpcSuite extends ZSuite {
             "providers.login.cancel"
           )
         )
-        assertEquals(result.methods.size, 26)
+        assertEquals(result.methods.size, 29)
         assertEquals(result.notifications, List(EventsUpdate.method))
         assertEquals(error(changed).code, ErrorCode.Conflict)
         assertEquals(error(removed).code, ErrorCode.Conflict)
@@ -159,6 +163,92 @@ final class OrchestratorRpcSuite extends ZSuite {
       .timeoutFail(new AssertionError("RPC test timed out"))(5.seconds)
   }
 
+  testZ("subscription listing is read-only, initialized and isolated to the calling connection") {
+    ZIO.scoped(for {
+      configured <- backend
+      rpc = new OrchestratorRpc(configured)
+      connection <- rpc.openConnection
+      other <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(connection) *> rpc.disconnect(other))
+      unauthorized <- call(rpc, connection, EventsSubscriptions.method)
+      initialized <- init(rpc, connection, None)
+      _ <- init(rpc, other, None)
+      empty <- call(rpc, connection, EventsSubscriptions.method)
+      invalid <- rpc
+        .handle(
+          """{"jsonrpc":"2.0","id":"bad","method":"events.subscriptions","params":{"subscriptionId":"other"}}""",
+          connection
+        )
+        .map(_.get)
+      baselines <- ZIO.foreach(
+        List(
+          SubscriptionScope.All(),
+          SubscriptionScope.Sessions(),
+          SubscriptionScope.Session(SessionId.unsafe("waiting"))
+        )
+      ) { scope =>
+        rpc
+          .handle(
+            JsonRpc
+              .Request(Json.Str("subscribe"), EventsSubscribe.method, EventsSubscribe.Params(scope.toJson, scope))
+              .toJson,
+            connection
+          )
+          .map(reply => success[EventsSubscribe.Result](reply.get))
+      }
+      listed <- call(rpc, connection, EventsSubscriptions.method)
+      again <- call(rpc, connection, EventsSubscriptions.method)
+      isolated <- call(rpc, other, EventsSubscriptions.method)
+      _ <- rpc.handle(
+        JsonRpc
+          .Request(
+            Json.Str("foreign"),
+            EventsUnsubscribe.method,
+            EventsUnsubscribe.Params(baselines.head.subscriptionId)
+          )
+          .toJson,
+        other
+      )
+      afterForeign <- call(rpc, connection, EventsSubscriptions.method)
+      _ <- rpc.handle(
+        JsonRpc
+          .Request(Json.Str("stop"), EventsUnsubscribe.method, EventsUnsubscribe.Params(baselines.head.subscriptionId))
+          .toJson,
+        connection
+      )
+      remaining <- call(rpc, connection, EventsSubscriptions.method)
+      _ <- rpc.disconnect(connection)
+      closed <- call(rpc, connection, EventsSubscriptions.method)
+    } yield {
+      val expected = Chunk.fromIterable(
+        baselines
+          .map { baseline =>
+            EventsSubscriptions.Subscription(
+              baseline.subscriptionId,
+              baseline.streamId,
+              baseline.nonce,
+              baseline.scope,
+              baseline.startSequence
+            )
+          }
+          .sortBy(_.subscriptionId)
+      )
+      assertEquals(error(unauthorized).code, ErrorCode.Unauthorized)
+      assert(success[Initialize.Result](initialized).methods.contains(EventsSubscriptions.method))
+      assertEquals(success[EventsSubscriptions.Result](empty), Chunk.empty)
+      assertEquals(error(invalid), JsonRpc.Error.InvalidParams)
+      assertEquals(success[EventsSubscriptions.Result](listed), expected)
+      assertEquals(success[EventsSubscriptions.Result](again), expected)
+      assertEquals(success[EventsSubscriptions.Result](isolated), Chunk.empty)
+      assertEquals(success[EventsSubscriptions.Result](afterForeign), expected)
+      assertEquals(
+        success[EventsSubscriptions.Result](remaining),
+        expected.filterNot(_.subscriptionId == baselines.head.subscriptionId)
+      )
+      assertEquals(error(closed).code, ErrorCode.Unauthorized)
+    })
+  }
+
   testZ("graph reads require initialization; unsubscribe is scoped, idempotent and releases registry capacity") {
     ZIO
       .scoped(for {
@@ -187,6 +277,8 @@ final class OrchestratorRpcSuite extends ZSuite {
               )
               .map(_.get)
             result = success[EventsSubscribe.Result](reply)
+            activeId <- connection.eventSubscriptionId
+            _ <- ZIO.succeed(assertEquals(activeId, Some(result.subscriptionId)))
             _ <- rpc.handle(
               JsonRpc
                 .Request(Json.Str("u"), EventsUnsubscribe.method, EventsUnsubscribe.Params(result.subscriptionId))
@@ -199,6 +291,8 @@ final class OrchestratorRpcSuite extends ZSuite {
                 .toJson,
               connection
             )
+            stoppedId <- connection.eventSubscriptionId
+            _ <- ZIO.succeed(assertEquals(stoppedId, None))
           } yield ()
         }
         _ <- rpc.disconnect(connection)
@@ -214,6 +308,191 @@ final class OrchestratorRpcSuite extends ZSuite {
         assertEquals(error(closed).code, ErrorCode.Unauthorized)
       })
       .timeoutFail(new AssertionError("RPC test timed out"))(5.seconds)
+  }
+
+  testZ("sessions.list is metadata-only even for large transcripts; sessions.get explicitly returns selected history") {
+    val first = SessionId.unsafe("a-summary")
+    val last = SessionId.unsafe("z-summary")
+    val transcript = "PRIVATE_TRANSCRIPT" + "x" * 200000
+    ZIO.scoped(for {
+      configured <- backend
+      master = configured.application.master
+      _ <- master.createSession(last, Chunk(executable))
+      _ <- master.createSession(first, Chunk(executable))
+      saved <- master.append(last, executable, Chunk(MessagePayload.User(transcript)))
+      _ <- master.append(first, executable, Chunk(MessagePayload.User("OTHER_TRANSCRIPT")))
+      rpc = new OrchestratorRpc(configured)
+      connection <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(connection))
+      _ <- init(rpc, connection, None)
+      listed <- call(rpc, connection, SessionsList.method)
+      subscription <- connection.eventSubscriptionId
+      loaded <- rpc.handle(
+        JsonRpc.Request(Json.Str("selected"), SessionsGet.method, SessionsGet.Params(last)).toJson,
+        connection
+      )
+    } yield {
+      val summaries = success[SessionsList.Result](listed)
+      assertEquals(summaries.map(_.id), Chunk(first, last))
+      assertEquals(summaries.map(_.messageCount), Chunk(1L, 1L))
+      assert(summaries.forall(_.agentIds == Chunk(executable)))
+      val allowedFields = Set("id", "messageCount", "agentIds", "meta", "info")
+      success[Chunk[Json.Obj]](listed).foreach { summary =>
+        assert(summary.fields.map(_._1).toSet.subsetOf(allowedFields))
+      }
+      assert(!listed.contains("\"messages\""))
+      assert(!listed.contains("PRIVATE_TRANSCRIPT"))
+      assert(!listed.contains("OTHER_TRANSCRIPT"))
+      assert(!listed.contains(MessageId.value(saved.messages.head.id)))
+      assert(listed.length < 4096) // Response size must not grow with transcript length.
+      assertEquals(subscription, None) // Listing inventory does not implicitly subscribe to history.
+      val selected = success[SessionsGet.Result](loaded.get)
+      assertEquals(selected.id, last)
+      assertEquals(selected.messages.map(_.content), Chunk(transcript))
+    })
+  }
+
+  testZ(
+    "subscription capacity is per connection, independent unsubscribe releases only its slot, and disconnect releases all"
+  ) {
+    ZIO.scoped(for {
+      configured <- backend
+      rpc = new OrchestratorRpc(configured)
+      connection <- rpc.openConnection
+      _ <- init(rpc, connection, None)
+      replies <- ZIO.foreach(1 to OrchestratorRpc.MaxConnectionSubscriptions)(index =>
+        rpc
+          .handle(
+            JsonRpc
+              .Request(
+                Json.Str(index.toString),
+                EventsSubscribe.method,
+                EventsSubscribe.Params(s"inventory-$index", SubscriptionScope.Sessions())
+              )
+              .toJson,
+            connection
+          )
+          .map(_.get)
+      )
+      ids = replies.map(reply => success[EventsSubscribe.Result](reply).subscriptionId)
+      rejected <- rpc
+        .handle(
+          JsonRpc
+            .Request(
+              Json.Str("overflow"),
+              EventsSubscribe.method,
+              EventsSubscribe.Params("overflow", SubscriptionScope.Sessions())
+            )
+            .toJson,
+          connection
+        )
+        .map(_.get)
+      _ <- rpc.handle(
+        JsonRpc.Request(Json.Str("stop"), EventsUnsubscribe.method, EventsUnsubscribe.Params(ids.head)).toJson,
+        connection
+      )
+      replacement <- rpc
+        .handle(
+          JsonRpc
+            .Request(
+              Json.Str("replacement"),
+              EventsSubscribe.method,
+              EventsSubscribe.Params("replacement", SubscriptionScope.Sessions())
+            )
+            .toJson,
+          connection
+        )
+        .map(_.get)
+      _ <- rpc.disconnect(connection)
+      available <- ZIO.collectAll(List.fill(128)(configured.application.master.events.subscribe))
+      _ <- ZIO.foreachDiscard(available)(_.close)
+    } yield {
+      assertEquals(ids.distinct.size, OrchestratorRpc.MaxConnectionSubscriptions)
+      assertEquals(error(rejected).code, ErrorCode.Busy)
+      assert(!ids.contains(success[EventsSubscribe.Result](replacement).subscriptionId))
+    })
+  }
+
+  testZ("ancestry pages are bounded and anchored to immutable IDs despite later session changes") {
+    val id = SessionId.unsafe("paged")
+    ZIO.scoped(for {
+      configured <- backend
+      master = configured.application.master
+      _ <- master.createSession(id, Chunk(executable))
+      one <- master.append(id, executable, Chunk(MessagePayload.User("one")))
+      two <- master.append(id, executable, Chunk(MessagePayload.Assistant("two")))
+      captured = two.messages.last.id
+      rpc = new OrchestratorRpc(configured)
+      connection <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(connection))
+      _ <- init(rpc, connection, None)
+      _ <- master.append(id, executable, Chunk(MessagePayload.User("not part of captured history")))
+      first <- rpc
+        .handle(
+          JsonRpc
+            .Request(Json.Str("first"), MessagesAncestors.method, MessagesAncestors.Params(captured, maxMessages = 1))
+            .toJson,
+          connection
+        )
+        .map(_.get)
+      page = success[MessagesAncestors.Result](first)
+      second <- rpc
+        .handle(
+          JsonRpc
+            .Request(
+              Json.Str("second"),
+              MessagesAncestors.method,
+              MessagesAncestors.Params(page.next.get, maxMessages = 1)
+            )
+            .toJson,
+          connection
+        )
+        .map(_.get)
+      stopped <- rpc
+        .handle(
+          JsonRpc
+            .Request(
+              Json.Str("stopped"),
+              MessagesAncestors.method,
+              MessagesAncestors.Params(captured, stopBefore = Some(one.messages.head.id))
+            )
+            .toJson,
+          connection
+        )
+        .map(_.get)
+      invalid <- rpc
+        .handle(
+          JsonRpc
+            .Request(Json.Str("invalid"), MessagesAncestors.method, MessagesAncestors.Params(captured, maxMessages = 0))
+            .toJson,
+          connection
+        )
+        .map(_.get)
+      missing <- rpc
+        .handle(
+          JsonRpc
+            .Request(
+              Json.Str("missing"),
+              MessagesAncestors.method,
+              MessagesAncestors.Params(MessageId.sha256("missing"))
+            )
+            .toJson,
+          connection
+        )
+        .map(_.get)
+    } yield {
+      assertEquals(page.messages.map(_.content), Chunk("two"))
+      assertEquals(page.next, Some(one.messages.head.id))
+      val oldest = success[MessagesAncestors.Result](second)
+      assertEquals(oldest.messages.map(_.content), Chunk("one"))
+      assertEquals(oldest.next, None)
+      val delta = success[MessagesAncestors.Result](stopped)
+      assertEquals(delta.messages, page.messages)
+      assertEquals(delta.next, None)
+      assert(first.length < MessagesAncestors.MaxBytes)
+      assertEquals(error(invalid), JsonRpc.Error.InvalidParams)
+      assertEquals(error(missing).code, ErrorCode.NotFound)
+    })
   }
 
   testZ("session subscriptions can wait before creation and bootstrap only shared canonical ancestry") {

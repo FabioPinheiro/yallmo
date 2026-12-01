@@ -3,7 +3,7 @@ package fmgp.yallmo.webharness
 import com.raquo.laminar.api.L.*
 import fmgp.yallmo.clientharness.ControlAction
 import fmgp.yallmo.model.{AgentId, BlobId}
-import fmgp.yallmo.server.protocol.YallmoProtocol.{MessageSnapshot, SessionSnapshot}
+import fmgp.yallmo.server.protocol.YallmoProtocol.{MessageSnapshot, SessionState}
 import org.scalajs.dom
 import scala.concurrent.Future
 import scala.concurrent.ExecutionContext.Implicits.global
@@ -48,7 +48,7 @@ object App {
     )
     val skills = new SkillsModel(client.skills, client.skill, client.skillAvailability, client.agentSkills)
     val chat = new ChatModel(client, notifications.publish)
-    val titleUpdates = new EventBus[SessionSnapshot]
+    val titleUpdates = new EventBus[SessionState]
     val titles = new ConversationTitleModel(
       client,
       snapshot => {

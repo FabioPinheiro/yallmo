@@ -284,8 +284,9 @@ required task `title` (`ApplicationToolsSuite`, `ServerCompositionSuite`); two a
 missing `/assets/test.js` (`OrchestratorWebHostSuite`). Those source/fixture files were not changed by this task. The
 focused final 108-test server command above passed. No broad-server success is claimed.
 
-Remaining limits: session-scoped canonical confirmations currently include full public ancestry, subject to existing
-1 MiB wire / 128-event, 2 MiB queue bounds and the 5-second slow-socket deadline. This is not token streaming, a durable
+Updated transport: session confirmations now carry ancestry deltas rather than full public history. Inventory is a
+separate metadata-only subscription. Large selected-session baselines use immutable head-anchored pages; individual
+observations/deltas still obey the 1 MiB wire / 128-event, 2 MiB queue bounds and 5-second slow-socket deadline. This is not token streaming, a durable
 journal, cross-process filesystem watching or transactional/exactly-once execution. The production large-chunk warning
 remains. No real provider calls, commits or staging occurred.
 

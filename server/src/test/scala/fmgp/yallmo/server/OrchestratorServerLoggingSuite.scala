@@ -129,6 +129,63 @@ final class OrchestratorServerLoggingSuite extends FunSuite {
     assert(!lines.exists(_.contains("AAH/")))
   }
 
+  test("DEBUG subscription lifecycle identifies scopes, nonces and exact active counts per connection") {
+    val logs = new CopyOnWriteArrayList[String]()
+    val capture = ZLogger.default.map(line => { logs.add(line); () })
+    val (connectionId, inventoryId, sessionId) = run(ZIO.scoped(for {
+      _ <- MainServer.configureLogging(LogLevel.Debug, capture).build
+      backend <- application.TestServerApplication.make()
+      rpc = new OrchestratorRpc(backend)
+      connection <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(connection))
+      _ <- rpc.handle(
+        JsonRpc.Request(Json.Str("init"), Initialize.method, Initialize.Params("audit")).toJson,
+        connection
+      )
+      inventory <- rpc.handle(
+        JsonRpc
+          .Request(
+            Json.Str("inventory"),
+            EventsSubscribe.method,
+            EventsSubscribe.Params("inventory-audit", SubscriptionScope.Sessions())
+          )
+          .toJson,
+        connection
+      )
+      session <- rpc.handle(
+        JsonRpc
+          .Request(
+            Json.Str("session"),
+            EventsSubscribe.method,
+            EventsSubscribe.Params("session-audit", SubscriptionScope.Session(SessionId.unsafe("waiting")))
+          )
+          .toJson,
+        connection
+      )
+      inventoryId = inventory.get.fromJson[JsonRpc.Success[EventsSubscribe.Result]].toOption.get.result.subscriptionId
+      sessionId = session.get.fromJson[JsonRpc.Success[EventsSubscribe.Result]].toOption.get.result.subscriptionId
+      _ <- rpc.handle(
+        JsonRpc.Request(Json.Str("stop"), EventsUnsubscribe.method, EventsUnsubscribe.Params(inventoryId)).toJson,
+        connection
+      )
+      _ <- rpc.disconnect(connection)
+    } yield (connection.id.toString, inventoryId, sessionId)))
+    val registered = logs.asScala.filter(_.contains("Event subscription registered")).toVector
+    val stopped = logs.asScala.filter(_.contains("Event subscription stopped")).toVector
+    assertEquals(registered.size, 2)
+    assertEquals(stopped.size, 2)
+    assert(registered.head.contains(s"subscriptionId=$inventoryId"))
+    assert(registered.head.contains("inventory-audit") && registered.head.contains("scope={\"kind\":\"inventory\"}"))
+    assert(registered.head.contains("activeSubscriptions=1"))
+    assert(registered.last.contains(s"subscriptionId=$sessionId"))
+    assert(registered.last.contains("scope={\"kind\":\"session\",\"sessionId\":\"waiting\"}"))
+    assert(registered.last.contains("activeSubscriptions=2"))
+    assert(stopped.head.contains("activeSubscriptions=1"))
+    assert(stopped.last.contains("activeSubscriptions=0"))
+    assert((registered ++ stopped).forall(_.contains(s"connectionId=$connectionId")))
+    assert(!logs.asScala.exists(_.contains("payload=")))
+  }
+
   test("TRACE emits RPC directions without binary content, while OFF suppresses application logs") {
     val lines = exchange(LogLevel.Trace)
     assert(lines.exists(line => line.contains("RPC incoming payload=") && line.contains("sessions.get")))
@@ -233,7 +290,14 @@ final class OrchestratorServerLoggingSuite extends FunSuite {
             .toJson,
           connection
         )
-        // Failed bootstrap replaced and closed the waiting feed; no slot is leaked by either generation.
+        // Failed bootstrap closes only itself; the independent waiting subscription remains active.
+        waitingId = waiting.get.fromJson[JsonRpc.Success[EventsSubscribe.Result]].toOption.get.result.subscriptionId
+        _ <- rpc.handle(
+          JsonRpc
+            .Request(Json.Str("unsubscribe"), EventsUnsubscribe.method, EventsUnsubscribe.Params(waitingId))
+            .toJson,
+          connection
+        )
         capacity <- ZIO.collectAll(List.fill(128)(master.events.subscribe))
         _ <- ZIO.foreachDiscard(capacity)(_.close)
         noCreation <- ZIO.attemptBlocking(!Files.exists(root.resolve("refs/sessions/not-created.json")))

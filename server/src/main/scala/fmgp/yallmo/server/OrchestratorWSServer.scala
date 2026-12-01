@@ -67,8 +67,11 @@ final class OrchestratorWSServer(
                 workerScope <- ZIO.service[Scope]
                 send = (frame: WebSocketFrame) => writes.withPermit(channel.send(ChannelEvent.Read(frame)))
                 closeWith = (code: Int, reason: String) =>
-                  ZIO.logWarning(s"WebSocket closing status=$code reason=$reason") *>
-                    send(WebSocketFrame.Close(code, Some(reason))).timeout(1.second).ignore *> channel.shutdown
+                  connection.eventSubscriptionId.flatMap { subscriptionId =>
+                    ZIO.logAnnotate("subscriptionId", subscriptionId.getOrElse("none")) {
+                      ZIO.logWarning(s"WebSocket closing status=$code reason=$reason")
+                    }
+                  } *> send(WebSocketFrame.Close(code, Some(reason))).timeout(1.second).ignore *> channel.shutdown
                 _ <- (auth.untilRevoked(session) *>
                   closeWith(1008, "Session expired") *> rpc.disconnect(connection)).forkScoped
                 // One scoped sender, not a long-lived request worker. A stalled socket cannot hold a mutation open.

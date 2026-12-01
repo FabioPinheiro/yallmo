@@ -17,10 +17,12 @@ Provider administration and browser OAuth use JSON-RPC on the same WebSocket. Ge
 Send `initialize` first after the authenticated upgrade. It advertises capabilities; HTTP login already bound the principal.
 An omitted `userId` uses the session user; a different claimed ID is Forbidden, including on first initialize.
 Client and server share one current contract. There is no application protocol version field, version negotiation or
-backward-compatibility layer. JSON-RPC envelopes still require `"jsonrpc": "2.0"`.
+backward-compatibility layer. JSON-RPC envelopes still require `"jsonrpc": "2.0"`. The inventory/delta contract is a
+coordinated replacement: omitted subscription scope now means inventory, subscriptions coexist rather than replace
+one another, and turn/rename replies return metadata instead of transcripts. Rebuild and deploy server and clients together.
 `OrchestratorWSClient.connect` initializes once before returning; `capabilities` reads that cached result without another request.
 
-Viewer methods: `initialize`, `sessions.list`, `sessions.get`, `messages.list`, `agents.list`, `tools.list`, `skills.list`, `skills.read`, `agents.skills`, `skills.availability`, `blobs.list`, `blobs.read`, `events.subscribe`, `events.unsubscribe`.
+Viewer methods: `initialize`, `sessions.list`, `sessions.state`, `sessions.get`, `messages.list`, `messages.ancestors`, `agents.list`, `tools.list`, `skills.list`, `skills.read`, `agents.skills`, `skills.availability`, `blobs.list`, `blobs.read`, `events.subscribe`, `events.subscriptions`, `events.unsubscribe`.
 Operator additionally advertises `turn.submit`, the read-only `turn.recover`, `sessions.rename`, `branches.submit`, `agents.invoke`, `blobs.upload` and the read-only `diagnostics.request`, plus `providers.list`, `providers.login.start`, `providers.login.complete` and
 `providers.login.cancel`. The implemented notification is `events.update` (only after subscribing).
 The server requires a configured backend; standalone startup requires `--config`. There is no viewer-only server mode.
@@ -63,10 +65,10 @@ appends a message, or resets provider continuation. It preserves goals, descript
 - `expectedRevision` is the nonnegative durable `SessionMetadata.revision` (0 for absent legacy metadata), not an event revision.
 - `title` must be present. A string is trimmed and must contain 1–256 UTF-16 code units on one line, without control characters or Unicode line/paragraph separators.
 - Explicit `"title": null` resets the title; presentation then falls back to the session ID. Omission/blank strings are InvalidParams, not implicit resets.
-- Result is the authoritative `SessionSnapshot`; updates are also visible through the existing session event feed.
+- Result is metadata-only `SessionState`; updates are also visible through the inventory and session event feeds.
 - Stale metadata revision returns Conflict. The server does not retry/reapply the edit against a new revision.
 - All Operators use the existing trusted-host session policy; this adds no per-session ownership/ACL claim.
-- A lost reply is uncertain. Refresh the session before an explicit retry; clients never automatically replay the rename.
+- A lost reply is uncertain. Read `sessions.state` before an explicit retry; clients never automatically replay the rename.
 
 General whole-info replacement and archive controls remain in-process Orchestrator APIs, not additional RPC methods.
 
@@ -84,7 +86,7 @@ are not notifications. Generated IDs are strings; envelope codecs also represent
 is irrelevant. Optional application fields are omitted when absent; null decodes as absent. Required null envelope
 results/IDs are retained. The handler validates envelopes/params beyond what derived codecs alone enforce.
 
-- 1 MiB assembled incoming/outgoing JSON; oversized responses close with **1009**, no pagination fallback.
+- 1 MiB assembled incoming/outgoing JSON. Large selected-session baselines/history use the bounded immutable paging protocol below; other oversized responses close with **1009**.
 - At most **64** batch members. Batches process sequentially within one admitted connection worker and return one
   aggregate response; other admitted messages can proceed. Empty batches are invalid; notification-only batches send nothing.
 - **8** nonwaiting connection workers. Saturation closes with **1013**; no unbounded task/semaphore waiter queue.
@@ -101,19 +103,37 @@ results/IDs are retained. The handler validates envelopes/params beyond what der
 ## Orchestration event subscriptions
 
 Initialized Viewers and Operators may subscribe using the same trusted-host policy as inventory reads. This grants
-no authoring rights. A connection owns at most one subscription; subscribing replaces its previous one. Unsubscribing
-an obsolete/unknown ID is harmless and never closes a newer subscription or the shared socket. Legacy/unsubscribed
-clients receive no event notifications. The JVM client exposes `subscribeEvents(nonce, scope = SubscriptionScope.All())`, `nextEventUpdate`, and
-`unsubscribeEvents(subscriptionId)`; it never reconnects or replays authoring requests.
+no authoring rights. A connection owns up to **8** independent subscriptions with unique nonces. Subscribing does not
+replace another subscription. Unsubscribing an obsolete/unknown ID is harmless and closes only the matching subscription,
+not the shared socket. Failed bootstrap releases only its own slot; disconnect releases every slot. Unsubscribed clients
+receive no event notifications. The JVM client exposes `subscribeEvents`, `listEventSubscriptions`,
+`nextEventUpdate(subscriptionId)` and `unsubscribeEvents(subscriptionId)`; its argumentless `nextEventUpdate` is valid only when exactly one feed is active.
+It never reconnects or replays authoring requests. DEBUG lifecycle logs (`Event subscription registered` / `stopped`)
+include connection ID, subscription ID, nonce and the active count; registration includes scope. They do not log message
+bodies. Visible Chat normally owns one inventory and one selected-session feed; Graph owns one global feed instead.
+See [the event/update audit](../docs/EVENT_UPDATE_AUDIT.md) for measured producer amplification versus subscription leaks.
 
-`events.subscribe` accepts `{nonce, scope?}`. Omitted scope is `{"kind":"all"}` (the existing graph/legacy
-behavior); `{"kind":"session","sessionId":"known-id"}` selects a session. Scope products are strict: unknown
-fields/kinds, invalid IDs, an ID on `all`, or a missing ID on `session` are InvalidParams. This is selection under the
+`events.subscribe` accepts `{nonce, scope?}`. Omitted scope is metadata-only `{"kind":"inventory"}`.
+`{"kind":"all"}` explicitly selects the graph/global inventory; `{"kind":"session","sessionId":"known-id"}`
+selects one session. Scope products are strict: unknown
+fields/kinds, invalid IDs, an ID on `all`/`inventory`, or a missing ID on `session` are InvalidParams. This is selection under the
 existing trusted-host read authorization, not a new security/ownership boundary.
 
-`EventsSubscribe.Result` contains `{subscriptionId, streamId, nonce, startSequence, messages, sessions, pending, scope}`;
+`events.subscriptions` accepts `{}` (or omitted params) and returns an array of
+`{subscriptionId, streamId, nonce, scope, startSequence}` descriptors, sorted by `subscriptionId`.
+It requires initialization and lists only subscriptions registered on the calling WebSocket, including a
+registration whose bootstrap is still in progress. Failed bootstrap and unsubscribe remove that registration;
+disconnect removes all registrations. No subscriptions from other sockets are exposed, even for the same user.
+The query does not subscribe, unsubscribe, read history, consume events, or reset sequence numbers.
+`startSequence` is the original subscription baseline, not the current delivery cursor or a replay position.
+With no active registrations it returns `[]`; descriptors contain no messages, session snapshots, or pending payloads.
+
+`EventsSubscribe.Result` contains `{subscriptionId, streamId, nonce, startSequence, messages, sessions, pending, scope, historyDeferred}`;
 `scope` echoes the accepted selection:
 
+- Inventory scope returns session metadata only: `messages` and `pending` are always empty, `historyDeferred` is false.
+  It sends only confirmed metadata updates (plus uncertainty invalidation), never pending transcript observations.
+  Chat subscribes to inventory and the selected session independently; the sidebar never needs a global graph baseline.
 - `messages`: canonical public `MessageSnapshot` inventory, without opaque provider continuations.
 - `sessions`: `EventSession = {id, agentIds, messageCount, head?, revision, error?, meta?, info?}`. After a successful inventory
   listing, an individual subsequent history-read failure retains summary fields and a sanitized `error`; its absent
@@ -144,10 +164,13 @@ inherited origin, including when called from inside another turn; concurrent con
 
 Pending is an optimistic observation of pending persistence/publication, **not persistence or successful CAS**. Maintain it
 separately from confirmed inventory; confirmation promotes it to stored-object inventory, **not automatically to the
-canonical transcript**. In session scope, every confirmed session-metadata update supplies the full canonical ancestry
-in `messages` alongside the revisioned head. Walk `parentId` from that head; never use origin, timestamps, or message
-arrival order to decide membership. Pointer-only CAS, participant changes, forks, rebases and A → B → A therefore need
-no per-event inventory polling, even when the client has never seen a new head's ancestors. A stored side-branch
+canonical transcript**. Session confirmations supply message deltas alongside the revisioned head. Normal appends
+include only the appended objects; participant/title/archive changes and unchanged/ancestor-only heads include no
+historical message bodies. Forks/rebases include the newly required ancestry relative to the prior canonical chain.
+The storage decoration computes this difference once per mutation, not per subscriber, and retains no subscriber-lifetime
+seen-message cache. Walk `parentId` from the head over the baseline plus received immutable objects; never use origin,
+timestamps, or arrival order to decide membership. Pointer-only CAS, forks, rebases and A → B → A need no aggregate
+inventory polling, even when a new head introduces previously unseen ancestors. A stored side-branch
 confirmation can have `sessions: []`; a failed CAS may report the competing canonical ancestry instead. Reconcile the
 explicit pending overlay separately rather than rendering a stale generated branch as canonical. Uncertainty invalidates
 the feed and requires a new subscription/baseline. Never infer rollback, delete stored branches, or replay authoring operations. Failed storage
@@ -158,7 +181,12 @@ Storage and live enqueue run in parallel through one storage decoration covering
 creation/forks, participants and CAS. Pending enqueue completes before its terminal event, even if storage finishes
 first. Session intents never publish pointers. A short ordered session-mutation boundary assigns monotonically increasing
 process-local revisions to canonical outcomes, including A → B → A and recovered acknowledgements. Immutable object
-writers remain independent and preserve their existing parent-before-child/drain behavior.
+writers remain independent and preserve their existing parent-before-child/drain behavior. Already-enrolled participant
+calls retain backend results/errors but publish no observations; genuine enrollment still publishes normally. The managed
+writer does not republish its final checkpoint when that exact snapshot was already acknowledged by a successful CAS.
+Recovery reads alone do not count as acknowledgement: failed/unacknowledged publication keeps its finalization retry,
+and immutable object persistence is still drained before any publication is skipped. Ordinary queued publications and
+direct CAS operations are not deduplicated, including real A → B → A transitions and stale-head conflicts.
 
 The subscriber registers **before** baseline reads. Notifications may precede the subscribe response: register a local
 nonce handler before sending, buffer them, and apply matching events from `startSequence + 1` in order after the baseline.
@@ -172,19 +200,49 @@ Never compare these two counters. Sequence gaps, overflow, uncertainty, or a new
 baseline, not replay.
 
 Per-master bounds: **128** subscriptions; retained pending observations **128 events / 2 MiB**. If pending retention
-capacity is exceeded, new subscriptions fail Busy until untracked in-flight writes settle; storage is never dropped or
-rejected by this policy. Per-subscription buffers allow **128 events / 2 MiB**, conservatively counting all public message
+capacity is exceeded, new history subscriptions fail Busy until untracked in-flight writes settle; metadata-only
+inventory subscriptions do not retain pending observations and may still register. Storage is never dropped or rejected
+by this policy. Per-subscription buffers allow **128 events / 2 MiB**, conservatively counting all public message
 fields (including origin metadata, scoped ancestry, tool names and JSON escaping), with explicit overflow failure
 rather than sliding/dropping loss.
-Full scoped ancestry is intentionally bounded by these same limits (not chunked): a large baseline is rejected,
-and an over-limit canonical update invalidates the socket for explicit recovery; storage still completes. No hidden
-per-event inventory fetch or unbounded ancestry cache is used.
-One scoped sender per connection shares serialized frame writes, independently of the 8 request workers. Overflow,
+An over-limit individual observation or ancestry delta still invalidates the socket for explicit recovery; storage
+completes. This is distinct from a long existing history, which is not retransmitted on each update. Large session
+baselines use bounded pages (below). The explicit global graph baseline remains subject to the 1 MiB frame bound.
+Connection-scoped subscription producers share a bounded notification queue and one serialized transport sender,
+independently of the 8 request workers. Overflow,
 oversized notifications (also subject to the **1 MiB** frame limit), or a **5-second** send deadline close only that socket
 with **1013** and a sanitized reconnect/resubscribe reason. Unsubscribe, failed bootstrap, disconnect and socket scope
 shutdown release registry entries and sender waiters. These bounds measure server egress, not browser rendering speed.
+The first buffer overflow per subscription logs a payload-free warning with `cause=event_too_large`,
+`cause=queued_bytes_limit`, or `cause=queued_events_limit`, plus subscription/stream IDs, scope/session ID,
+local sequence, event type, message/session counts, conservative incoming/queued byte estimates and configured limits.
+Queue depth is sampled and may already have decreased as the sender drains it. Byte estimates include the JSON-escaping
+allowance; they are not actual encoded frame sizes. A single oversized scoped canonical update can therefore overflow
+even with an empty queue and a fast client. The WebSocket close warning includes `connectionId` and `subscriptionId`
+for correlation. Wire close reasons remain sanitized; diagnostics never include message contents or tool payloads.
 
-The wire methods are `events.subscribe`, `events.unsubscribe`, and `events.update`; the previous graph-prefixed
+### Bounded selected-session history
+
+When a session baseline would exceed the 1 MiB wire limit, `events.subscribe` returns its captured `EventSession`
+(head, message count and revision), empty `messages`, and `historyDeferred: true`. `sessions.get` similarly returns an
+empty `messages` array plus `historyHead` when its history needs paging. Ordinary small history replies omit
+`historyHead`. Capture remains under the same ordered mutation gate; subscription registration occurs first.
+
+Read `messages.ancestors` with `{head, stopBefore?, maxMessages?: 64, maxBytes?: 786432}`. Each response is
+`{messages: [MessageSnapshot], next?: MessageId}`. Messages in a page are in transcript order; `next` is the parent
+preceding the oldest returned object. Continue from `next` until absent, prepending older pages. `stopBefore`, if
+encountered, is excluded. It permits connected REPL clients to request only messages since their previous head.
+The captured immutable head anchors every page even if the session subsequently advances or rebases. The current
+storage adapter reads the immutable inventory to serve a page; this bounds wire size, not backend inventory-scan cost.
+
+The server enforces **1–64 objects / 1024–786432 bytes** per page, including a conservative envelope allowance. A single
+object that cannot fit fails with sanitized Rejected; missing ancestry is NotFound. It is never silently truncated.
+Browser and JVM clients validate chain continuity, page identity and cycles, assemble pages before publishing the
+baseline, and retain bounded early-notification buffers while loading. Cancellation stops further page requests and
+releases the subscription. No aggregate size cap is applied to an assembled selected transcript; page and pending-event
+bounds remain enforced. This is explicit history loading, not durable event replay or a hidden per-update full fetch.
+
+The wire methods are `events.subscribe`, `events.subscriptions`, `events.unsubscribe`, and `events.update`; the previous graph-prefixed
 method names have no compatibility aliases. Global scope remains the default; session scope is additive.
 
 ### New Chat before Send
@@ -209,9 +267,13 @@ watch, or persistence-format migration. Direct external-process writes are outsi
 | --- | --- | --- |
 | `initialize` | `{clientName: String, userId?: UserId}` | `{serverInstanceId: String, identity: Identity, methods: [String], notifications: [String], maxBlobChunkBytes: Int, configuredAgentIds?: [AgentId]}` |
 | `sessions.list` | `{}` | `[SessionSummary]` |
-| `sessions.get` | `{sessionId: SessionId}` | `SessionSnapshot` |
+| `sessions.get` | `{sessionId: SessionId}` | `SessionSnapshot` (may defer large history) |
+| `sessions.state` | `{sessionId: SessionId}` | `SessionState` (metadata/head only) |
+| `sessions.rename` | `{sessionId, expectedRevision, title: String or null}` | `SessionState` |
+| `messages.ancestors` | `{head, stopBefore?, maxMessages?, maxBytes?}` | `{messages, next?}` (bounded immutable page) |
 | `messages.list` | `{}` | `[MessageSnapshot]` |
 | `events.subscribe` | `{nonce: String, scope?: SubscriptionScope}` (nonce: unique printable ASCII, 1–128 characters) | `EventsSubscribe.Result` (below) |
+| `events.subscriptions` | `{}` | `[{subscriptionId, streamId, nonce, scope, startSequence}]` (connection-owned, no payloads) |
 | `events.unsubscribe` | `{subscriptionId: String}` | `{}` (idempotent, connection-owned) |
 | `agents.list` | `{}` | `[AgentId]` |
 | `skills.list` | `{}` | `{skills: SkillSummary[], diagnostics: SkillDiagnostic[]}` |
@@ -241,7 +303,8 @@ Collections encode as arrays. Protocol-local codecs do not alter storage formats
 - `AgentTask = {prompt: String}`; `AgentResult = {agentId: AgentId, text: String}`.
 - `Message = {id: MessageId, data: {agentId: AgentId, parentId?: MessageId, timestamp: String, payload: MessagePayload}}`.
   The shared codec verifies `id` against the canonical encoded `data`; payload variants retain their existing tagged JSON.
-- `SessionSnapshot = {id: SessionId, agentIds: [AgentId], messages: [MessageSnapshot], meta?: SessionMetadata, info?: SessionInfo}`.
+- `SessionSnapshot = {id: SessionId, agentIds: [AgentId], messages: [MessageSnapshot], meta?: SessionMetadata, info?: SessionInfo, historyHead?: MessageId}`.
+- `SessionState = {id: SessionId, agentIds: [AgentId], messageCount: Long, head?: MessageId, meta?: SessionMetadata, info?: SessionInfo}`. No transcript fields.
 - `SessionMetadata = {createdAt?: Instant, updatedAt?: Instant, archivedAt?: Instant, revision: Long}`.
   Storage assigns these values. The durable revision and update time track info/archive changes only, independently
   of message-head changes and the process-local `EventSession.revision`. Legacy records may have no metadata or unknown dates.
@@ -251,6 +314,16 @@ Collections encode as arrays. Protocol-local codecs do not alter storage formats
   content: String, blobIds: [BlobId], toolName?: String}`.
 - `ApplicationError = {code: String, message: String}` with safe display text, never provider errors, credentials,
   filesystem paths or stacks. Transcript/tool text may itself contain sensitive material.
+
+`sessions.list` is **metadata-only**: it returns summaries, never message arrays, message IDs, transcript text or
+attachment references. A client listing sessions must not fetch every session's history to render the inventory.
+Request selected history explicitly with `sessions.get` or session-scoped `events.subscribe`. This is separate from
+`messages.list` and global `events.subscribe`, which intentionally include message snapshots; the latter is not a
+metadata-only session-list subscription. Chat receives an initial inventory baseline and metadata changes through its
+independent inventory subscription. Terminal replies, failures and background turns do not trigger `sessions.list`.
+Explicit refresh/reconnect renews the appropriate read subscriptions. If publication lags a successful terminal reply,
+Chat first waits up to two seconds for the ordered live feed. Only a genuinely stalled/unpublished outcome triggers one
+fresh scoped baseline, not a whole-inventory read. Normal reply-before-event ordering does not reload history.
 
 Snapshots expose public text/attachment references, not opaque `ProviderContinuation`. They never fabricate stored
 messages or change persisted history. Listing order remains sessions/agents/blobs by ID, all messages by timestamp
@@ -520,15 +593,17 @@ Remote UI runContext stays empty; public snapshots/deltas render original author
 
 Terminal `TurnOutcome` is a discriminated **application result**, not a JSON-RPC envelope:
 
-- `{status: "succeeded", session: SessionSnapshot, result: AgentResult, newMessages: [MessageSnapshot]}`.
-- `{status: "failed", acceptance: "notAccepted" | "accepted" | "unknown", session?: SessionSnapshot, error: ApplicationError}`.
+- `{status: "succeeded", session: SessionState, result: AgentResult}`.
+- `{status: "failed", acceptance: "notAccepted" | "accepted" | "unknown", session?: SessionState, error: ApplicationError}`.
 
-Success includes the actual durable suffix (prompt plus generated output) with real persisted IDs. There is no runId,
+Terminal replies contain metadata/head and the execution result, never a transcript or `newMessages`. Live subscriptions
+own transcript delivery; connected REPL clients explicitly read bounded ancestry deltas from the returned head.
+There is no runId,
 commandId, full-result ledger, cancel, tombstone, replay or exactly-once guarantee. The optional status-only recovery
 contract below does not enable command replay or durable idempotency. An accepted typed failure
-retains the prompt and earlier saved checkpoints and returns their safe snapshot. Missing accepted-session information is **Unknown**, never inferred
-NotAccepted. Defect/shutdown returns terminal Unknown with the best safely loadable snapshot; absence is not rollback.
-NotAccepted means known not persisted, Accepted means known persisted. Snapshot heads are last confirmed knowledge,
+retains the prompt and earlier saved checkpoints and returns metadata and the last known head, not their messages. Missing accepted-session information is **Unknown**, never inferred
+NotAccepted. Defect/shutdown returns terminal Unknown with the best safely loadable metadata/head; absence is not rollback.
+NotAccepted means known not persisted, Accepted means known persisted. Returned heads are last confirmed knowledge,
 not a guarantee that an uncertain write cannot advance them.
 
 Application-scope work survives disconnect; only the connection wait is interrupted. Terminal delivery uses an

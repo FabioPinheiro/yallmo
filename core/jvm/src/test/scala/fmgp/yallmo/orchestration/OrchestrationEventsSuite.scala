@@ -5,6 +5,8 @@ import fmgp.yallmo.tool.{FunctionCall, FunctionCallId, FunctionGenericOutput, Fu
 import fmgp.yallmo.model.*
 import fmgp.yallmo.orchestration.storage.{StorageEvents, StorageInMemory}
 import java.time.Instant
+import java.util.concurrent.CopyOnWriteArrayList
+import scala.jdk.CollectionConverters.*
 import munit.FunSuite
 import zio.*
 final class OrchestrationEventsSuite extends FunSuite {
@@ -185,6 +187,285 @@ final class OrchestrationEventsSuite extends FunSuite {
     })
   }
 
+  for (cause, contentLength, offers, queuedEvents) <- List(
+      ("event_too_large", 400000, 1, 0),
+      ("queued_bytes_limit", 100000, 4, 3),
+      ("queued_events_limit", 10, OrchestrationEvents.MaxQueuedEvents + 1, OrchestrationEvents.MaxQueuedEvents)
+    )
+  do
+    test(s"overflow diagnostics identify $cause once without exposing message contents") {
+      val logs = new CopyOnWriteArrayList[String]()
+      val capture = ZLogger.default.map(line => { logs.add(line); () })
+      val (subscriptionId, streamId, failure, takeFailure) = run(ZIO.scoped(for {
+        _ <- (Runtime.removeDefaultLoggers >>> Runtime.addLogger(capture)).build
+        updates <- OrchestrationEvents.make
+        subscriber <- updates.subscribe(EventScope.Session(id))
+        message = Message(root.data.copy(payload = MessagePayload.User("PRIVATE_TRANSCRIPT" + "x" * contentLength)))
+        origin = Some(EventOrigin(id))
+        pending <- updates.begin(Chunk(message), origin)
+        _ <- ZIO.foreachDiscard(1 to offers)(_ => updates.pending(pending, origin))
+        failure <- subscriber.check.either
+        takeFailure <- subscriber.take.either
+        // A failed subscriber may still receive publications until socket cleanup; do not log each one.
+        _ <- ZIO.foreachDiscard(1 to 3)(_ => updates.pending(pending, origin))
+        _ <- updates.complete(pending, false, Chunk.empty, origin)
+        _ <- subscriber.close
+      } yield (subscriber.id, updates.streamId, failure, takeFailure)))
+      assertEquals(failure, Left("Event buffer overflow; reconnect and resubscribe"))
+      assertEquals(takeFailure, Left("Event buffer overflow; reconnect and resubscribe"))
+      val warnings = logs.asScala.filter(_.contains("Event subscription buffer overflow")).toVector
+      assertEquals(warnings.size, 1)
+      val warning = warnings.head
+      List(
+        "level=WARN",
+        s"cause=$cause",
+        s"subscriptionId=$subscriptionId",
+        s"streamId=$streamId",
+        "scope=session",
+        "graph-session",
+        s"sequence=$offers",
+        "eventType=pending",
+        "messageCount=1",
+        "sessionCount=0",
+        "estimatedEventBytes=",
+        "estimatedQueuedBytes=",
+        s"maxQueuedBytes=${OrchestrationEvents.MaxQueuedBytes}",
+        s"sampledQueuedEvents=$queuedEvents",
+        s"maxQueuedEvents=${OrchestrationEvents.MaxQueuedEvents}"
+      ).foreach(field => assert(warning.contains(field), s"Missing $field in $warning"))
+      assert(!logs.asScala.exists(_.contains("PRIVATE_TRANSCRIPT")))
+    }
+
+  test("healthy delivery below the byte and count limits emits no overflow warnings") {
+    val logs = new CopyOnWriteArrayList[String]()
+    val capture = ZLogger.default.map(line => { logs.add(line); () })
+    run(ZIO.scoped(for {
+      _ <- (Runtime.removeDefaultLoggers >>> Runtime.addLogger(capture)).build
+      updates <- OrchestrationEvents.make
+      subscriber <- updates.subscribe
+      pending <- updates.begin(Chunk(root))
+      _ <- ZIO.foreachDiscard(1 to OrchestrationEvents.MaxQueuedEvents + 1) { _ =>
+        updates.pending(pending) *> subscriber.take
+      }
+      _ <- updates.complete(pending, false, Chunk.empty)
+      _ <- subscriber.take
+      _ <- subscriber.check
+      _ <- subscriber.close
+    } yield ()))
+    assert(!logs.asScala.exists(_.contains("Event subscription buffer overflow")))
+  }
+
+  for assistantEnrolled <- List(true, false) do
+    test(
+      s"audit one plain managed turn with assistantEnrolled=$assistantEnrolled across both feeds using a real FIFO marker"
+    ) {
+      val human = AgentId("audit-human")
+      val marker = AgentId("audit-marker")
+      def throughMarker(subscription: OrchestrationEvents.Subscription): IO[String, List[SequencedEventUpdate]] = {
+        def loop(events: List[SequencedEventUpdate]): IO[String, List[SequencedEventUpdate]] =
+          subscription.take.flatMap { event =>
+            val all = events :+ event
+            event.change match {
+              case EventUpdate.Confirmed(_, _, sessions) if sessions.exists(_.agentIds.contains(marker)) =>
+                ZIO.succeed(all)
+              case _ => loop(all)
+            }
+          }
+        loop(Nil)
+      }
+      run(for {
+        registry <- AgentCatalog.fromAgents(Chunk(new Agent[Any] {
+          val id = author
+          def turn(request: fmgp.yallmo.model.llm.AgentTurnRequest) = ZIO.dieMessage("No provider calls in event audit")
+        }))
+        _ <- registry.registerUser(human) *> registry.registerUser(marker)
+        live <- OrchestratorLive.inMemory(registry)
+        before <- live.createSession(id, if assistantEnrolled then Chunk(human, author) else Chunk(human))
+        scoped <- live.events.subscribe(EventScope.Session(id))
+        inventory <- live.events.subscribe(EventScope.Sessions)
+        invocations <- Ref.make(0)
+        execution = new AgentExecution[Any] {
+          val agentId = author
+          private[orchestration] def run(task: AgentTask, history: ManagedHistory) =
+            invocations.update(_ + 1) *> history
+              .append(Chunk(MessagePayload.Assistant(task.prompt)))
+              .as(AgentTurnResult(AgentResult(author, task.prompt), RunContext()))
+        }
+        turn <- live.submit(id, human, AgentTask("synthetic audit prompt"), execution)
+        // A real later mutation is a FIFO barrier on each feed, not a sleep or a guess that queues have drained.
+        _ <- live.addSessionAgent(id, marker)
+        scopedAll <- throughMarker(scoped)
+        inventoryAll <- throughMarker(inventory)
+        scopedEvents = scopedAll.dropRight(2)
+        inventoryEvents = inventoryAll.dropRight(1)
+        count <- invocations.get
+        _ <- scoped.close *> inventory.close
+        _ <- ZIO.logInfo(
+          s"Event audit plain turn: sessionUpdates=${scopedEvents.size} inventoryUpdates=${inventoryEvents.size} total=${scopedEvents.size + inventoryEvents.size}"
+        )
+      } yield {
+        assertEquals(count, 1)
+        assertEquals(turn.session.messages.size, 2)
+        assertEquals(scopedEvents.size, if assistantEnrolled then 6 else 8)
+        assertEquals(inventoryEvents.size, if assistantEnrolled then 2 else 3)
+        assertEquals(scopedEvents.size + inventoryEvents.size, if assistantEnrolled then 8 else 11)
+        assert(turn.session.agentIds.contains(author))
+        assertEquals(
+          scopedEvents.map(_.sequence),
+          (scoped.startSequence + 1 until scopedAll(scopedEvents.size).sequence).toList
+        )
+        assertEquals(
+          inventoryEvents.map(_.sequence),
+          (inventory.startSequence + 1 until inventoryAll(inventoryEvents.size).sequence).toList
+        )
+        val canonical = scopedEvents.collect { case SequencedEventUpdate(_, EventUpdate.Confirmed(_, _, sessions), _) =>
+          sessions
+        }.flatten
+        var previous = EventSession.from(before, 0L)
+        var unchanged = 0
+        canonical.foreach { update =>
+          val selected = update.copy(revision = 0L)
+          if selected == previous then unchanged += 1
+          previous = selected
+        }
+        assertEquals(canonical.size, if assistantEnrolled then 2 else 3)
+        assertEquals(unchanged, 0)
+        println(
+          s"Event audit classification: canonicalConfirmations=${canonical.size} unchangedSessionConfirmations=$unchanged emptyPending=${scopedEvents
+              .count(_.change match { case EventUpdate.Pending(_, messages) => messages.isEmpty; case _ => false })}"
+        )
+        assert(inventoryEvents.forall(_.change match {
+          case EventUpdate.Confirmed(_, messages, sessions) => messages.isEmpty && sessions.nonEmpty
+          case _                                            => false
+        }))
+        val observations = scopedEvents.flatMap(_.change match {
+          case EventUpdate.Pending(_, messages)      => messages.map(_.id)
+          case EventUpdate.Confirmed(_, messages, _) => messages.map(_.id)
+          case _                                     => Nil
+        })
+        assertEquals(observations.toSet, turn.session.messages.map(_.id).toSet)
+        assertEquals(scopedEvents.flatMap(_.origin.flatMap(_.turnId)).distinct.size, 1)
+      })
+    }
+
+  test("StorageEvents keeps no-op participant results and errors without publishing; real enrollment still publishes") {
+    val participant = AgentId("new-participant")
+    val missing = SessionId.unsafe("missing")
+    run(for {
+      base <- StorageInMemory.make
+      before <- base.createSession(id, Chunk(author))
+      updates <- OrchestrationEvents.make
+      scoped <- updates.subscribe(EventScope.Session(id))
+      inventory <- updates.subscribe(EventScope.Sessions)
+      reject <- Ref.make(false)
+      calls <- Ref.make(0)
+      storage = new StorageEvents(
+        new StorageProbe(base) {
+          override def addSessionAgent(id: SessionId, agent: AgentId) = calls.update(_ + 1) *> reject.get.flatMap {
+            case true  => ZIO.fail(problem)
+            case false => base.addSessionAgent(id, agent)
+          }
+        },
+        updates
+      )
+      first <- storage.addSessionAgent(id, author)
+      second <- storage.addSessionAgent(id, author)
+      absent <- storage.addSessionAgent(missing, author).either
+      _ <- reject.set(true)
+      rejected <- storage.addSessionAgent(id, author).either
+      _ <- reject.set(false)
+      enrolled <- storage.addSessionAgent(id, participant)
+      // This genuinely new participant is also the FIFO marker for every preceding no-op/error.
+      pending <- scoped.take
+      confirmed <- scoped.take
+      metadata <- inventory.take
+      attempts <- calls.get
+      _ <- scoped.close *> inventory.close
+    } yield {
+      assertEquals(first, before)
+      assertEquals(second, before)
+      assertEquals(absent, Left(YallmoError.SessionNotFound(missing)))
+      assertEquals(rejected, Left(problem))
+      assertEquals(attempts, 4)
+      assertEquals(enrolled.agentIds, before.agentIds :+ participant)
+      assertEquals(pending.sequence, scoped.startSequence + 1)
+      assertEquals(confirmed.sequence, scoped.startSequence + 2)
+      assertEquals(metadata.sequence, inventory.startSequence + 1)
+      assert(pending.change.isInstanceOf[EventUpdate.Pending])
+      val canonical = confirmed.change.asInstanceOf[EventUpdate.Confirmed]
+      assertEquals(canonical.sessions.map(_.agentIds), Chunk(enrolled.agentIds))
+      assertEquals(metadata.change, canonical)
+    })
+  }
+
+  test("OrchestratorLive validates an already-enrolled participant before the storage no-op") {
+    val unknown = AgentId("unknown-enrolled")
+    run(for {
+      base <- StorageInMemory.make
+      _ <- base.createSession(id, Chunk(unknown))
+      registry <- AgentCatalog.fromAgents(Chunk.empty[Agent[Any]])
+      live <- OrchestratorLive.make(base, registry)
+      expected <- registry.validateAuthor(unknown).either
+      actual <- live.addSessionAgent(id, unknown).either
+      saved <- base.loadSession(id)
+    } yield {
+      assert(expected.isLeft)
+      assertEquals(actual.left.toOption, expected.left.toOption)
+      assertEquals(saved.agentIds, Chunk(unknown))
+    })
+  }
+
+  test("inventory delivers only confirmed metadata, with contiguous local sequences and no message retention") {
+    run(for {
+      base <- StorageInMemory.make
+      updates <- OrchestrationEvents.make
+      inventory <- updates.subscribe(EventScope.Sessions)
+      storage = new StorageEvents(base, updates)
+      _ <- storage.createSession(id, Chunk(author))
+      _ <- storage.putMessagesAndUpdateSession(id, None, Chunk(root, child))
+      _ <- storage.putMessage(Message(root.data.copy(payload = MessagePayload.User("not-in-inventory"))))
+      _ <- storage.addSessionAgent(id, AgentId("participant"))
+      events <- ZIO.collectAll(List.fill(3)(inventory.take))
+      pending <- inventory.takePendingObservations
+      _ <- inventory.check
+      _ <- inventory.close
+    } yield {
+      assert(pending.isEmpty)
+      assertEquals(events.map(_.sequence), (inventory.startSequence + 1 to inventory.startSequence + 3).toList)
+      val changes = events.map(_.change.asInstanceOf[EventUpdate.Confirmed])
+      assert(changes.forall(_.messages.isEmpty))
+      assertEquals(changes.map(_.sessions.head.messageCount), List(0L, 2L, 2L))
+      assert(changes.last.sessions.head.agentIds.contains(AgentId("participant")))
+    })
+  }
+
+  test("large existing ancestry is not resent for a tiny append or metadata-only mutation") {
+    run(for {
+      base <- StorageInMemory.make
+      _ <- base.createSession(id, Chunk(author))
+      large = Message(root.data.copy(payload = MessagePayload.User("PRIVATE_HISTORY" + "x" * 400000)))
+      _ <- base.putMessagesAndUpdateSession(id, None, Chunk(large))
+      updates <- OrchestrationEvents.make
+      scoped <- updates.subscribe(EventScope.Session(id))
+      storage = new StorageEvents(base, updates)
+      tiny = Message(child.data.copy(parentId = Some(large.id)))
+      _ <- storage.putMessagesAndUpdateSession(id, Some(large.id), Chunk(tiny))
+      pending <- scoped.take
+      confirmed <- scoped.take
+      _ <- storage.addSessionAgent(id, AgentId("participant"))
+      _ <- scoped.take
+      metadata <- scoped.take
+      _ <- scoped.check
+      _ <- scoped.close
+    } yield {
+      assertEquals(pending.change.asInstanceOf[EventUpdate.Pending].messages.map(_.id), Chunk(tiny.id))
+      val delta = confirmed.change.asInstanceOf[EventUpdate.Confirmed]
+      assertEquals(delta.messages.map(_.id), Chunk(tiny.id))
+      assertEquals(delta.sessions.head.messageCount, 2L)
+      assert(metadata.change.asInstanceOf[EventUpdate.Confirmed].messages.isEmpty)
+    })
+  }
+
   test("concurrent immutable puts retain both bootstrap observations without blocking a session append") {
     run(for {
       base <- StorageInMemory.make
@@ -294,14 +575,18 @@ final class OrchestrationEventsSuite extends FunSuite {
       updates <- OrchestrationEvents.make
       subscriber <- updates.subscribe
       reading <- Promise.make[Nothing, Unit]
+      firstRead <- Ref.make(true)
       storage = new StorageEvents(
         new StorageProbe(base) {
           override def addSessionAgent(id: SessionId, author: AgentId) = { val _ = (id, author); ZIO.fail(problem) }
-          override def loadSession(id: SessionId) = { val _ = id; reading.succeed(()) *> ZIO.never }
+          override def loadSession(id: SessionId) = firstRead.getAndSet(false).flatMap {
+            case true  => base.loadSession(id)
+            case false => reading.succeed(()) *> ZIO.never
+          }
         },
         updates
       )
-      writer <- storage.addSessionAgent(id, author).fork
+      writer <- storage.addSessionAgent(id, AgentId("new-participant")).fork
       _ <- reading.await
       _ <- subscriber.take
       exit <- writer.interrupt
@@ -371,10 +656,10 @@ final class OrchestrationEventsSuite extends FunSuite {
         canonical.map(_.messages.map(_.id)),
         List(
           Chunk(root.id, child.id),
-          Chunk(root.id),
-          Chunk(root.id),
-          Chunk(root.id, child.id),
-          Chunk(root.id, child.id)
+          Chunk.empty,
+          Chunk.empty,
+          Chunk(child.id),
+          Chunk.empty
         )
       )
       assert(canonical.forall(_.sessions.map(_.id) == Chunk(shared)))
@@ -574,8 +859,7 @@ final class OrchestrationEventsSuite extends FunSuite {
       assert(objectConfirmation.sessions.isEmpty)
       val pointer = observed.last.change.asInstanceOf[EventUpdate.Confirmed]
       assertEquals(pointer.sessions.head.head, canonical.messages.lastOption.map(_.id))
-      assertEquals(pointer.messages.map(_.id), canonical.messages.map(_.id))
-      assertEquals(pointer.messages.map(_.content), Chunk("prompt", "competitor"))
+      assert(pointer.messages.isEmpty) // Unchanged canonical head does not retransmit known ancestry.
       assert(!pointer.messages.exists(_.content == "side-branch"))
     })
   }
@@ -604,7 +888,7 @@ final class OrchestrationEventsSuite extends FunSuite {
       assertEquals(copies.size, 1)
       assertEquals(copies.head.parentId, None)
       assertNotEquals(copies.head.id, child.id)
-      assertEquals(confirmed.map(_.messages.map(_.id)), List(copies.map(_.id), copies.map(_.id)))
+      assertEquals(confirmed.map(_.messages.map(_.id)), List(copies.map(_.id), Seq.empty))
       assert(confirmed.forall(_.sessions.head.head.contains(copies.last.id)))
       assertEquals(events.map(_.sequence), (scoped.startSequence + 1 to scoped.startSequence + 4).toList)
     })

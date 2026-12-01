@@ -10,6 +10,7 @@ import zio.Chunk
 /** Subscription selection follows canonical ancestry, not exclusive ownership of immutable messages. */
 enum EventScope {
   case All
+  case Sessions
   case Session(sessionId: SessionId)
 }
 

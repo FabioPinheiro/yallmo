@@ -104,7 +104,9 @@ final class ConversationGraphModelSuite extends FunSuite {
     h.model.setLive(false)
     val ownMeta = Some(SessionMetadata(revision = 2L))
     val ownInfo = Some(SessionInfo(title = Some("Edited while paused")))
-    h.model.acceptTitleInfo(SessionSnapshot(initial.id, initial.agentIds, Nil, ownMeta, ownInfo))
+    h.model.acceptTitleInfo(
+      SessionState(initial.id, initial.agentIds, initial.messageCount, initial.head, ownMeta, ownInfo)
+    )
     val after = h.model.state.now().snapshot.get
     assertEquals(after.messages, before.messages)
     assertEquals(after.sessions.head.head, before.sessions.head.head)

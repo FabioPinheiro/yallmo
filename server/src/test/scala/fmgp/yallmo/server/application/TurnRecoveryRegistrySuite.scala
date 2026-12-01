@@ -12,9 +12,8 @@ final class TurnRecoveryRegistrySuite extends ZSuite {
   private val id = "00000000-0000-0000-0000-000000000001"
   private val next = "00000000-0000-0000-0000-000000000002"
   private val success: TurnOutcome = TurnOutcome.Succeeded(
-    SessionSnapshot(SessionId.unsafe("test"), Chunk.empty, Chunk.empty),
-    AgentResult(AgentId("assistant"), "not retained"),
-    Chunk.empty
+    SessionState.from(SessionSnapshot(SessionId.unsafe("test"), Chunk.empty, Chunk.empty)),
+    AgentResult(AgentId("assistant"), "not retained")
   )
 
   testZ("active records are owner-scoped, bounded and never evicted; duplicate IDs cannot execute twice") {

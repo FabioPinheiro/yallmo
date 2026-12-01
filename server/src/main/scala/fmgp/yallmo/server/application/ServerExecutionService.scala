@@ -132,14 +132,13 @@ final class ServerExecutionService private[application] (
                   TurnOutcome.Failed(
                     if failure.acceptedSession.nonEmpty then PromptAcceptance.Accepted
                     else PromptAcceptance.Unknown,
-                    Some(SessionSnapshot.from(failure.acceptedSession.getOrElse(previous))),
+                    Some(SessionState.from(failure.acceptedSession.getOrElse(previous))),
                     ApplicationError("execution_failed", "Execution failed; refresh session before continuing")
                   ),
                 turn =>
                   TurnOutcome.Succeeded(
-                    SessionSnapshot.from(turn.session),
-                    turn.result,
-                    turn.session.messages.drop(previous.messages.size).map(MessageSnapshot.from)
+                    SessionState.from(turn.session),
+                    turn.result
                   )
               )
           )
@@ -158,7 +157,7 @@ final class ServerExecutionService private[application] (
           application.master.loadSession(sessionId).exit.map { snapshot =>
             TurnOutcome.Failed(
               PromptAcceptance.Unknown,
-              snapshot.toEither.toOption.map(SessionSnapshot.from),
+              snapshot.toEither.toOption.map(SessionState.from),
               ApplicationError("execution_unknown", "Execution outcome unknown; refresh session before continuing")
             )
           }

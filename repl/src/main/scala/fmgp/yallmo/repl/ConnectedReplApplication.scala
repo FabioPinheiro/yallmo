@@ -119,32 +119,66 @@ final class ConnectedReplApplication private (
                     state.remoteHeadMessageId,
                     state.remoteResetContinuation
                   )
-                  .fold(
-                    error => remoteFailure(state, error),
+                  .foldZIO(
+                    error => ZIO.succeed(remoteFailure(state, error)),
                     {
-                      case TurnOutcome.Succeeded(stored, _, messages) =>
-                        ReplTransition(
-                          withSnapshot(state, stored).copy(remoteResetContinuation = false),
-                          Chunk(ReplEvent.SnapshotDelta(messages))
+                      case TurnOutcome.Succeeded(stored, _) =>
+                        val retained = state.copy(
+                          sessionId = Some(stored.id.value),
+                          remoteHeadMessageId = stored.head,
+                          remoteNewSessionName = None,
+                          remoteSubmissionUncertain = false,
+                          remoteResetContinuation = false
                         )
+                        stored.head
+                          .fold[IO[OrchestratorClient.Error, Chunk[MessageSnapshot]]](ZIO.succeed(Chunk.empty))(head =>
+                            client.readHistory(head, state.remoteHeadMessageId)
+                          )
+                          .fold(
+                            _ =>
+                              ReplTransition(
+                                retained.copy(remoteSubmissionUncertain = true),
+                                Chunk(
+                                  ReplEvent.AgentFailed(
+                                    "The turn completed, but its saved messages could not be read. Use /history before continuing; do not resend the prompt."
+                                  )
+                                )
+                              ),
+                            messages => {
+                              val extendsKnown = state.remoteHeadMessageId.isEmpty || messages.headOption
+                                .forall(_.parentId == state.remoteHeadMessageId)
+                              val event = if extendsKnown then ReplEvent.SnapshotDelta(messages)
+                              else ReplEvent.SnapshotTranscript(messages, Some(stored.id.value))
+                              ReplTransition(retained, Chunk(event))
+                            }
+                          )
                       case TurnOutcome.Failed(acceptance, stored, _) =>
-                        val retained = stored.fold(state)(withSnapshot(state, _))
+                        val retained = stored.fold(state)(reference =>
+                          state.copy(
+                            sessionId = Some(reference.id.value),
+                            remoteHeadMessageId = reference.head,
+                            remoteNewSessionName = None
+                          )
+                        )
                         val message = acceptance match {
                           case PromptAcceptance.Accepted =>
                             "Remote execution failed after prompt acceptance; the prompt remains in history."
                           case PromptAcceptance.NotAccepted => "Remote execution failed; the prompt was not accepted."
                           case PromptAcceptance.Unknown     => ConnectedReplApplication.Uncertain
                         }
-                        ReplTransition(
-                          retained.copy(
-                            remoteResetContinuation = if acceptance == PromptAcceptance.Accepted then false
-                            else retained.remoteResetContinuation,
-                            remoteSubmissionUncertain = acceptance == PromptAcceptance.Unknown
-                          ),
-                          stored.fold(Chunk.empty[ReplEvent])(s =>
-                            Chunk(ReplEvent.SnapshotTranscript(s.messages, Some(s.id.value)))
-                          ) :+ ReplEvent.AgentFailed(message)
-                        )
+                        ZIO.foreach(stored)(reference => client.loadSession(reference.id).either).map { snapshot =>
+                          val transcript = snapshot.toList
+                            .flatMap(_.toOption)
+                            .map(s => ReplEvent.SnapshotTranscript(s.messages, Some(s.id.value)))
+                          ReplTransition(
+                            retained.copy(
+                              remoteResetContinuation = if acceptance == PromptAcceptance.Accepted then false
+                              else retained.remoteResetContinuation,
+                              remoteSubmissionUncertain = acceptance == PromptAcceptance.Unknown
+                            ),
+                            Chunk.fromIterable(transcript) :+ ReplEvent.AgentFailed(message)
+                          )
+                        }
                     }
                   )
             )

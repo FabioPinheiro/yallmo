@@ -1,4 +1,4 @@
-# YallmoBuddy
+# Yallmo Buddy
 
 A small **SwiftUI/AppKit macOS application**, separate from Yallmo's server. Its source includes microphone capture,
 direct sherpa WebSocket streaming, transcript history, permission controls and native Unicode keyboard-event insertion.

@@ -160,8 +160,8 @@ See the [RPC guide](rpc/README-RPC.md) for runnable examples, authentication, re
 ### Module dependencies
 
 Solid arrows point from a module to its direct code dependencies. Dashed arrows show explicitly labeled test-only
-dependencies or build-time resource packaging, not production code dependencies. JVM/JS labels select the matching
-cross-project variant; the root project aggregates the main application modules.
+dependencies, build-time resource packaging, or runtime communication, not production code dependencies. JVM/JS labels
+select the matching cross-project variant; the root project aggregates the main application modules.
 
 ```mermaid
 flowchart BT
@@ -169,6 +169,7 @@ flowchart BT
     repl -->|JVM| core["core · JVM / JS"]
     repl -->|JVM| harness["ClientHarness · JVM / JS<br/>client-harness/"]
     web["web-harness · Scala.js"] -->|JS| harness
+    web -.->|uses JSON-RPC / WebSocket at runtime| server
     web -->|JS| protocol["protocol · JVM / JS"]
     server -->|JVM| core
     server -->|JVM| protocol
@@ -185,11 +186,62 @@ flowchart BT
     protocol --> model
 ```
 
-This is a build graph, not a deployment diagram: the connected REPL and website communicate with a separately running
-server over JSON-RPC/WebSocket. ClientHarness is independent of the server, protocol, core and model modules.
 `scalamode` depends on model/filesystem/rpc, not core/server. Restricted snippets use reviewed API artifacts and
 pinned dependencies, never the whole application classpath. JVM core packages isolated linker tooling as resources;
 the server adds the four reviewed JS API products. Bundling tooling does not make it a snippet compile/link dependency.
 The fixture project depends on `scalamode` and is used by core through `test->compile` only; its artifacts contain
 reviewed helpers rather than test suites or test-framework dependencies and are not bundled into the application.
 `browser-STT-TTS/` and the shared browser-audio JavaScript are assets, not sbt modules; they are packaged by the clients/server.
+
+### Infrastructure — Docker Sandbox development setup
+
+This graph describes the runtime infrastructure checked-in [Sandbox environment](sbxenv.yaml) and [Yallmo Repo Config](yallmo.yaml).
+
+```mermaid
+flowchart LR
+    subgraph host["Host machine"]
+        direction TB
+        browser["Browser<br/>web-harness"]
+        files["Host files<br/>repository, workspaces, storage, logs, Pi profile, skills"]
+
+        subgraph sandbox["Docker Sandbox · yallmo-sandbox (Yallmo + Pi + Zsh kits)"]
+            serverProcess["Yallmo JVM server + orchestrator<br/>serves packaged website · :8080"]
+            piProcess["Pi / shell / development tools"]
+            vite["Vite dev server · :5173<br/>optional"]
+        end
+
+        subgraph proxies["Docker Sandbox host-managed proxies"]
+            egress["Outbound HTTP(S) proxy<br/>network allowlist + host-service routing"]
+            credentials["Credential injection<br/>real OpenAI OAuth / optional GitHub token stay on host"]
+        end
+
+        yallmoBuddy[Yallmo-Buddy - MacOS aplication for fast speech] --> asr
+
+        subgraph asr["Docker container · yallmo-sherpa-onnx (Optional)"]
+            sherpa["sherpa-onnx + ASR model<br/>WebSocket /stream · :6006"]
+        end
+
+        subgraph modelRunner["Docker Model Runner · local model service"]
+            modelApi["OpenAI-compatible API<br/>127.0.0.1:12434/engines/v1"]
+            localModel["Local model<br/>e.g. ai/gemma4:E4B"]
+            modelApi --> localModel
+        end
+
+        browser -->|"HTTP + JSON-RPC / WebSocket · 127.0.0.1:8080"| serverProcess
+        browser -.->|"dev only · 127.0.0.1:15173"| vite
+        files -.->|"workspace / bind mounts"| workload
+        serverProcess --> egress
+        piProcess --> egress
+        egress -->|"host.docker.internal:12434 → localhost:12434"| modelApi
+        egress --> credentials
+        serverProcess -.->|"optional ASR · host.docker.internal:6006; host-port approval required"| sherpa
+    end
+
+    subgraph external["Outside the host machine"]
+        remoteModels["External model APIs<br/>ChatGPT / OpenAI endpoints"]
+        github["GitHub API / HTTPS Git<br/>optional"]
+    end
+
+    credentials -->|"HTTPS · host-managed OAuth"| remoteModels
+    credentials -.->|"HTTPS · host-managed token"| github
+```

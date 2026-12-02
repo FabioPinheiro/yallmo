@@ -1,6 +1,7 @@
 package fmgp.yallmo.tool
 
 import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
+import fmgp.yallmo.skill.{SkillContent, SkillRef}
 
 import zio.json.*
 import zio.json.ast.Json
@@ -42,6 +43,43 @@ sealed trait FunctionCallOutput {
 
 final case class FunctionGenericOutput(callId: FunctionCallId, name: FunctionKey, output: String)
     extends FunctionCallOutput
+
+/** Successful full skill/section reads carried by this conversation message. Search excerpts and failures are not
+  * loaded skills. The model-facing text is derived from these contents, never persisted a second time.
+  */
+final case class SkillLoaded(callId: FunctionCallId, skills: Map[SkillRef, SkillContent]) extends FunctionCallOutput {
+  def name: FunctionKey = SkillsToolDefinition.ReadSkill
+  def renderForLlm: String = SkillLoaded.renderForLlm(skills)
+  def output: String = renderForLlm
+}
+
+object SkillLoaded {
+
+  /** Deterministic JSON keeps exact references and arbitrary source text unambiguous. */
+  def renderForLlm(skills: Map[SkillRef, SkillContent]): String = {
+    val sorted: Map[String, String] =
+      scala.collection.immutable.SortedMap.from(skills.map { case (ref, content) => ref.value -> content.value })
+    sorted.toJson
+  }
+
+  private case class Fields(callId: FunctionCallId, name: FunctionKey, skills: Map[SkillRef, SkillContent])
+      derives JsonCodec
+
+  given JsonCodec[SkillLoaded] = summon[JsonCodec[Fields]].transformOrFail(
+    fields =>
+      Either.cond(
+        fields.name == SkillsToolDefinition.ReadSkill,
+        SkillLoaded(fields.callId, fields.skills),
+        "SkillLoaded requires name=readSkill"
+      ),
+    loaded =>
+      Fields(
+        loaded.callId,
+        loaded.name,
+        scala.collection.immutable.ListMap.from(loaded.skills.toSeq.sortBy(_._1.value))
+      )
+  )
+}
 
 /** CompilationError includes compiler setup/launch-stage diagnostics. TimedOut covers the shared compilation/execution
   * deadline. Executed is an attempt outcome, not a success guarantee: inspect exitCode.
@@ -157,10 +195,16 @@ object FunctionCallOutput {
     json =>
       json.as[Discriminator].flatMap { discriminator =>
         if discriminator.name == FunctionKey.scalamode then json.as[ScalaModeOutput]
+        else if discriminator.name == SkillsToolDefinition.ReadSkill && (json match {
+            case obj: Json.Obj => obj.fields.exists(_._1 == "skills")
+            case _             => false
+          })
+        then json.as[SkillLoaded]
         else json.as[FunctionGenericOutput]
       },
     output =>
       (output match {
+        case value: SkillLoaded           => value.toJsonAST
         case value: ScalaModeOutput       => value.toJsonAST
         case value: FunctionGenericOutput => value.toJsonAST
       }).fold(error => throw new IllegalStateException(error), identity)

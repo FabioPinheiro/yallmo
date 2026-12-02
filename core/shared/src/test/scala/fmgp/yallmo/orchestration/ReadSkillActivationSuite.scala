@@ -1,5 +1,7 @@
 package fmgp.yallmo.orchestration
 
+import fmgp.yallmo.skill.SkillContent
+
 import fmgp.yallmo.model.*
 import fmgp.yallmo.model.llm.*
 import fmgp.yallmo.orchestration.config.AgentCapabilities
@@ -12,9 +14,15 @@ import RunnerTestSupport.*
 final class ReadSkillActivationSuite extends ZSuite {
   private val id = AgentId("reader-agent")
   private val a =
-    Skill("a", "A metadata", "MAIN A", sections = Map("refs/a.md" -> "SECTION A", "b.md" -> "OTHER SECTION"))
-  private val b = Skill("b", "B metadata", "MAIN B", sections = Map("refs/a.md" -> "SECTION B"))
-  private val hidden = Skill("hidden", "HIDDEN META", "HIDDEN MAIN", disableModelInvocation = true)
+    Skill(
+      "a",
+      "A metadata",
+      SkillContent("MAIN A"),
+      sections = Map("refs/a.md" -> SkillContent("SECTION A"), "b.md" -> SkillContent("OTHER SECTION"))
+    )
+  private val b =
+    Skill("b", "B metadata", SkillContent("MAIN B"), sections = Map("refs/a.md" -> SkillContent("SECTION B")))
+  private val hidden = Skill("hidden", "HIDDEN META", SkillContent("HIDDEN MAIN"), disableModelInvocation = true)
   private val reader = ReadSkillTool(Seq(a, b, hidden))
   private val context =
     StaticContext[Any]("system", Chunk(reader.definition), Chunk(a, b, hidden), Chunk(SkillsToolDefinition))
@@ -66,7 +74,23 @@ final class ReadSkillActivationSuite extends ZSuite {
       val outputs = result.runContext.messages.collect { case MessagePayload.ToolOutput(value) => value }
       assertEquals(outputs.map(_.callId.value), Chunk("main-call", "section-call"))
       assertEquals(outputs.map(_.name), Chunk(reader.definition.name, reader.definition.name))
-      assertEquals(outputs(1).output, """{"name":"a","section":"refs/a.md","content":"SECTION A"}""")
+      val loadedContents = result.runContext.messages
+        .collect { case MessagePayload.ToolOutput(value: SkillLoaded) =>
+          value.skills
+        }
+        .flatMap(_.toSeq)
+        .toMap
+      assertEquals(
+        loadedContents,
+        Map(a.ref -> a.instructions, fmgp.yallmo.skill.SkillRef("a", Some("refs/a.md")) -> SkillContent("SECTION A"))
+      )
+      assertEquals(
+        outputs(1),
+        SkillLoaded(
+          call("a", true).id,
+          Map(fmgp.yallmo.skill.SkillRef("a", Some("refs/a.md")) -> SkillContent("SECTION A"))
+        )
+      )
       assert(!outputs(1).output.contains("MAIN A") && !outputs(1).output.contains("OTHER SECTION"))
       assert(seen(2).modelInput.map(_.contentStr).mkString.contains("SECTION A"))
     }

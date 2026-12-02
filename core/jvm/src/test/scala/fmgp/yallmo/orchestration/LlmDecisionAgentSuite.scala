@@ -1,5 +1,7 @@
 package fmgp.yallmo.orchestration
 
+import fmgp.yallmo.skill.SkillContent
+
 import fmgp.yallmo.skill.Skill
 import fmgp.yallmo.orchestration.config.AgentCapabilities
 import fmgp.yallmo.tool.{FunctionKey, FunctionToolDefinition, SkillsToolDefinition}
@@ -54,11 +56,11 @@ final class LlmDecisionAgentSuite extends FunSuite {
     val visible = Skill(
       "guide&<>\"'",
       "Guidance & <care> \"please\" 'now'",
-      "PRIVATE BODY",
-      sections = Map("private/path.md" -> "PRIVATE SECTION")
+      SkillContent("PRIVATE BODY"),
+      sections = Map("private/path.md" -> SkillContent("PRIVATE SECTION"))
     )
-    val hidden = Skill("hidden", "PRIVATE HIDDEN", "PRIVATE BODY", disableModelInvocation = true)
-    val denied = Skill("denied", "PRIVATE DENIED", "PRIVATE BODY")
+    val hidden = Skill("hidden", "PRIVATE HIDDEN", SkillContent("PRIVATE BODY"), disableModelInvocation = true)
+    val denied = Skill("denied", "PRIVATE DENIED", SkillContent("PRIVATE BODY"))
     val available = StaticContext[Any](
       "System",
       functions =
@@ -98,8 +100,16 @@ final class LlmDecisionAgentSuite extends FunSuite {
 
   for (label, skills, policy) <- List(
       ("empty", Chunk.empty[Skill], AgentCapabilities()),
-      ("disabled", Chunk(Skill("hidden", "PRIVATE", "PRIVATE", disableModelInvocation = true)), AgentCapabilities()),
-      ("denied", Chunk(Skill("denied", "PRIVATE", "PRIVATE")), AgentCapabilities(skills = Some(Set.empty)))
+      (
+        "disabled",
+        Chunk(Skill("hidden", "PRIVATE", SkillContent("PRIVATE"), disableModelInvocation = true)),
+        AgentCapabilities()
+      ),
+      (
+        "denied",
+        Chunk(Skill("denied", "PRIVATE", SkillContent("PRIVATE"))),
+        AgentCapabilities(skills = Some(Set.empty))
+      )
     )
   do
     test(s"$label decision catalog adds neither wrapper nor duplicate task advertisement") {

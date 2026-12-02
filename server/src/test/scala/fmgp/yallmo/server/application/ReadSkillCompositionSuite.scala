@@ -1,5 +1,7 @@
 package fmgp.yallmo.server.application
 
+import fmgp.yallmo.skill.SkillContent
+
 import fmgp.yallmo.orchestration.config.ConfigService
 
 import fmgp.yallmo.model.*
@@ -20,12 +22,10 @@ final class ReadSkillCompositionSuite extends ZSuite {
     agents = Map(id -> AgentConfig("OAIAgent", Seq(provider), config = Json.Obj("model" -> Json.Str("model")))),
     providers = Map(provider -> ProviderConfig.OAI("http://127.0.0.1:1/v1"))
   )
-  private val skill = Skill("guide", "metadata", "MAIN")
+  private val skill = Skill("guide", "metadata", SkillContent("MAIN"))
   private def service(skills: Seq[Skill]): SkillService = new SkillService {
     val catalog = skills
     val diagnostics = Seq.empty
-    def readSkill(name: String): IO[YallmoError, Skill] =
-      ZIO.fromOption(skills.find(_.name == name)).orElseFail(YallmoError.UnknownSkill(name))
   }
   private val file = new AgentFunction[Any] {
     val definition = FilesystemToolDefinition.ReadFileDefinition

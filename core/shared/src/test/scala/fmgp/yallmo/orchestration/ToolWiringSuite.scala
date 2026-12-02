@@ -1,5 +1,7 @@
 package fmgp.yallmo.orchestration
 
+import fmgp.yallmo.skill.SkillContent
+
 import fmgp.yallmo.skill.Skill
 import fmgp.yallmo.model.*
 import fmgp.yallmo.model.llm.*
@@ -178,7 +180,7 @@ final class ToolWiringSuite extends FunSuite {
 
   test("skill restrictions are retained without filtering wired tools again") {
     run {
-      val skill = Skill("brief", "be brief", "instructions")
+      val skill = Skill("brief", "be brief", SkillContent("instructions"))
       val added = tool("local", function("local_operation"))
       ToolWiringResolver
         .resolve(

@@ -1,5 +1,7 @@
 package fmgp.yallmo.provider
 
+import fmgp.yallmo.skill.SkillContent
+
 import fmgp.yallmo.model.*
 import fmgp.yallmo.model.llm.*
 import fmgp.yallmo.orchestration.config.AgentCapabilities
@@ -14,11 +16,11 @@ abstract class SkillRequestProjectionSuite extends FunSuite {
   private val visible = Skill(
     "a&b",
     "VISIBLE META",
-    "PRIVATE MAIN",
-    sections = Map("secret.md" -> "PRIVATE SECTION"),
+    SkillContent("PRIVATE MAIN"),
+    sections = Map("secret.md" -> SkillContent("PRIVATE SECTION")),
     metadata = SkillMetadata(Json.Obj("author" -> Json.Str("PRIVATE AUTHOR")))
   )
-  private val denied = Skill("denied", "DENIED META", "DENIED MAIN")
+  private val denied = Skill("denied", "DENIED META", SkillContent("DENIED MAIN"))
   private val hidden = visible.copy(name = "hidden", description = "HIDDEN META", disableModelInvocation = true)
   private val continuation =
     ProviderContinuation(ProviderId.unsafe("openai-codex-responses"), Some("rs-1"), "opaque-content")

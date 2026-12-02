@@ -49,7 +49,11 @@ object FileSkillService {
               sections <- readSections(fs, directory)
                 .mapError(error => ResourceDiagnostic(directory, s"Cannot load sections: ${error.getMessage}"))
               metadata <- readMetadata(fs, directory)
-            } yield (directory, skill.copy(sections = sections, metadata = metadata._1), metadata._2)).either
+            } yield (
+              directory,
+              skill.copy(sections = sections.view.mapValues(SkillContent(_)).toMap, metadata = metadata._1),
+              metadata._2
+            )).either
           }
           result = build(candidates)
         } yield result).catchAll {
@@ -67,7 +71,6 @@ object FileSkillService {
   private def unavailable(diagnostic: ResourceDiagnostic): SkillService = new SkillService {
     override val catalog: Vector[Skill] = Vector.empty
     override val diagnostics: Vector[ResourceDiagnostic] = Vector(diagnostic)
-    override def readSkill(name: String): IO[YallmoError, Skill] = ZIO.fail(YallmoError.UnknownSkill(name))
   }
 
   private def build(
@@ -96,11 +99,6 @@ object FileSkillService {
     new SkillService {
       override val catalog: Vector[Skill] = entries.valuesIterator.map(_._2).toVector.sortBy(_.name)
       override val diagnostics: Vector[ResourceDiagnostic] = warnings
-      override def readSkill(name: String): IO[YallmoError, Skill] =
-        entries.get(name) match {
-          case None             => ZIO.fail(YallmoError.UnknownSkill(name))
-          case Some((_, skill)) => ZIO.succeed(skill)
-        }
     }
   }
 
@@ -296,7 +294,7 @@ object FileSkillService {
     val lineBreak = "\r\n|\n|\r".r
     val breaks = lineBreak.findAllMatchIn(text).take(end + 1).toVector
     val body = if breaks.size > end then text.substring(breaks(end).end) else ""
-    Skill(name, description, body, disabled)
+    Skill(name, description, SkillContent(body), disabled)
   }.toEither.left.map(_ =>
     "Invalid SKILL.md frontmatter: require a kebab-case name (1–64), description (1–1024), and valid bounded YAML"
   )

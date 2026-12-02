@@ -15,11 +15,23 @@ package fmgp.yallmo.skill
 final case class Skill(
     name: String,
     description: String,
-    instructions: String,
+    instructions: SkillContent,
     disableModelInvocation: Boolean = false,
-    sections: Map[String, String] = Map.empty,
+    sections: Map[String, SkillContent] = Map.empty,
     metadata: SkillMetadata = SkillMetadata.empty
 ) {
+
+  /** Canonical reference for the main instructions. */
+  def ref: SkillRef = SkillRef(name)
+
+  /** Complete contents keyed by canonical read references. Constructing this view does not load them into context. */
+  def contents: Map[SkillRef, SkillContent] =
+    sections.map { case (section, content) => SkillRef(name, Some(section)) -> content } + (ref -> instructions)
+
+  /** Reads only an exact reference belonging to this skill. */
+  def content(ref: SkillRef): Option[SkillContent] =
+    if ref.name != name then None
+    else ref.section.fold(Option(instructions))(sections.get)
 
   /** Name/description-only XML advertisement; instructions, sections and application metadata are excluded. */
   def renderCatalogEntry: String =

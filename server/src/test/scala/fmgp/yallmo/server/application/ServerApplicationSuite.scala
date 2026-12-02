@@ -1,5 +1,7 @@
 package fmgp.yallmo.server.application
 
+import fmgp.yallmo.skill.SkillContent
+
 import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
 import fmgp.yallmo.tool.scalamode.{ScalamodeToolDefinition}
 
@@ -204,7 +206,7 @@ final class ServerApplicationSuite extends FunSuite {
         _ <- ZIO.attemptBlocking(
           Files.writeString(skillFile, "---\nname: grilling\ndescription: Changed\n---\nFRESH BODY\n")
         )
-        loadedSkill <- application.application.skillService.readSkill("grilling").either
+        loadedSkill <- application.application.skillService.readSkill(fmgp.yallmo.skill.SkillRef("grilling")).either
         selection <- application.application.resolve(first)
         boundReader = selection.functions.find(_.definition.name == SkillsToolDefinition.ReadSkill).get
         mainRead <- boundReader.execute(ExternalFunctionCall(SkillsToolDefinition.ReadSkill, """{"name":"grilling"}"""))
@@ -242,17 +244,7 @@ final class ServerApplicationSuite extends FunSuite {
           .either
       } yield {
         assertEquals(application.application.skillService.catalog.map(_.name), Vector("denied", "grilling", "hidden"))
-        assertEquals(
-          loadedSkill,
-          Right(
-            Skill(
-              "grilling",
-              "Grill safely & carefully",
-              "PRIVATE SKILL BODY\n",
-              sections = Map("safety.md" -> "PRIVATE SECTION\n")
-            )
-          )
-        )
+        assertEquals(loadedSkill, Right(SkillContent("PRIVATE SKILL BODY\n")))
         assertEquals(
           application.application.context(None).skills,
           Chunk.fromIterable(application.application.skillService.catalog)
@@ -268,7 +260,7 @@ final class ServerApplicationSuite extends FunSuite {
           )
         )
         assertEquals(deniedRead, Left(YallmoError.UnknownSkill("denied")))
-        assert(selection.context.skills.head eq loadedSkill.toOption.get)
+        assertEquals(selection.context.skills.head.instructions, loadedSkill.toOption.get)
         val advertisement = Skill.renderCatalog(selection.context.skills)
         assert(advertisement.contains("<name>grilling</name>"))
         assert(advertisement.contains("<description>Grill safely &amp; carefully</description>"))

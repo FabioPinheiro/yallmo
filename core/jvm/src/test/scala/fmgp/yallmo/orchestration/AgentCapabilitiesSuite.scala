@@ -1,5 +1,7 @@
 package fmgp.yallmo.orchestration
 
+import fmgp.yallmo.skill.SkillContent
+
 import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 import fmgp.yallmo.skill.Skill
 import fmgp.yallmo.tool.{FunctionCall, FunctionCallId, FunctionKey, FunctionToolDefinition, ToolKey}
@@ -24,7 +26,7 @@ final class AgentCapabilitiesSuite extends FunSuite {
       FunctionToolDefinition(FunctionKey.unsafe("clock"), "time"),
       FunctionToolDefinition(FunctionKey.unsafe("shell"), "commands")
     ),
-    skills = Chunk(Skill("brief", "be brief", "SECRET_SKILL_INSTRUCTIONS"))
+    skills = Chunk(Skill("brief", "be brief", SkillContent("SECRET_SKILL_INSTRUCTIONS")))
   )
   private val request = AgentTurnRequest(
     "model",

@@ -10,8 +10,8 @@ final class SkilSuite extends FunSuite {
     val skill = Skill(
       "grill&<>\"'",
       "Use <heat> & \"care\"; it's &amp; safe",
-      "PRIVATE BODY",
-      sections = Map("private/path.md" -> "PRIVATE SECTION"),
+      SkillContent("PRIVATE BODY"),
+      sections = Map("private/path.md" -> SkillContent("PRIVATE SECTION")),
       metadata = SkillMetadata(Json.Obj("author" -> Json.Str("PRIVATE AUTHOR")))
     )
     assertEquals(
@@ -24,9 +24,9 @@ final class SkilSuite extends FunSuite {
   }
 
   test("renderCatalog preserves order and omits disabled skills and empty wrappers") {
-    val last = Skill("z", "Last alphabetically", "PRIVATE BODY")
-    val first = Skill("a", "First alphabetically", "PRIVATE BODY")
-    val disabled = Skill("hidden", "PRIVATE METADATA", "PRIVATE BODY", disableModelInvocation = true)
+    val last = Skill("z", "Last alphabetically", SkillContent("PRIVATE BODY"))
+    val first = Skill("a", "First alphabetically", SkillContent("PRIVATE BODY"))
+    val disabled = Skill("hidden", "PRIVATE METADATA", SkillContent("PRIVATE BODY"), disableModelInvocation = true)
     assertEquals(
       Skill.renderCatalog(Seq(last, disabled, first)),
       """<available_skills>
@@ -44,13 +44,25 @@ final class SkilSuite extends FunSuite {
     assertEquals(Skill.renderCatalog(Seq(disabled)), "")
   }
 
+  test("canonical references identify exactly one main body or supporting section") {
+    val main = SkillContent("MAIN")
+    val section = SkillContent("SECTION")
+    val skill = Skill("guide", "Guidance", main, sections = Map("a/b.md" -> section))
+    assertEquals(skill.ref, SkillRef("guide"))
+    assertEquals(skill.contents, Map(SkillRef("guide") -> main, SkillRef("guide", Some("a/b.md")) -> section))
+    assertEquals(skill.content(skill.ref), Some(main))
+    assertEquals(skill.content(SkillRef("guide", Some("a/b.md"))), Some(section))
+    assertEquals(skill.content(SkillRef("other", Some("a/b.md"))), None)
+    assertEquals(skill.content(SkillRef("guide", Some("missing"))), None)
+  }
+
   test("one skill model retains instructions, invocation policy and relative sections") {
     val skill = Skill(
       name = "grilling",
       description = "Grill safely",
-      instructions = "# Grill\nUse heat.\n",
+      instructions = SkillContent("# Grill\nUse heat.\n"),
       disableModelInvocation = true,
-      sections = Map("references/temperature.md" -> "Use a thermometer.")
+      sections = Map("references/temperature.md" -> SkillContent("Use a thermometer."))
     )
     val context = StaticContext[Any]("system", skills = Chunk(skill))
 
@@ -60,7 +72,7 @@ final class SkilSuite extends FunSuite {
       skill.productElementNames.toVector,
       Vector("name", "description", "instructions", "disableModelInvocation", "sections", "metadata")
     )
-    assertEquals(Skill("brief", "Be brief", "Use few words").sections, Map.empty[String, String])
-    assert(!Skill("brief", "Be brief", "Use few words").disableModelInvocation)
+    assertEquals(Skill("brief", "Be brief", SkillContent("Use few words")).sections, Map.empty[String, SkillContent])
+    assert(!Skill("brief", "Be brief", SkillContent("Use few words")).disableModelInvocation)
   }
 }

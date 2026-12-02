@@ -5,7 +5,7 @@ import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 import fmgp.yallmo.tool.{FunctionCallId, FunctionKey, FunctionToolDefinition, ScalaModeResult, ToolDefinition}
 
 import fmgp.yallmo.model.YallmoError
-import fmgp.yallmo.skill.Skill
+import fmgp.yallmo.skill.{Skill, SkillContent, SkillRef}
 import zio.*
 import fmgp.yallmo.model.{MessagePayload}
 import fmgp.yallmo.model.*
@@ -67,7 +67,15 @@ sealed trait ExternalFunctionResult {
 }
 
 object ExternalFunctionResult {
-  final case class Generic(text: String) extends ExternalFunctionResult
+
+  final case class Generic(
+      override val text: String
+  ) extends ExternalFunctionResult
+
+  /** Successful skill reads retain their references until the runner attaches the recorded call ID. */
+  final case class SkillsLoaded(skills: Map[SkillRef, SkillContent]) extends ExternalFunctionResult {
+    override def text: String = fmgp.yallmo.tool.SkillLoaded.renderForLlm(skills)
+  }
 
   /** Host timings in milliseconds, with the same phase boundaries as [[fmgp.yallmo.tool.ScalaModeOutput]]. */
   final case class ScalaMode(
@@ -81,8 +89,8 @@ object ExternalFunctionResult {
       executionSetupTime: Option[Long] = None,
       executionEnvironment: Option[ScalaExecutionEnvironment] = None
   ) extends ExternalFunctionResult {
-    def output: String = result.output
-    def text: String = output
+    def output: String = result.output // FIXME REMOVE?
+    override def text: String = output
   }
 
   def apply(text: String): ExternalFunctionResult = Generic(text)

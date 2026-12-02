@@ -1,5 +1,7 @@
 package fmgp.yallmo.orchestration
 
+import fmgp.yallmo.skill.SkillContent
+
 import fmgp.yallmo.tool.{FunctionCall, FunctionCallId, FunctionKey, FunctionToolDefinition}
 import fmgp.yallmo.skill.{Skill, ReadSkillTool}
 import fmgp.yallmo.tool.SkillsToolDefinition
@@ -19,11 +21,11 @@ final class NativeFunctionAgentSuite extends FunSuite:
   private val visible = Skill(
     "grill&<>\"'",
     "Use <heat> & \"care\"; it's safe",
-    "PRIVATE BODY",
-    sections = Map("private/path.md" -> "PRIVATE SECTION")
+    SkillContent("PRIVATE BODY"),
+    sections = Map("private/path.md" -> SkillContent("PRIVATE SECTION"))
   )
-  private val hidden = Skill("hidden", "PRIVATE HIDDEN", "PRIVATE BODY", disableModelInvocation = true)
-  private val denied = Skill("denied", "PRIVATE DENIED", "PRIVATE BODY")
+  private val hidden = Skill("hidden", "PRIVATE HIDDEN", SkillContent("PRIVATE BODY"), disableModelInvocation = true)
+  private val denied = Skill("denied", "PRIVATE DENIED", SkillContent("PRIVATE BODY"))
 
   for (label, skills, policy, expected) <- List(
       (

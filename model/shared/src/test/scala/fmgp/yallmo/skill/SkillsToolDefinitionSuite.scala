@@ -26,7 +26,12 @@ final class SkillsToolDefinitionSuite extends FunSuite {
   }
 
   test("final projection is metadata only, stable and does not modify canonical instructions or continuations") {
-    val skill = Skill("a&b", "description", "PRIVATE MAIN", sections = Map("secret.md" -> "PRIVATE SECTION"))
+    val skill = Skill(
+      "a&b",
+      "description",
+      SkillContent("PRIVATE MAIN"),
+      sections = Map("secret.md" -> SkillContent("PRIVATE SECTION"))
+    )
     val request = AgentTurnRequest(
       "model",
       Chunk(MessagePayload.User("hello"), MessagePayload.Instructions("system")),

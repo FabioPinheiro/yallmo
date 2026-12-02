@@ -1,5 +1,7 @@
 package fmgp.yallmo.server.application
 
+import fmgp.yallmo.skill.SkillContent
+
 import fmgp.yallmo.orchestration.config.ConfigService
 
 import fmgp.yallmo.model.*
@@ -25,18 +27,19 @@ final class SkillInspectionSuite extends ZSuite {
   private val guide = Skill(
     "guide",
     "A guide",
-    "MAIN",
-    sections = Map("references/heat.md" -> "HEAT", "README.md" -> "README"),
+    SkillContent("MAIN"),
+    sections = Map("references/heat.md" -> SkillContent("HEAT"), "README.md" -> SkillContent("README")),
     metadata = SkillMetadata(Json.Obj("author" -> Json.Str("Ada"), "custom" -> Json.Obj("key" -> Json.Str("value"))))
   )
-  private val hidden = Skill("hidden", "Explicit only", "HIDDEN", disableModelInvocation = true)
+  private val hidden = Skill("hidden", "Explicit only", SkillContent("HIDDEN"), disableModelInvocation = true)
   private val service = new SkillService {
     val catalog = Vector(hidden, guide)
     val diagnostics = Vector(
       ResourceDiagnostic("bad", "Cannot read SKILL.md: /private/storage/secret"),
       ResourceDiagnostic("/private/storage/skills", "Cannot discover skills: credential=secret")
     )
-    def readSkill(name: String): IO[YallmoError, Skill] = ZIO.dieMessage("Inspection must use the cached catalog")
+    override def readSkill(ref: fmgp.yallmo.skill.SkillRef): IO[YallmoError, SkillContent] =
+      ZIO.dieMessage("Inspection must use the cached catalog")
   }
   private def definition(capabilities: AgentCapabilities = AgentCapabilities()) =
     AgentConfig(
@@ -127,12 +130,14 @@ final class SkillInspectionSuite extends ZSuite {
     val description = "\u0001" * 1023 + "X"
     val metadataValue = "\u0001" * 1000
     val metadata = SkillMetadata(Json.Obj("author" -> Json.Str(metadataValue), "version" -> Json.Str(metadataValue)))
-    val entries = (1 to 256).map(index => Skill(s"guide-$index", description, "MAIN", metadata = metadata)).toVector
+    val entries =
+      (1 to 256).map(index => Skill(s"guide-$index", description, SkillContent("MAIN"), metadata = metadata)).toVector
     val largeCatalog = new SkillService {
       val catalog = entries
       // Over-approximate the filesystem's maximum: invalid sidecar plus duplicate-name warning per entry.
       val diagnostics = Vector.fill(512)(ResourceDiagnostic("\u0001" * 255, "Invalid SKILL.metadata.yaml"))
-      def readSkill(name: String): IO[YallmoError, Skill] = ZIO.dieMessage("Inspection uses the cached catalog")
+      override def readSkill(ref: fmgp.yallmo.skill.SkillRef): IO[YallmoError, SkillContent] =
+        ZIO.dieMessage("Inspection uses the cached catalog")
     }
     (for {
       application <- ServerApplication.make(ConfigService.fixed(config), Chunk.empty, skillService = Some(largeCatalog))

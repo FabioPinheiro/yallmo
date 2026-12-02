@@ -52,7 +52,7 @@ final class SkillMetadataSuite extends FunSuite {
   }
 
   test("existing skill constructors default to empty application metadata and copies retain it") {
-    val skill = Skill("brief", "Be brief", "Use few words")
+    val skill = Skill("brief", "Be brief", SkillContent("Use few words"))
     assertEquals(skill.metadata, SkillMetadata.empty)
     assertEquals(skill.metadata.author, None)
     assertEquals(skill.metadata.get(), Some(Json.Obj()))

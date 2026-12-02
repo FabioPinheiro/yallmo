@@ -38,21 +38,21 @@ final class FileSkillServiceSuite extends FunSuite {
     withRoot { root =>
       val file = write(root, "folder", document("grilling"))
       val service = run(FileSkillService.make(Some(root)))
-      val original = Skill("grilling", "Practical grilling advice", "# Grill\nUse heat.\n", true)
+      val original = Skill("grilling", "Practical grilling advice", SkillContent("# Grill\nUse heat.\n"), true)
       assertEquals(service.catalog, Vector(original))
       assertEquals(service.diagnostics, Vector.empty)
-      assertEquals(run(service.readSkill("grilling")), original)
+      assertEquals(run(service.readSkill(SkillRef("grilling"))), original.instructions)
       Files.writeString(file, document("renamed", "Edited description", "# Fresh body"))
       assertEquals(service.catalog, Vector(original))
-      assertEquals(run(service.readSkill("grilling")), original)
-      assertEquals(run(service.readSkill("renamed").either), Left(YallmoError.UnknownSkill("renamed")))
+      assertEquals(run(service.readSkill(SkillRef("grilling"))), original.instructions)
+      assertEquals(run(service.readSkill(SkillRef("renamed")).either), Left(YallmoError.UnknownSkill("renamed")))
       val restarted = run(FileSkillService.make(Some(root)))
-      val updated = Skill("renamed", "Edited description", "# Fresh body\n", true)
+      val updated = Skill("renamed", "Edited description", SkillContent("# Fresh body\n"), true)
       assertEquals(restarted.catalog, Vector(updated))
-      assertEquals(run(restarted.readSkill("renamed")), updated)
-      assertEquals(run(restarted.readSkill("grilling").either), Left(YallmoError.UnknownSkill("grilling")))
+      assertEquals(run(restarted.readSkill(SkillRef("renamed"))), updated.instructions)
+      assertEquals(run(restarted.readSkill(SkillRef("grilling")).either), Left(YallmoError.UnknownSkill("grilling")))
       Files.delete(file)
-      assertEquals(run(service.readSkill("grilling")), original)
+      assertEquals(run(service.readSkill(SkillRef("grilling"))), original.instructions)
     }
   }
 
@@ -73,7 +73,7 @@ final class FileSkillServiceSuite extends FunSuite {
           |""".stripMargin
       )
       val service = run(FileSkillService.make(Some(root)))
-      val skill = run(service.readSkill("guide"))
+      val skill = service.catalog.head
       assertEquals(service.diagnostics, Vector.empty)
       assertEquals(skill.metadata.author, Some("Ada"))
       assertEquals(skill.metadata.version, Some("1.2"))
@@ -92,12 +92,12 @@ final class FileSkillServiceSuite extends FunSuite {
       )
       assertEquals(
         skill.copy(metadata = SkillMetadata.empty),
-        Skill("guide", "Practical grilling advice", "# Grill\nUse heat.\n", true)
+        Skill("guide", "Practical grilling advice", SkillContent("# Grill\nUse heat.\n"), true)
       )
       Files.writeString(metadata, "author: Changed\n")
-      assertEquals(run(service.readSkill("guide")), skill)
+      assertEquals(run(service.readSkill(SkillRef("guide"))), skill.instructions)
       Files.delete(metadata)
-      assertEquals(run(service.readSkill("guide")), skill)
+      assertEquals(run(service.readSkill(SkillRef("guide"))), skill.instructions)
       assertEquals(run(FileSkillService.make(Some(root))).catalog.head.metadata, SkillMetadata.empty)
     }
   }
@@ -130,7 +130,7 @@ final class FileSkillServiceSuite extends FunSuite {
       assertEquals(service.diagnostics.size, invalid.size + 1)
       assert(service.diagnostics.forall(_.reason.startsWith("Invalid SKILL.metadata.yaml")))
       assert(service.catalog.forall(skill => skill.metadata == SkillMetadata.empty && skill.disableModelInvocation))
-      assert(service.catalog.forall(_.instructions == "# Grill\nUse heat.\n"))
+      assert(service.catalog.forall(_.instructions.value == "# Grill\nUse heat.\n"))
     }
   }
 
@@ -157,9 +157,15 @@ final class FileSkillServiceSuite extends FunSuite {
       val expected =
         Map("references/nested/temperature.md" -> "# Heat\r\nUse a thermometer.\r\n", "README.md" -> "Overview")
       assertEquals(service.diagnostics, Vector.empty)
-      assertEquals(service.catalog.head.sections, expected)
+      assertEquals(service.catalog.head.sections, expected.view.mapValues(SkillContent(_)).toMap)
+      val ref = SkillRef.from("grilling/references/nested/temperature.md").toOption.get
+      assertEquals(run(service.readSkill(ref)), SkillContent("# Heat\r\nUse a thermometer.\r\n"))
       Files.delete(section)
-      assertEquals(run(service.readSkill("grilling")).sections, expected)
+      assertEquals(run(service.readSkill(ref)), SkillContent("# Heat\r\nUse a thermometer.\r\n"))
+      assertEquals(
+        run(service.readSkill(SkillRef("grilling", Some("missing.md"))).either),
+        Left(YallmoError.UnknownSkillSection("grilling", "missing.md"))
+      )
     }
   }
 
@@ -204,8 +210,8 @@ final class FileSkillServiceSuite extends FunSuite {
       write(root, "body", document("body", body = body).stripSuffix("\n"))
       write(root, "empty", "---\nname: empty\ndescription: No body\n---")
       val service = run(FileSkillService.make(Some(root)))
-      assertEquals(run(service.readSkill("body")).instructions, body)
-      assertEquals(run(service.readSkill("empty")).instructions, "")
+      assertEquals(run(service.readSkill(SkillRef("body"))), SkillContent(body))
+      assertEquals(run(service.readSkill(SkillRef("empty"))), SkillContent(""))
       assertEquals(service.diagnostics, Vector.empty)
     }
   }
@@ -215,7 +221,7 @@ final class FileSkillServiceSuite extends FunSuite {
       for service <- List(run(FileSkillService.make(None)), run(FileSkillService.make(Some(root)))) do {
         assertEquals(service.catalog, Vector.empty)
         assertEquals(service.diagnostics, Vector.empty)
-        assertEquals(run(service.readSkill("grilling").either), Left(YallmoError.UnknownSkill("grilling")))
+        assertEquals(run(service.readSkill(SkillRef("grilling")).either), Left(YallmoError.UnknownSkill("grilling")))
       }
       assert(!Files.exists(root.resolve("skills")))
     }
@@ -257,15 +263,15 @@ final class FileSkillServiceSuite extends FunSuite {
       val service = run(FileSkillService.make(Some(root)))
       assertEquals(
         service.catalog,
-        Vector(Skill("grilling", "Grill safely.\nUse a thermometer.\n", "# Instructions\r\n"))
+        Vector(Skill("grilling", "Grill safely.\nUse a thermometer.\n", SkillContent("# Instructions\r\n")))
       )
-      assertEquals(
-        run(service.readSkill("grilling")),
-        Skill("grilling", "Grill safely.\nUse a thermometer.\n", "# Instructions\r\n")
-      )
+      assertEquals(run(service.readSkill(SkillRef("grilling"))), SkillContent("# Instructions\r\n"))
       write(root, "on", document("on", "yes").replace("true", "True"))
       val rebuilt = run(FileSkillService.make(Some(root)))
-      assertEquals(rebuilt.catalog.find(_.name == "on"), Some(Skill("on", "yes", "# Grill\nUse heat.\n", true)))
+      assertEquals(
+        rebuilt.catalog.find(_.name == "on"),
+        Some(Skill("on", "yes", SkillContent("# Grill\nUse heat.\n"), true))
+      )
     }
   }
 
@@ -276,9 +282,9 @@ final class FileSkillServiceSuite extends FunSuite {
       write(root, "b-folder", document("zulu"))
       val service = run(FileSkillService.make(Some(root)))
       assertEquals(service.catalog.map(_.name), Vector("alpha", "zulu"))
-      assertEquals(run(service.readSkill("alpha")), Skill("alpha", "Practical grilling advice", "winner\n", true))
+      assertEquals(run(service.readSkill(SkillRef("alpha"))), SkillContent("winner\n"))
       assertEquals(service.diagnostics, Vector(ResourceDiagnostic("z-last", "Duplicate name 'alpha'; using 'a-first'")))
-      assertEquals(run(service.readSkill("a-first").either), Left(YallmoError.UnknownSkill("a-first")))
+      assertEquals(run(service.readSkill(SkillRef("a-first")).either), Left(YallmoError.UnknownSkill("a-first")))
     }
   }
 
@@ -293,7 +299,7 @@ final class FileSkillServiceSuite extends FunSuite {
       assertEquals(service.catalog.map(_.name), Vector("direct"))
       assertEquals(service.diagnostics.size, 4)
       for name <- List("unknown", "../direct", "direct/SKILL.md", root.toString, "", "direct/../direct") do
-        assertEquals(run(service.readSkill(name).either), Left(YallmoError.UnknownSkill(name)))
+        assertEquals(run(service.readSkill(SkillRef(name)).either), Left(YallmoError.UnknownSkill(name)))
     }
   }
 
@@ -315,7 +321,7 @@ final class FileSkillServiceSuite extends FunSuite {
             )
           )
         )
-        assertEquals(run(service.readSkill("direct").either), Left(YallmoError.UnknownSkill("direct")))
+        assertEquals(run(service.readSkill(SkillRef("direct")).either), Left(YallmoError.UnknownSkill("direct")))
         Files.delete(link)
       }
     }
@@ -341,7 +347,7 @@ final class FileSkillServiceSuite extends FunSuite {
       )
       Files.delete(direct)
       Files.createSymbolicLink(direct, external.resolve("SKILL.md"))
-      assertEquals(run(service.readSkill("direct")), service.catalog.head)
+      assertEquals(run(service.readSkill(SkillRef("direct"))), service.catalog.head.instructions)
       val restarted = run(FileSkillService.make(Some(root)))
       assertEquals(restarted.catalog, Vector.empty)
       assertEquals(restarted.diagnostics.size, 2)
@@ -377,12 +383,12 @@ final class FileSkillServiceSuite extends FunSuite {
       val exactLimit = document("good", body = "x" * (FileSkillService.MaxFileBytes - header.length))
       Files.writeString(file, exactLimit)
       val rebuilt = run(FileSkillService.make(Some(root)))
-      assertEquals(rebuilt.catalog.head.instructions.length, FileSkillService.MaxFileBytes - header.length + 1)
+      assertEquals(rebuilt.catalog.head.instructions.value.length, FileSkillService.MaxFileBytes - header.length + 1)
       Files.writeString(file, exactLimit + "x")
       assertEquals(run(FileSkillService.make(Some(root))).catalog, Vector.empty)
       Files.write(file, Array(0xc3.toByte, 0x28.toByte))
       assertEquals(run(FileSkillService.make(Some(root))).catalog, Vector.empty)
-      assertEquals(run(service.readSkill("good")), cached)
+      assertEquals(run(service.readSkill(SkillRef("good"))), cached.instructions)
       assert(
         service.diagnostics.exists(diagnostic =>
           diagnostic.entry == "invalid-utf8" && diagnostic.reason.contains("Invalid UTF-8")
@@ -411,7 +417,7 @@ final class FileSkillServiceSuite extends FunSuite {
           )
         )
       )
-      assertEquals(run(service.readSkill("good").either), Left(YallmoError.UnknownSkill("good")))
+      assertEquals(run(service.readSkill(SkillRef("good")).either), Left(YallmoError.UnknownSkill("good")))
     }
   }
 }

@@ -72,7 +72,7 @@ private[server] final class SkillInspection(application: ServerApplication) {
       }
     } yield SkillsRead.Result(
       summary(skill).copy(description = skill.description),
-      content,
+      content.value,
       Chunk.fromIterable(skill.sections.keys.toVector.sorted),
       skill.metadata.data
     )

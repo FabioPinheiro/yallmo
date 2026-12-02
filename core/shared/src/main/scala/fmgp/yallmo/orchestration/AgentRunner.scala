@@ -10,7 +10,9 @@ import fmgp.yallmo.tool.{
   FunctionKey,
   FunctionToolDefinition,
   ScalaModeOutput,
-  ScalaModeResult
+  ScalaModeResult,
+  SkillLoaded,
+  SkillsToolDefinition
 }
 
 import fmgp.yallmo.model.YallmoError
@@ -314,25 +316,26 @@ final class AgentRunner[R](
       result: ExternalFunctionResult,
       selected: Option[ScalaExecutionEnvironment]
   ): MessagePayload = {
-    val output = if call.name == FunctionKey.scalamode then
-      result match {
-        case value: ExternalFunctionResult.ScalaMode =>
-          ScalaModeOutput(
-            call.id,
-            value.result,
-            value.logs,
-            value.exitCode,
-            value.truncated,
-            value.compilationTime,
-            value.executionTime,
-            value.totalTime,
-            value.executionSetupTime,
-            value.executionEnvironment
-          )
-        case ExternalFunctionResult.Generic(text) =>
-          ScalaModeOutput(call.id, ScalaModeResult.Executed(text), exitCode = 1, executionEnvironment = selected)
-      }
-    else FunctionGenericOutput(call.id, call.name, result.text)
+    val output = (call.name, result) match {
+      case (FunctionKey.scalamode, value: ExternalFunctionResult.ScalaMode) =>
+        ScalaModeOutput(
+          call.id,
+          value.result,
+          value.logs,
+          value.exitCode,
+          value.truncated,
+          value.compilationTime,
+          value.executionTime,
+          value.totalTime,
+          value.executionSetupTime,
+          value.executionEnvironment
+        )
+      case (FunctionKey.scalamode, other) =>
+        ScalaModeOutput(call.id, ScalaModeResult.Executed(other.text), exitCode = 1, executionEnvironment = selected)
+      case (SkillsToolDefinition.ReadSkill, ExternalFunctionResult.SkillsLoaded(skills)) =>
+        SkillLoaded(call.id, skills)
+      case (_, other) => FunctionGenericOutput(call.id, call.name, other.text)
+    }
     MessagePayload.ToolOutput(output)
   }
 

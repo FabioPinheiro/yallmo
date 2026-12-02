@@ -12,11 +12,16 @@ final class ReadSkillToolSuite extends ZSuite {
     Skill(
       "allowed",
       "metadata",
-      "MAIN <body>",
-      sections = Map("z.md" -> "OTHER", "refs/a.md" -> "SECTION"),
+      SkillContent("MAIN <body>"),
+      sections = Map("z.md" -> SkillContent("OTHER"), "refs/a.md" -> SkillContent("SECTION")),
       metadata = SkillMetadata(Json.Obj("author" -> Json.Str("PRIVATE AUTHOR")))
     )
-  private val denied = Skill("denied", "secret metadata", "SECRET", sections = Map("refs/a.md" -> "SECRET SECTION"))
+  private val denied = Skill(
+    "denied",
+    "secret metadata",
+    SkillContent("SECRET"),
+    sections = Map("refs/a.md" -> SkillContent("SECRET SECTION"))
+  )
   private val reader = ReadSkillTool(Seq(allowed))
   private def call(json: String) = ExternalFunctionCall(SkillsToolDefinition.ReadSkill, json)
 
@@ -25,14 +30,12 @@ final class ReadSkillToolSuite extends ZSuite {
       main <- reader.execute(call("""{"name":"allowed"}"""))
       section <- reader.execute(call("""{"name":"allowed","section":"refs/a.md"}"""))
     } yield {
+      assertEquals(main, ExternalFunctionResult.SkillsLoaded(Map(SkillRef("allowed") -> allowed.instructions)))
       assertEquals(
-        main.text.fromJson[ReadSkillTool.MainResult],
-        Right(ReadSkillTool.MainResult("allowed", "MAIN <body>", Seq("refs/a.md", "z.md")))
+        section,
+        ExternalFunctionResult.SkillsLoaded(Map(SkillRef("allowed", Some("refs/a.md")) -> SkillContent("SECTION")))
       )
-      assertEquals(
-        section.text.fromJson[ReadSkillTool.SectionResult],
-        Right(ReadSkillTool.SectionResult("allowed", "refs/a.md", "SECTION"))
-      )
+      assertEquals(main.text.fromJson[Map[SkillRef, SkillContent]], Right(Map(allowed.ref -> allowed.instructions)))
       assert(!main.text.contains("PRIVATE AUTHOR"))
       assert(!section.text.contains("PRIVATE AUTHOR"))
       assert(!main.text.contains("SECTION"))

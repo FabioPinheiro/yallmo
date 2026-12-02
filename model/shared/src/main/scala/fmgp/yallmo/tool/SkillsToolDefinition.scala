@@ -8,7 +8,7 @@ object SkillsToolDefinition extends ToolDefinition {
   val ReadSkill: FunctionKey = FunctionKey.unsafe("readSkill")
   val ReadSkillDefinition: FunctionToolDefinition = FunctionToolDefinition(
     ReadSkill,
-    "Load a permitted skill's main instructions and available section names, or one section by its exact key. Name and section must not be blank.",
+    "Load skill's main instructions, or a specific section.",
     JsonSchema.ObjectSchema(
       Map(
         "name" -> JsonSchema.StringSchema(Some("Exact available skill name; must not be blank")),

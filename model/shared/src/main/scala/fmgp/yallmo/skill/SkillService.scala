@@ -10,14 +10,24 @@ trait SkillService {
   def catalog: Seq[Skill]
   def diagnostics: Seq[ResourceDiagnostic]
 
-  /** Looks up the complete in-memory skill by its declared name, without filesystem I/O or LLM context injection. */
-  def readSkill(name: String): IO[YallmoError, Skill]
+  /** Reads exactly the referenced main instructions or section from the snapshot, without filesystem I/O or injection.
+    * The complete skill objects and section keys remain available through catalog.
+    */
+  def readSkill(ref: SkillRef): IO[YallmoError, SkillContent] =
+    ZIO.fromOption(catalog.find(_.name == ref.name)).orElseFail(YallmoError.UnknownSkill(ref.name)).flatMap { skill =>
+      ref.section match {
+        case None          => ZIO.succeed(skill.instructions)
+        case Some(section) =>
+          ZIO
+            .fromOption(skill.sections.get(section))
+            .orElseFail(YallmoError.UnknownSkillSection(ref.name, section))
+      }
+    }
 }
 
 object SkillService {
   val empty: SkillService = new SkillService {
     override val catalog: Seq[Skill] = Seq.empty
     override val diagnostics: Seq[ResourceDiagnostic] = Seq.empty
-    override def readSkill(name: String): IO[YallmoError, Skill] = ZIO.fail(YallmoError.UnknownSkill(name))
   }
 }

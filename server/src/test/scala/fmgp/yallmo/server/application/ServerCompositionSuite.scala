@@ -1,5 +1,7 @@
 package fmgp.yallmo.server.application
 
+import fmgp.yallmo.skill.SkillContent
+
 import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
 import fmgp.yallmo.orchestration.config.ConfigService
 
@@ -989,7 +991,7 @@ final class ServerCompositionSuite extends FunSuite {
         "chat",
         functions = Chunk(FunctionToolDefinition(FunctionKey.unsafe("shell"), "commands"))
       )
-      val skill = StaticContext[Any]("chat", skills = Chunk(Skill("brief", "brief", "be brief")))
+      val skill = StaticContext[Any]("chat", skills = Chunk(Skill("brief", "brief", SkillContent("be brief"))))
       def check(policy: AgentCapabilities, context: StaticContext[Any]) =
         ServerApplication
           .make(

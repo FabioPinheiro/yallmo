@@ -27,23 +27,19 @@ final class ReadSkillTool private (catalog: Seq[Skill]) extends AgentFunction[An
         .fail(YallmoError.InvalidToolArguments(definition.name, "name and section must not be blank"))
         .when(args.name.trim.isEmpty || args.section.exists(_.trim.isEmpty))
       skill <- ZIO.fromOption(catalog.find(_.name == args.name)).orElseFail(YallmoError.UnknownSkill(args.name))
-      result <- args.section match {
-        case None =>
-          ZIO.succeed(ReadSkillTool.MainResult(skill.name, skill.instructions, skill.sections.keys.toSeq.sorted).toJson)
-        case Some(section) =>
-          ZIO
-            .fromOption(skill.sections.get(section))
-            .orElseFail(YallmoError.UnknownSkillSection(skill.name, section))
-            .map(content => ReadSkillTool.SectionResult(skill.name, section, content).toJson)
-      }
-    } yield ExternalFunctionResult(result)
+      ref = SkillRef(args.name, args.section)
+      content <- ZIO
+        .fromOption(skill.content(ref))
+        .orElseFail(
+          args.section
+            .fold[YallmoError](YallmoError.UnknownSkill(args.name))(YallmoError.UnknownSkillSection(args.name, _))
+        )
+    } yield ExternalFunctionResult.SkillsLoaded(Map(ref -> content))
 }
 
 object ReadSkillTool {
   @jsonNoExtraFields
   private final case class Arguments(name: String, section: Option[String] = None) derives JsonCodec
-  final case class MainResult(name: String, content: String, availableSections: Seq[String]) derives JsonCodec
-  final case class SectionResult(name: String, section: String, content: String) derives JsonCodec
 
   def apply(authorizedSkills: Seq[Skill]): ReadSkillTool = new ReadSkillTool(authorizedSkills)
 

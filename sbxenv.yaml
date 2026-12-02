@@ -17,7 +17,7 @@ kits:
   - source: ./docker/yallmo-sandbox/kit-pi
     args:
       image: docker.io/fmgp/yallmo:latest
-      pi_version: 1.6.1
+      pi_version: 1.7.0
   - source: ./docker/yallmo-sandbox/kit-zsh
     args:
       image: docker.io/fmgp/yallmo:latest

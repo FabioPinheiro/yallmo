@@ -154,16 +154,20 @@ final class OrchestratorWSClient private (
           )
           result <-
             if initial.historyDeferred then {
-              if !scope
-                  .isInstanceOf[SubscriptionScope.Session] || initial.sessions.size != 1 || initial.messages.nonEmpty
-              then ZIO.fail(Error.InvalidResponse)
+              val heads = scope match {
+                case _: SubscriptionScope.All => initial.historyHeads
+                case _: SubscriptionScope.Session if initial.sessions.size == 1 && initial.historyHeads.isEmpty =>
+                  initial.sessions.head.head.toSeq
+                case _ => Seq.empty
+              }
+              if heads.isEmpty || heads.distinct.size != heads.size || initial.messages.nonEmpty then
+                ZIO.fail(Error.InvalidResponse)
               else
                 ZIO
-                  .fromOption(initial.sessions.head.head)
-                  .orElseFail(Error.InvalidResponse)
-                  .flatMap(head =>
-                    readHistory(head).map(messages => initial.copy(messages = messages, historyDeferred = false))
-                  )
+                  .foldLeft(heads)(Chunk.empty[MessageSnapshot]) { (collected, head) =>
+                    readHistory(head).map(messages => (collected ++ messages).distinctBy(_.id))
+                  }
+                  .map(messages => initial.copy(messages = messages, historyDeferred = false, historyHeads = Seq.empty))
             } else ZIO.succeed(initial)
           _ <- ZIO
             .fail(Error.InvalidResponse)

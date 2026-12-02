@@ -194,7 +194,9 @@ object YallmoProtocol {
         sessions: Seq[EventSession],
         pending: Chunk[EventPending],
         scope: SubscriptionScope = SubscriptionScope.All(),
-        historyDeferred: Boolean = false
+        historyDeferred: Boolean = false,
+        // Immutable tips covering all stored messages (including disconnected branches) for a deferred All baseline.
+        historyHeads: Seq[MessageId] = Seq.empty
     ) derives JsonCodec
   }
 

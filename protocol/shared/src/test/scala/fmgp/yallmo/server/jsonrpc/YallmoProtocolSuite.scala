@@ -216,6 +216,12 @@ final class YallmoProtocolSuite extends FunSuite {
     val baseline =
       EventsSubscribe.Result("subscription", "stream", "nonce", 40L, Chunk(snapshot), Chunk(session), Chunk(pending))
     assertEquals(baseline.toJson.fromJson[EventsSubscribe.Result], Right(baseline))
+    val deferred = baseline.copy(messages = Seq.empty, historyDeferred = true, historyHeads = Seq(head))
+    assertEquals(deferred.toJson.fromJson[EventsSubscribe.Result], Right(deferred))
+    assertEquals(
+      baseline.toJson.replace(",\"historyHeads\":[]", "").fromJson[EventsSubscribe.Result],
+      Right(baseline)
+    )
     assertWire(EventsSubscribe.Params("nonce"), """{"nonce":"nonce","scope":{"kind":"inventory"}}""")
     assertWire(EventsUnsubscribe.Params("subscription"), """{"subscriptionId":"subscription"}""")
     assert("""{"nonce":"n","history":[]}""".fromJson[EventsSubscribe.Params].isLeft)

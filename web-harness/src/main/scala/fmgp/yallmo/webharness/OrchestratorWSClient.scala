@@ -180,15 +180,23 @@ final class OrchestratorWSClient private[webharness] (
             subscriptionId = Some(value.subscriptionId)
             if cancelled then unsubscribe(value.subscriptionId)
             if value.historyDeferred && !cancelled then {
-              if !scope.isInstanceOf[SubscriptionScope.Session] || value.sessions.size != 1 || value.messages.nonEmpty
-              then Future.failed(new RuntimeException("Invalid deferred history baseline"))
+              val heads = scope match {
+                case _: SubscriptionScope.All => value.historyHeads
+                case _: SubscriptionScope.Session if value.sessions.size == 1 && value.historyHeads.isEmpty =>
+                  value.sessions.head.head.toSeq
+                case _ => Seq.empty
+              }
+              if heads.isEmpty || heads.distinct.size != heads.size || value.messages.nonEmpty then
+                Future.failed(new RuntimeException("Invalid deferred history baseline"))
               else
-                value.sessions.head.head.fold(
-                  Future.failed[EventsSubscribe.Result](new RuntimeException("Missing history head"))
-                )(head =>
-                  history(head, () => cancelled || connection != generation)
-                    .map(messages => value.copy(messages = messages, historyDeferred = false))
-                )
+                heads
+                  .foldLeft(Future.successful(Vector.empty[MessageSnapshot])) { (collected, head) =>
+                    collected.flatMap(messages =>
+                      history(head, () => cancelled || connection != generation)
+                        .map(page => (messages ++ page).distinctBy(_.id))
+                    )
+                  }
+                  .map(messages => value.copy(messages = messages, historyDeferred = false, historyHeads = Seq.empty))
             } else Future.successful(value)
           }
         }

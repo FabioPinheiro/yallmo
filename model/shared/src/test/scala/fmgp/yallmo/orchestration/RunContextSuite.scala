@@ -1,0 +1,68 @@
+package fmgp.yallmo.orchestration
+
+import fmgp.yallmo.model.MessagePayload
+import fmgp.yallmo.skill.{SkillContent, SkillRef}
+import fmgp.yallmo.tool.{FunctionCall, FunctionCallId, FunctionGenericOutput, SkillLoaded, SkillsToolDefinition}
+import munit.FunSuite
+
+final class RunContextSuite extends FunSuite {
+  private val main = SkillRef("guide")
+  private val section = SkillRef("guide", Some("references/nested/a.md"))
+  private val other = SkillRef("another")
+  private val callId = FunctionCallId.unsafe("skill-read")
+
+  private def loaded(refs: SkillRef*): MessagePayload =
+    MessagePayload.ToolOutput(SkillLoaded(callId, refs.map(_ -> SkillContent("CONTENT")).toMap))
+
+  test("empty contexts and empty load results contain no loaded references") {
+    assertEquals(RunContext().loadedSkills, Seq.empty[SkillRef])
+    assertEquals(RunContext(List(loaded())).loadedSkills, Seq.empty[SkillRef])
+  }
+
+  test("main instructions and sections are independent loaded references") {
+    assertEquals(RunContext(List(loaded(main))).loadedSkills, Seq(main))
+    assertEquals(RunContext(List(loaded(section))).loadedSkills, Seq(section))
+    assertEquals(RunContext(List(loaded(main), loaded(section))).loadedSkills, Seq(main, section))
+  }
+
+  test("all entries are collected with deterministic ordering independent of map and message order") {
+    val entries = Seq(section, other, main).map(_ -> SkillContent("CONTENT"))
+    val forward = SkillLoaded(callId, scala.collection.immutable.ListMap.from(entries))
+    val reverse = SkillLoaded(callId, scala.collection.immutable.ListMap.from(entries.reverse))
+    val expected = Seq(other, main, section)
+    assertEquals(RunContext(List(MessagePayload.ToolOutput(forward))).loadedSkills, expected)
+    assertEquals(RunContext(List(MessagePayload.ToolOutput(reverse))).loadedSkills, expected)
+    assertEquals(RunContext(List(loaded(section), loaded(main), loaded(other))).loadedSkills, expected)
+  }
+
+  test("repeated reads and changed content produce one reference without removing occurrences") {
+    val changed = MessagePayload.ToolOutput(SkillLoaded(callId, Map(main -> SkillContent("CHANGED"))))
+    val context = RunContext(List(loaded(main), loaded(main), changed))
+    assertEquals(context.loadedSkills, Seq(main))
+    assertEquals(context.messages.size, 3)
+  }
+
+  test("calls, failures and text mentioning a skill are not successful loads") {
+    val context = RunContext(
+      List(
+        MessagePayload.User("guide/references/nested/a.md"),
+        MessagePayload.Assistant("I loaded guide"),
+        MessagePayload.Context("available skills", "guide"),
+        MessagePayload.ToolCall(FunctionCall(callId, SkillsToolDefinition.ReadSkill, """{"name":"guide"}""")),
+        MessagePayload.ToolOutput(
+          FunctionGenericOutput(callId, SkillsToolDefinition.ReadSkill, """{"error":"failed"}""")
+        )
+      )
+    )
+    assertEquals(context.loadedSkills, Seq.empty[SkillRef])
+  }
+
+  test("the inventory follows the snapshot after append or history replacement without mutable state") {
+    val original = RunContext(List(loaded(main)))
+    val extended = original.append(loaded(section)).appendAll(List(loaded(other)))
+    val replaced = extended.copy(messages = List(loaded(section)))
+    assertEquals(original.loadedSkills, Seq(main))
+    assertEquals(extended.loadedSkills, Seq(other, main, section))
+    assertEquals(replaced.loadedSkills, Seq(section))
+  }
+}

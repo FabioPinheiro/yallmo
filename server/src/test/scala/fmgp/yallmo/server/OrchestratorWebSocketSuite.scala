@@ -198,6 +198,38 @@ final class OrchestratorWebSocketSuite extends FunSuite {
     }))
   }
 
+  test("large graph baselines page all stored branches, including messages without session heads") {
+    run(ZIO.scoped(for {
+      backend <- live
+      master = backend.application.master
+      _ <- master.createSession(sessionId, Chunk(author))
+      _ <- ZIO.foreachDiscard(1 to 8)(index =>
+        master.append(sessionId, author, Chunk(MessagePayload.User(s"graph-$index" + "x" * 200000)))
+      )
+      session <- master.loadSession(sessionId)
+      detached <- master.rebase(session.messages.head.id, session.messages.last.id, None)
+      stored <- master.listMessages
+      port <- fmgp.yallmo.server.TestWebSession.start(backend)
+      client <- fmgp.yallmo.server.TestWebSession.connect(s"ws://127.0.0.1:$port/rpc")
+      baseline <- client.subscribeEvents("graph", SubscriptionScope.All())
+      _ <- master.append(sessionId, author, Chunk(MessagePayload.User("live after paging")))
+      pending <- client.nextEventUpdate(baseline.subscriptionId)
+      confirmed <- client.nextEventUpdate(baseline.subscriptionId)
+    } yield {
+      assertEquals(baseline.messages.map(_.id).toSet, stored.map(_.id).toSet)
+      assertEquals(baseline.messages.size, stored.size)
+      assert(detached.forall(message => baseline.messages.exists(_.id == message.id)))
+      assertEquals(baseline.sessions.head.head, session.messages.lastOption.map(_.id))
+      assert(!baseline.historyDeferred && baseline.historyHeads.isEmpty)
+      assertEquals(pending.sequence, baseline.startSequence + 1)
+      assertEquals(confirmed.sequence, baseline.startSequence + 2)
+      assertEquals(
+        confirmed.change.asInstanceOf[EventChange.Confirmed].messages.map(_.content),
+        Chunk("live after paging")
+      )
+    }))
+  }
+
   test("a single oversized observation logs payload-free diagnostics correlated with the WebSocket close") {
     val overflows = new LinkedBlockingQueue[String]()
     val closures = new LinkedBlockingQueue[String]()

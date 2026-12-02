@@ -541,6 +541,53 @@ final class OrchestratorWSClientSuite extends FunSuite {
     }
   }
 
+  test("deferred graph baselines load disconnected tips, deduplicate shared ancestors and keep events routed") {
+    val h = new Harness()
+    val root = MessageSnapshot.from(Message(MessageData(AgentId("author"), None, Instant.EPOCH, Message.User("root"))))
+    val left = root.copy(id = MessageId.sha256("left"), parentId = Some(root.id), content = "left")
+    val right = root.copy(id = MessageId.sha256("right"), parentId = Some(root.id), content = "right")
+    val detached = root.copy(id = MessageId.sha256("detached"), content = "detached")
+    val observed = mutable.ArrayBuffer.empty[EventsUpdate.Params]
+    for {
+      _ <- h.initialize()
+      feed = h.client.subscribeEvents(event => { observed += event; () })
+      subscribe <- h.awaitRequest(EventsSubscribe.method)
+      params = decode[EventsSubscribe.Params](subscribe.params.toJson)
+      _ = h.reply(
+        subscribe,
+        EventsSubscribe.Result(
+          "sub",
+          "stream",
+          params.nonce,
+          0L,
+          Nil,
+          Nil,
+          Chunk.empty,
+          historyDeferred = true,
+          historyHeads = List(left.id, right.id, detached.id)
+        )
+      )
+      first <- h.awaitRequest(MessagesAncestors.method, 0)
+      _ = assertEquals(decode[MessagesAncestors.Params](first.params.toJson).head, left.id)
+      _ = h.reply(first, MessagesAncestors.Result(Chunk(root, left), None))
+      second <- h.awaitRequest(MessagesAncestors.method, 1)
+      _ = assertEquals(decode[MessagesAncestors.Params](second.params.toJson).head, right.id)
+      event = EventsUpdate.Params("sub", "stream", params.nonce, 1L, EventChange.Confirmed("metadata", Nil, Nil))
+      _ = h.sockets.last.events.message(JsonRpc.Notification(EventsUpdate.method, event).toJson)
+      _ = h.reply(second, MessagesAncestors.Result(Chunk(root, right), None))
+      third <- h.awaitRequest(MessagesAncestors.method, 2)
+      _ = assertEquals(decode[MessagesAncestors.Params](third.params.toJson).head, detached.id)
+      _ = assert(!feed.result.isCompleted)
+      _ = h.reply(third, MessagesAncestors.Result(Chunk(detached), None))
+      baseline <- feed.result
+    } yield {
+      assertEquals(baseline.messages, Vector(root, left, right, detached))
+      assert(!baseline.historyDeferred && baseline.historyHeads.isEmpty)
+      assertEquals(observed.toList, List(event))
+      h.client.close()
+    }
+  }
+
   test("cancelling while history pages load unsubscribes immediately and does not request the next page") {
     val h = new Harness()
     val id = SessionId.unsafe("paged")

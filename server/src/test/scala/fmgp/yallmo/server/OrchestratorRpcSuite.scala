@@ -413,6 +413,54 @@ final class OrchestratorRpcSuite extends ZSuite {
     })
   }
 
+  testZ("oversized all-events snapshots defer to immutable tips covering detached branches") {
+    val id = SessionId.unsafe("large-graph")
+    ZIO.scoped(for {
+      configured <- backend
+      master = configured.application.master
+      _ <- master.createSession(id, Chunk(executable))
+      _ <- ZIO.foreachDiscard(1 to 6)(index =>
+        master.append(id, executable, Chunk(MessagePayload.User(s"graph-$index" + "x" * 200000)))
+      )
+      session <- master.loadSession(id)
+      detached <- master.rebase(session.messages.head.id, session.messages.last.id, None)
+      rpc = new OrchestratorRpc(configured)
+      connection <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(connection))
+      _ <- init(rpc, connection, None)
+      reply <- rpc
+        .handle(
+          JsonRpc
+            .Request(
+              Json.Str("graph"),
+              EventsSubscribe.method,
+              EventsSubscribe.Params("graph", SubscriptionScope.All())
+            )
+            .toJson,
+          connection
+        )
+        .map(_.get)
+      baseline = success[EventsSubscribe.Result](reply)
+      _ <- master.append(id, executable, Chunk(MessagePayload.User("not in captured snapshot")))
+      pages <- ZIO.foreach(baseline.historyHeads) { head =>
+        rpc
+          .handle(
+            JsonRpc.Request(Json.Str("page"), MessagesAncestors.method, MessagesAncestors.Params(head)).toJson,
+            connection
+          )
+          .map(reply => success[MessagesAncestors.Result](reply.get))
+      }
+    } yield {
+      assert(baseline.historyDeferred && baseline.messages.isEmpty)
+      assert(RpcWire.size(reply) < RpcWire.MaxMessageBytes)
+      assertEquals(baseline.historyHeads.toSet, Set(session.messages.last.id, detached.last.id))
+      assertEquals(baseline.sessions.head.head, Some(session.messages.last.id))
+      assert(pages.forall(_.messages.forall(_.content != "not in captured snapshot")))
+      assert(pages.forall(page => RpcWire.size(page.toJson) <= MessagesAncestors.MaxBytes))
+      assert(pages.forall(_.next.nonEmpty))
+    })
+  }
+
   testZ("ancestry pages are bounded and anchored to immutable IDs despite later session changes") {
     val id = SessionId.unsafe("paged")
     ZIO.scoped(for {

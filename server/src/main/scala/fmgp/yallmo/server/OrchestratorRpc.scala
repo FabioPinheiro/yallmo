@@ -534,10 +534,18 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
               ),
               request.scope
             )
-            // Large session baselines are loaded through immutable, head-anchored pages. Registration remains first.
-            deferred = request.scope.isInstanceOf[SubscriptionScope.Session] &&
+            // Large baselines use immutable, head-anchored pages. Registration remains first, so live changes
+            // are buffered while clients read history. All tips, not just session heads, retain disconnected branches.
+            deferred = !request.scope.isInstanceOf[SubscriptionScope.Sessions] &&
               RpcWire.size(JsonRpc.Success(Json.Str(""), baseline).toJson) > RpcWire.MaxMessageBytes
-            selected = if deferred then baseline.copy(messages = Seq.empty, historyDeferred = true) else baseline
+            historyHeads =
+              if deferred && request.scope.isInstanceOf[SubscriptionScope.All] then {
+                val parents = messages.flatMap(_.parentId).toSet
+                messages.map(_.id).filterNot(parents.contains)
+              } else Seq.empty
+            selected =
+              if deferred then baseline.copy(messages = Seq.empty, historyDeferred = true, historyHeads = historyHeads)
+              else baseline
             _ <- ZIO
               .fail(JsonRpc.Error(ErrorCode.Rejected, "Event snapshot too large"))
               .when(RpcWire.size(JsonRpc.Success(Json.Str(""), selected).toJson) > RpcWire.MaxMessageBytes)

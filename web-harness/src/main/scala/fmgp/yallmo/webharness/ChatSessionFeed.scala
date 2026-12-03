@@ -130,7 +130,8 @@ private[webharness] final class ChatSessionFeed(
                 }
                 if !bounded then invalid("Chat publication buffer overflow.")
                 else if !emit() then invalid("Incomplete canonical Chat ancestry.")
-              case EventChange.Uncertain(_) => invalid("Chat outcome uncertain. Review history before resending.")
+              case _: EventChange.Referenced => invalid("Unresolved Chat event reference.")
+              case EventChange.Uncertain(_)  => invalid("Chat outcome uncertain. Review history before resending.")
             }
           }
         }

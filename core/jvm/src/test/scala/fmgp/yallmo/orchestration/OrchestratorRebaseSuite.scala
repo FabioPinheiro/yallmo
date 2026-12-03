@@ -415,6 +415,7 @@ final class OrchestratorRebaseSuite extends FunSuite {
   }
 
   private class StorageProbe(delegate: Storage) extends Storage {
+    override def getMessage(id: MessageId) = delegate.getMessage(id)
     def compareAndSetSessionHead(
         id: SessionId,
         expectedHead: Option[MessageId],

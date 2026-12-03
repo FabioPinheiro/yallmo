@@ -17,7 +17,11 @@ private[webharness] final case class GraphSessionNode(
     info: Option[SessionInfo] = None,
     meta: Option[SessionMetadata] = None
 )
-private[webharness] final case class GraphSnapshot(messages: List[MessageSnapshot], sessions: List[GraphSessionNode])
+private[webharness] final case class GraphSnapshot(
+    messages: List[MessageSnapshot],
+    sessions: List[GraphSessionNode],
+    confirmedMessageIds: Set[MessageId] = Set.empty
+)
 private[webharness] final case class GraphLoadState(
     snapshot: Option[GraphSnapshot] = None,
     loading: Boolean = false,
@@ -94,7 +98,8 @@ private[webharness] final class ConversationGraphModel(
             (confirmed.values.toList ++ pending.valuesIterator.flatten)
               .distinctBy(_.id)
               .sortBy(m => (m.timestamp.toString, MessageId.value(m.id))),
-            values.map(s => GraphSessionNode(s.id.value, s.head.map(MessageId.value), s.error, s.info, s.meta))
+            values.map(s => GraphSessionNode(s.id.value, s.head.map(MessageId.value), s.error, s.info, s.meta)),
+            confirmed.keySet
           )
         )
       )
@@ -144,7 +149,8 @@ private[webharness] final class ConversationGraphModel(
                     sessions += value.id.value -> value
                 }
                 publish()
-              case EventChange.Uncertain(_) => invalid("Graph outcome uncertain. Refresh to recover.")
+              case _: EventChange.Referenced => invalid("Unresolved graph event reference.")
+              case EventChange.Uncertain(_)  => invalid("Graph outcome uncertain. Refresh to recover.")
             }
           }
         }
@@ -162,6 +168,17 @@ private[webharness] final class ConversationGraphModel(
         }
     }
     if valid then subscription = Some(handle) else handle.cancel()
+    val previousSessions = sessions
+    var incomingSessions = Map.empty[String, PublishedSession]
+    handle.onPage { page =>
+      if valid then {
+        confirmed ++= page.messages.map(m => m.id -> m)
+        incomingSessions ++= page.sessions.map(s => s.id.value -> s)
+        sessions = previousSessions ++ incomingSessions
+        publish()
+        state.update(_.copy(loading = page.next.nonEmpty))
+      }
+    }
     handle.result.onComplete {
       case Success(initial)
           if valid && (initial.subscriptionId.isEmpty || initial.streamId.isEmpty || initial.startSequence < 0 || initial.pending.size > MaxBufferedEvents) =>

@@ -83,9 +83,9 @@ final class OrchestratorWSClient private (
     request(SessionsState.method, SessionsState.Params(id))
   override def loadSession(id: SessionId): IO[Error, SessionSnapshot] =
     request[SessionsGet.Params, SessionSnapshot](SessionsGet.method, SessionsGet.Params(id)).flatMap(snapshot =>
-      snapshot.historyHead.fold[IO[Error, SessionSnapshot]](ZIO.succeed(snapshot))(head =>
-        readHistory(head).map(messages => snapshot.copy(messages = messages, historyHead = None))
-      )
+      snapshot.historyHead.fold[IO[Error, SessionSnapshot]](
+        ZIO.foreach(snapshot.messages)(m => readMessage(m.id)).map(messages => snapshot.copy(messages = messages))
+      )(head => readHistory(head).map(messages => snapshot.copy(messages = messages, historyHead = None)))
     )
 
   override def readHistory(head: MessageId, stopBefore: Option[MessageId] = None): IO[Error, Chunk[MessageSnapshot]] = {
@@ -114,8 +114,61 @@ final class OrchestratorWSClient private (
                 ZIO.succeed(Chunk.fromIterable(messages ::: accumulated))
               )(id => read(id, messages ::: accumulated, seen ++ messages.map(_.id)))
           }
-    read(head, Nil, Set.empty)
+    read(head, Nil, Set.empty).flatMap(messages => ZIO.foreach(messages)(m => readMessage(m.id)))
   }
+
+  override def readMessage(id: MessageId): IO[Error, MessageSnapshot] = ZIO.suspendSucceed {
+    val body = new StringBuilder
+    def read(offset: Int, header: Option[MessageSnapshot], total: Option[Int]): IO[Error, MessageSnapshot] =
+      request[MessagesRead.Params, MessagesRead.Result](MessagesRead.method, MessagesRead.Params(id, offset)).flatMap {
+        page =>
+          if page.header.id != id || page.header.content.nonEmpty || header.exists(_ != page.header) ||
+            total.exists(_ != page.total) || page.offset != offset || !MessagesRead.valid(
+              offset,
+              page.text,
+              page.total,
+              page.eof
+            )
+          then ZIO.fail(Error.InvalidResponse)
+          else {
+            body.append(page.text)
+            if page.eof then ZIO.succeed(page.header.copy(content = Some(body.toString)))
+            else read(body.length, Some(page.header), Some(page.total))
+          }
+      }
+    read(0, None, None)
+  }
+
+  private def readEventText(token: String): IO[Error, String] = ZIO.suspendSucceed {
+    val text = new StringBuilder
+    def read(offset: Int, total: Option[Int]): IO[Error, String] =
+      request[EventsRead.Params, EventsRead.Result](EventsRead.method, EventsRead.Params(token, offset)).flatMap {
+        page =>
+          if page.offset != offset || total.exists(_ != page.total) || page.total > 32 * 1024 * 1024 ||
+            !MessagesRead.valid(offset, page.text, page.total, page.eof)
+          then ZIO.fail(Error.InvalidResponse)
+          else {
+            text.append(page.text)
+            if page.eof then ZIO.succeed(text.toString) else read(text.length, Some(page.total))
+          }
+      }
+    read(0, None)
+  }
+
+  private def resolveEvent(event: EventsUpdate.Params): IO[Error, EventsUpdate.Params] = event.change match {
+    case EventChange.Referenced(token) =>
+      readEventText(token)
+        .flatMap(text => ZIO.fromEither(text.fromJson[EventChange]).mapError(_ => Error.InvalidResponse))
+        .flatMap {
+          case _: EventChange.Referenced => ZIO.fail(Error.InvalidResponse)
+          case change                    => ZIO.succeed(event.copy(change = change))
+        }
+    case _ => ZIO.succeed(event)
+  }
+
+  private def takeEvent(inbox: EventInbox): IO[Error, EventsUpdate.Params] =
+    inbox.take(resolveEvent, close)
+
   override def listMessages: IO[Error, Chunk[MessageSnapshot]] = request(MessagesList.method, Empty())
   override def listAgentIds: IO[Error, Chunk[AgentId]] = request(AgentsList.method, Empty())
   def listSkills: IO[Error, SkillsList.Result] = request(SkillsList.method, Empty())
@@ -152,23 +205,21 @@ final class OrchestratorWSClient private (
             EventsSubscribe.method,
             EventsSubscribe.Params(nonce, scope)
           )
-          result <-
-            if initial.historyDeferred then {
-              val heads = scope match {
-                case _: SubscriptionScope.All => initial.historyHeads
-                case _: SubscriptionScope.Session if initial.sessions.size == 1 && initial.historyHeads.isEmpty =>
-                  initial.sessions.head.head.toSeq
-                case _ => Seq.empty
+          result <- {
+            def pages(value: EventsSubscribe.Result, seen: Set[String]): IO[Error, EventsSubscribe.Result] =
+              value.next match {
+                case None                                => ZIO.succeed(value)
+                case Some(token) if seen.contains(token) => ZIO.fail(Error.InvalidResponse)
+                case Some(token)                         =>
+                  for {
+                    text <- readEventText(token)
+                    page <- ZIO.fromEither(text.fromJson[EventsSubscribe.Result]).mapError(_ => Error.InvalidResponse)
+                    merged <- ZIO.fromEither(appendEventPage(value, page)).mapError(_ => Error.InvalidResponse)
+                    result <- pages(merged, seen + token)
+                  } yield result
               }
-              if heads.isEmpty || heads.distinct.size != heads.size || initial.messages.nonEmpty then
-                ZIO.fail(Error.InvalidResponse)
-              else
-                ZIO
-                  .foldLeft(heads)(Chunk.empty[MessageSnapshot]) { (collected, head) =>
-                    readHistory(head).map(messages => (collected ++ messages).distinctBy(_.id))
-                  }
-                  .map(messages => initial.copy(messages = messages, historyDeferred = false, historyHeads = Seq.empty))
-            } else ZIO.succeed(initial)
+            pages(initial, Set.empty)
+          }
           _ <- ZIO
             .fail(Error.InvalidResponse)
             .unless(
@@ -188,7 +239,7 @@ final class OrchestratorWSClient private (
       .flatMap { current =>
         if current.events.isEmpty then ZIO.fail(Error.Disconnected)
         else if current.events.size != 1 then ZIO.fail(Error.InvalidResponse)
-        else current.events.values.head.take
+        else takeEvent(current.events.values.head)
       }
       .tapError { case Error.InvalidResponse => close; case _ => ZIO.unit }
 
@@ -197,7 +248,7 @@ final class OrchestratorWSClient private (
       inboxes <- state.get.map(_.events.values.toList)
       matches <- ZIO.filter(inboxes)(_.baseline.get.map(_.exists(_.subscriptionId == subscriptionId)))
       inbox <- ZIO.fromOption(matches.headOption).orElseFail(Error.Disconnected)
-      event <- inbox.take.tapError { case Error.InvalidResponse => close; case _ => ZIO.unit }
+      event <- takeEvent(inbox).tapError { case Error.InvalidResponse => close; case _ => ZIO.unit }
     } yield event
 
   /** Query the server's connection-owned registry without changing local event inboxes or consuming events. */
@@ -271,7 +322,20 @@ final class OrchestratorWSClient private (
               if method == TurnSubmit.method || method == BranchesSubmit.method || method == ProvidersLoginComplete.method
               then wait
               else wait.timeoutFail(Error.RequestTimedOut)(timeout)
-            decoded <- ZIO.fromEither(value.as[A]).mapError(_ => Error.InvalidResponse)
+            assembled <-
+              if method == TurnSubmit.method || method == BranchesSubmit.method then
+                value.as[RpcContinuation] match {
+                  case Right(reference) =>
+                    readEventText(reference.continuation)
+                      .mapError {
+                        case Error.Remote(_) => Error.InvalidResponse // Completed mutation; never a safe rejection.
+                        case error           => error
+                      }
+                      .flatMap(text => ZIO.fromEither(text.fromJson[Json]).mapError(_ => Error.InvalidResponse))
+                  case Left(_) => ZIO.succeed(value)
+                }
+              else ZIO.succeed(value)
+            decoded <- ZIO.fromEither(assembled.as[A]).mapError(_ => Error.InvalidResponse)
           } yield decoded
         }.ensuring(state.update(current => current.copy(pending = current.pending - id)))
       } yield result
@@ -302,20 +366,32 @@ object OrchestratorWSClient {
           }
       }
 
-    def take: IO[Error, EventsUpdate.Params] =
-      (for {
-        item <- queue.take
-        (event, size) = item
-        _ <- bytes.update(_ - size)
-        initial <- baseline.get.flatMap(value => ZIO.fromOption(value).orElseFail(Error.InvalidResponse))
-        ordered <- lastSequence.modify(previous => (event.sequence == previous + 1, event.sequence))
-        _ <- ZIO
-          .fail(Error.InvalidResponse)
-          .unless(
-            ordered && event.subscriptionId == initial.subscriptionId &&
-              event.streamId == initial.streamId && event.nonce == initial.nonce
-          )
-      } yield event).raceFirst(failed.await)
+    def take(
+        deliver: EventsUpdate.Params => IO[Error, EventsUpdate.Params],
+        invalidate: UIO[Unit]
+    ): IO[Error, EventsUpdate.Params] =
+      ZIO
+        .uninterruptibleMask { restore =>
+          // Race only the idle wait: invalidation must not overwrite a consumed event's original failure.
+          restore(queue.take.raceFirst(failed.await)).flatMap { (event, size) =>
+            // Install invalidation before restoring interruption after dequeue. An idle queue wait remains cancellable.
+            restore(for {
+              _ <- bytes.update(_ - size)
+              initial <- baseline.get.flatMap(value => ZIO.fromOption(value).orElseFail(Error.InvalidResponse))
+              ordered <- lastSequence.modify(previous => (event.sequence == previous + 1, event.sequence))
+              _ <- ZIO
+                .fail(Error.InvalidResponse)
+                .unless(
+                  ordered && event.subscriptionId == initial.subscriptionId &&
+                    event.streamId == initial.streamId && event.nonce == initial.nonce
+                )
+              complete <- deliver(event)
+            } yield complete).onExit {
+              case Exit.Success(_) => ZIO.unit
+              case _               => invalidate
+            }
+          }
+        }
 
     def fail(error: Error): UIO[Unit] = failed.fail(error).unit *> queue.takeAll.unit
   }

@@ -154,6 +154,7 @@ final class StorageAudioSuite extends FunSuite {
           failure = YallmoError.InvalidConfig("message persistence failed")
           storage = new Storage {
             export base.{
+              getMessage,
               listMessages,
               putMessage,
               listBlobIds,

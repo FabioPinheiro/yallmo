@@ -2,11 +2,12 @@ package fmgp.yallmo.webharness
 
 import com.raquo.laminar.api.L.*
 import fmgp.yallmo.clientharness.ControlAction
-import fmgp.yallmo.model.{AgentId, BlobId}
+import fmgp.yallmo.model.{AgentId, BlobId, MessageId}
 import fmgp.yallmo.server.protocol.YallmoProtocol.{MessageSnapshot, SessionState}
 import org.scalajs.dom
 import scala.concurrent.Future
 import scala.concurrent.ExecutionContext.Implicits.global
+import scala.util.{Failure, Success}
 import scala.util.control.NonFatal
 
 object App {
@@ -30,6 +31,10 @@ object App {
       )
       .startWith(LoadState.Loading)
 
+  private def runRepository[A](effect: zio.Task[A]): Future[A] = zio.Unsafe.unsafe { (unsafe: zio.Unsafe) ?=>
+    zio.Runtime.default.unsafe.runToFuture(effect)
+  }
+
   private def application(username: String, logout: () => Unit, checkSession: () => Unit): HtmlElement = {
     val notifications = new UiNotifications
     val speech = new MessageSpeech(
@@ -40,6 +45,30 @@ object App {
     )
     val disconnected = new EventBus[Throwable]
     val client = new OrchestratorWSClient(OrchestratorWSClient.defaultEndpoint, onDisconnect = disconnected.emit)
+    var repositoryClosed = false
+    var repositoryStarted = false
+    val messageRepository = {
+      repositoryStarted = true
+      runRepository(for {
+        owner <- zio.Scope.make
+        repository <- owner
+          .extend(MessageRepository.make(new RpcMessageSource(client)))
+          .onError(_ => owner.close(zio.Exit.unit))
+      } yield (owner, repository))
+    }
+    def getMessage(id: MessageId): Future[MessageSnapshot] = {
+      val version = client.connectionVersion
+      messageRepository
+        .flatMap { case (_, repository) =>
+          if repositoryClosed then Future.failed(new IllegalStateException("Application closed"))
+          else runRepository(repository.get(id).mapError(error => new RuntimeException(error.toString)))
+        }
+        .map { message =>
+          if repositoryClosed || version != client.connectionVersion then
+            throw new IllegalStateException("Message lookup context changed")
+          message
+        }
+    }
     val providers = new ProvidersModel(
       () => client.providers(),
       client.startProviderLogin,
@@ -92,7 +121,10 @@ object App {
     var intentionalClose = false
     var mounted = false
     val recovery = new ConnectionRecovery(
-      () => client.connect(),
+      () =>
+        messageRepository.flatMap { _ =>
+          if repositoryClosed then Future.failed(new IllegalStateException("Application closed")) else client.connect()
+        },
       () => { connecting.set(true); connection.set("Connecting…") },
       info => {
         connecting.set(false)
@@ -120,6 +152,13 @@ object App {
       },
       notify = notifications.publish
     )
+    def disposeRepository(): Unit = if !repositoryClosed then {
+      repositoryClosed = true
+      if repositoryStarted then
+        messageRepository.foreach { case (owner, _) =>
+          val _ = runRepository(owner.close(zio.Exit.unit))
+        }
+    }
     def close(): Unit = {
       recovery.stop()
       connected.set(false)
@@ -268,8 +307,8 @@ object App {
         }
       },
       onMountCallback { _ => mounted = true; connect() },
-      onUnmountCallback { _ => mounted = false; speech.stop(); close() },
-      windowEvents(_.onBeforeUnload) --> (_ => { speech.stop(); close() }),
+      onUnmountCallback { _ => mounted = false; speech.stop(); close(); disposeRepository() },
+      windowEvents(_.onBeforeUnload) --> (_ => { speech.stop(); close(); disposeRepository() }),
       windowEvents(_.onPageHide) --> (_ => { speech.stop(); voice.cancel(false); liveVoice.cancel() }),
       windowEvents(_.onHashChange).map(_ => ViewRoute.parse(dom.window.location.hash)) --> route.writer,
       button(
@@ -359,15 +398,15 @@ object App {
             tabIndex := -1,
             child <-- route.signal.distinct.map {
               case ViewRoute.Chat =>
-                ChatView(chat, client, speech, voice, titles, liveVoice, liveDictationStarts.events)
+                ChatView(chat, client, speech, voice, titles, liveVoice, liveDictationStarts.events, getMessage)
               case ViewRoute.Scalamode => ScalamodeView(scalamode, selectedAgent)
               case ViewRoute.Providers => ProvidersView(providers, refreshes)
               case ViewRoute.Skills    =>
                 SkillsView(skills, chat.state.signal.map(_.agents.map(AgentId.value).toList), refreshes)
               case ViewRoute.Sdlc     => SdlcView(refreshes)
               case ViewRoute.Messages =>
-                listPage("All messages", "No messages.", () => client.messages(), refreshes)(messages =>
-                  messageList(messages, client, speech)
+                listPage("All messages", "No messages.", () => client.messageInventory(), refreshes)(messages =>
+                  messageList(messages, client, speech, getMessage)
                 )
               case ViewRoute.Graph =>
                 ConversationGraphView(
@@ -386,7 +425,8 @@ object App {
                     .map(_ || _),
                   titles,
                   titleUpdates.events,
-                  graphTitleEditing.events
+                  graphTitleEditing.events,
+                  getMessage
                 )
               case ViewRoute.Agents =>
                 listPage(
@@ -482,22 +522,50 @@ object App {
   private[webharness] def messageList(
       messages: Signal[List[MessageSnapshot]],
       client: OrchestratorWSClient,
-      speech: MessageSpeech
+      speech: MessageSpeech,
+      getMessage: MessageId => Future[MessageSnapshot]
   ): HtmlElement =
     div(
       cls := "messages",
-      children <-- messages.split(_.id) { (_, initial, message) => messageCard(initial, message, client, speech) }
+      children <-- messages.split(_.id) { (_, initial, message) =>
+        messageCard(initial, message, client, speech, getMessage = Some(getMessage))
+      }
     )
 
   private[webharness] def messageCard(
       initial: MessageSnapshot,
-      message: Signal[MessageSnapshot],
+      updates: Signal[MessageSnapshot],
       client: OrchestratorWSClient,
       speech: MessageSpeech,
-      pending: Signal[Boolean] = Val(false)
+      pending: Signal[Boolean] = Val(false),
+      getMessage: Option[MessageId => Future[MessageSnapshot]] = None
   ): HtmlElement = {
-    val collapsed = Var(MessageText.startsCollapsed(initial.role, initial.content))
+    val loaded = Var(Option.empty[MessageSnapshot])
+    val message = updates.combineWith(loaded.signal).map { (header, full) => full.getOrElse(header) }
+    val collapsed = Var(
+      initial.content.isEmpty || MessageText.startsCollapsed(initial.role, initial.content.getOrElse(""))
+    )
+    val loadError = Var(Option.empty[String])
+    var active = false
+    var loading = false
+    var isPending = false
+    def load(): Unit = if active && !loading && !isPending && loaded.now().isEmpty then
+      getMessage.foreach { fetch =>
+        loading = true
+        loadError.set(None)
+        fetch(initial.id).onComplete {
+          case Success(value) if active => loading = false; loaded.set(Some(value))
+          case Failure(error) if active => loading = false; loadError.set(Some(error.getMessage))
+          case _                        => ()
+        }
+      }
     articleTag(
+      onMountCallback(_ => active = true),
+      onUnmountCallback(_ => active = false),
+      collapsed.signal.combineWith(pending, message).distinct --> { (closed, provisional, value) =>
+        isPending = provisional
+        if !closed && value.content.isEmpty then load()
+      },
       cls <-- message.map(value =>
         value.role match {
           case "user"      => "message message-user"
@@ -527,11 +595,22 @@ object App {
           )
         ),
         span(role := "status", hidden <-- pending.map(!_), "Pending publication"),
-        speech.buttonFor(message.map(_.content))
+        speech.buttonFor(message.map(_.content.getOrElse("")))
       ),
       div(
         hidden <-- collapsed.signal,
-        child <-- message.map(messageBody),
+        child <-- message.combineWith(pending, loadError.signal).map { (value, provisional, error) =>
+          if value.content.nonEmpty then messageBody(value)
+          else if provisional || getMessage.isEmpty then
+            p(role := "status", "Content not delivered; pending publication.")
+          else
+            error.fold[HtmlElement](p(role := "status", "Loading message…"))(reason =>
+              div(
+                p(cls := "error", role := "alert", reason),
+                button(typ := "button", "Retry content", onClick --> (_ => load()))
+              )
+            )
+        },
         div(
           cls := "attachments",
           children <-- message.map(_.blobIds.toList).split(identity) { (id, _, _) =>
@@ -585,7 +664,7 @@ object App {
     )
 
   private def messageContent(message: MessageSnapshot): HtmlElement =
-    ToolCallContent.scalaSource(message.role, message.toolName, message.content) match {
+    ToolCallContent.scalaSource(message.role, message.toolName, message.content.getOrElse("")) match {
       case Some(source) =>
         div(
           cls := "scalamode-tool-call",
@@ -596,7 +675,7 @@ object App {
           rawArguments(message)
         )
       case None =>
-        ToolCallContent.bashCommand(message.role, message.toolName, message.content) match {
+        ToolCallContent.bashCommand(message.role, message.toolName, message.content.getOrElse("")) match {
           case Some(command) =>
             div(
               cls := "bash-tool-call",
@@ -617,11 +696,11 @@ object App {
   private def rawArguments(message: MessageSnapshot): HtmlElement =
     detailsTag(
       summaryTag("Raw arguments JSON"),
-      MessageBodyView(MessageText.format(message.role, message.content), markdown = false)
+      MessageBodyView(MessageText.format(message.role, message.content.getOrElse("")), markdown = false)
     )
 
   private def genericMessageBody(message: MessageSnapshot): HtmlElement =
-    (if message.role == "tool_result" then ToolResultContent.parse(message.content) else None) match {
+    (if message.role == "tool_result" then ToolResultContent.parse(message.content.getOrElse("")) else None) match {
       case Some(result) =>
         div(
           cls := "tool-result",
@@ -641,7 +720,7 @@ object App {
         )
       case None =>
         MessageBodyView(
-          MessageText.format(message.role, message.content),
+          MessageText.format(message.role, message.content.getOrElse("")),
           markdown = message.role != "tool_call" && message.role != "tool_result"
         )
     }

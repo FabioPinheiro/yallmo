@@ -89,13 +89,14 @@ test("session lanes stay stable across listing reorder and missing session heads
   assert.deepEqual(model.positions.get(s("a")), a);
 });
 
-test("search matches IDs, content, roles, authors and session names; empty state works", () => {
+test("search matches metadata only: IDs, roles, authors and session names; empty state works", () => {
   const model = new ConversationGraphModel();
   model.reconcile([], []);
   assert.equal(model.nodes.size, 0);
   assert.deepEqual(model.search(""), []);
   model.reconcile([message("abc", null, 0, "Unusual NEEDLE text")], [{ id: "research", head: "abc" }]);
-  for (const query of ["ABC", "needle", "human", "USER"]) assert.equal(model.search(query)[0].rawId, "abc");
+  for (const query of ["ABC", "human", "USER"]) assert.equal(model.search(query)[0].rawId, "abc");
+  assert.equal(model.search("needle").length, 0, "bodies are not searchable");
   assert.equal(model.search("research")[0].kind, "session");
   assert.equal(model.search("absent").length, 0);
   const position = { ...model.positions.get(s("research")) };

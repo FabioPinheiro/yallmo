@@ -32,7 +32,7 @@ final class OrchestratorWSClient private[webharness] (
 )(using ExecutionContext) {
   import OrchestratorWSClient.*
 
-  private final case class Pending(result: Promise[Json], timer: Option[SetTimeoutHandle])
+  private final case class Pending(result: Promise[Json], timer: Option[SetTimeoutHandle], observe: Json => Unit)
   private val pending = mutable.Map.empty[String, Pending]
   private val objectUrls = mutable.Map.empty[String, SetTimeoutHandle]
   private var socket = Option.empty[Socket]
@@ -43,6 +43,18 @@ final class OrchestratorWSClient private[webharness] (
   private var eventCounter = 0L
   private val eventListeners = mutable.Map.empty[String, EventsUpdate.Params => Unit]
   private val audioListeners = mutable.Map.empty[String, AudioUpdated.Params => Unit]
+  private val eventDelivery = mutable.Map.empty[String, Future[Unit]]
+  private var queuedEventDeliveries = 0
+  private val messageObservers = mutable.Set.empty[(Long, zio.Chunk[MessageSnapshot]) => Unit]
+
+  /** Passive observation of confirmed data on this socket; never creates another server event subscription. */
+  private[webharness] def observeMessages(observer: (Long, zio.Chunk[MessageSnapshot]) => Unit): () => Unit = {
+    messageObservers += observer
+    () => { messageObservers -= observer; () }
+  }
+
+  private def publishMessages(messages: zio.Chunk[MessageSnapshot]): Unit =
+    messageObservers.toList.foreach(_(generation, messages))
   private var openingTimer = Option.empty[SetTimeoutHandle]
 
   /** Completes after initialization. Calling this again while connected reuses the same connection. */
@@ -50,6 +62,7 @@ final class OrchestratorWSClient private[webharness] (
     if socket.isEmpty then {
       if ready.isCompleted then ready = Promise[Initialize.Result]()
       generation += 1
+      publishMessages(zio.Chunk.empty)
       val current = generation
       val handshake = ready
       val events = Events(
@@ -97,6 +110,51 @@ final class OrchestratorWSClient private[webharness] (
           history(head).map(messages => snapshot.copy(messages = messages, historyHead = None))
         )
       )
+
+  /** Assemble complete public content; chunks never enter the message observation cache. */
+  private[webharness] def readMessage(
+      id: MessageId,
+      cancelled: () => Boolean = () => false
+  ): Future[MessageSnapshot] = {
+    val context = generation
+    val body = new StringBuilder
+    def read(offset: Int, header: Option[MessageSnapshot], total: Option[Int]): Future[MessageSnapshot] =
+      if cancelled() || context != generation then Future.failed(new RuntimeException("Message read retired"))
+      else
+        request[MessagesRead.Params, MessagesRead.Result](MessagesRead.method, MessagesRead.Params(id, offset))
+          .flatMap { page =>
+            if cancelled() || context != generation || page.header.id != id || page.header.content.nonEmpty ||
+              header.exists(_ != page.header) || total.exists(_ != page.total) || page.offset != offset ||
+              !MessagesRead.valid(offset, page.text, page.total, page.eof)
+            then Future.failed(new RuntimeException("Invalid message content chunk"))
+            else {
+              body.append(page.text)
+              if page.eof then Future.successful(page.header.copy(content = Some(body.toString)))
+              else read(body.length, Some(page.header), Some(page.total))
+            }
+          }
+    read(0, None, None)
+  }
+
+  private def readEventText(token: String, cancelled: () => Boolean): Future[String] = {
+    val context = generation
+    val text = new StringBuilder
+    def read(offset: Int, total: Option[Int]): Future[String] =
+      if cancelled() || context != generation then Future.failed(new RuntimeException("Event read cancelled"))
+      else
+        request[EventsRead.Params, EventsRead.Result](EventsRead.method, EventsRead.Params(token, offset))
+          .flatMap { page =>
+            if cancelled() || context != generation || page.offset != offset || total.exists(_ != page.total) ||
+              page.total > 32 * 1024 * 1024 || !MessagesRead.valid(offset, page.text, page.total, page.eof)
+            then Future.failed(new RuntimeException("Invalid event continuation chunk"))
+            else {
+              text.append(page.text)
+              if page.eof then Future.successful(text.toString) else read(text.length, Some(page.total))
+            }
+          }
+    read(0, None)
+  }
+
   def sessionState(id: SessionId): Future[SessionState] = request(SessionsState.method, SessionsState.Params(id))
   def renameSession(params: SessionsRename.Params): Future[SessionState] = request(SessionsRename.method, params)
 
@@ -159,6 +217,7 @@ final class OrchestratorWSClient private[webharness] (
     val connection = generation
     eventListeners(nonce) = listener
     var cancelled = false
+    var preview: EventsSubscribe.Result => Unit = _ => ()
     var subscriptionId = Option.empty[String]
     var unsubscribed = false
     def unsubscribe(id: String): Unit = if connection == generation && !unsubscribed then {
@@ -179,25 +238,34 @@ final class OrchestratorWSClient private[webharness] (
           } else {
             subscriptionId = Some(value.subscriptionId)
             if cancelled then unsubscribe(value.subscriptionId)
-            if value.historyDeferred && !cancelled then {
-              val heads = scope match {
-                case _: SubscriptionScope.All => value.historyHeads
-                case _: SubscriptionScope.Session if value.sessions.size == 1 && value.historyHeads.isEmpty =>
-                  value.sessions.head.head.toSeq
-                case _ => Seq.empty
+            def pages(accumulated: EventsSubscribe.Result, seen: Set[String]): Future[EventsSubscribe.Result] = {
+              if !cancelled && connection == generation then {
+                publishMessages(zio.Chunk.fromIterable(accumulated.messages))
+                preview(accumulated)
               }
-              if heads.isEmpty || heads.distinct.size != heads.size || value.messages.nonEmpty then
-                Future.failed(new RuntimeException("Invalid deferred history baseline"))
-              else
-                heads
-                  .foldLeft(Future.successful(Vector.empty[MessageSnapshot])) { (collected, head) =>
-                    collected.flatMap(messages =>
-                      history(head, () => cancelled || connection != generation)
-                        .map(page => (messages ++ page).distinctBy(_.id))
-                    )
+              accumulated.next match {
+                case None                                => Future.successful(accumulated)
+                case Some(token) if seen.contains(token) => Future.failed(new RuntimeException("Cyclic event pages"))
+                case Some(token)                         =>
+                  readEventText(token, () => cancelled).flatMap { text =>
+                    Future
+                      .fromTry(
+                        Try(
+                          text
+                            .fromJson[EventsSubscribe.Result]
+                            .fold(reason => throw new RuntimeException(reason), identity)
+                        )
+                      )
+                      .flatMap { page =>
+                        appendEventPage(accumulated, page) match {
+                          case Left(reason)  => Future.failed(new RuntimeException(reason))
+                          case Right(merged) => pages(merged, seen + token)
+                        }
+                      }
                   }
-                  .map(messages => value.copy(messages = messages, historyDeferred = false, historyHeads = Seq.empty))
-            } else Future.successful(value)
+              }
+            }
+            pages(value, Set.empty)
           }
         }
         .andThen {
@@ -210,7 +278,8 @@ final class OrchestratorWSClient private[webharness] (
         cancelled = true
         eventListeners -= nonce
         subscriptionId.foreach(unsubscribe)
-      }
+      },
+      callback => preview = callback
     )
   }
 
@@ -228,6 +297,12 @@ final class OrchestratorWSClient private[webharness] (
 
   def diagnostic(id: SessionId): Future[DiagnosticsRequest.Result] =
     request(DiagnosticsRequest.method, DiagnosticsRequest.Params(id))
+
+  /** A temporary header feed supplies bounded inventory pages; it is released after assembly, not kept live. */
+  def messageInventory(): Future[List[MessageSnapshot]] = {
+    val feed = subscribeEvents(_ => ())
+    feed.result.map(_.messages.toList).andThen { case _ => feed.cancel() }
+  }
 
   def messages(): Future[List[MessageSnapshot]] =
     request[Empty, MessagesList.Result](MessagesList.method, Empty()).map(_.toList)
@@ -315,6 +390,8 @@ final class OrchestratorWSClient private[webharness] (
     case None => Future.failed(new RuntimeException("Connection closed. Click Refresh to reconnect."))
     case Some(_) if pending.size >= 128 => Future.failed(new RuntimeException("Too many pending requests"))
     case Some(connection)               =>
+      val context = generation
+      val terminal = method == TurnSubmit.method || method == BranchesSubmit.method
       nextId += 1
       val id = nextId.toString
       val result = Promise[Json]()
@@ -332,12 +409,44 @@ final class OrchestratorWSClient private[webharness] (
           }
         }
       })
-      pending(id) = Pending(result, timer)
+      val observationParams = if method == MessagesAncestors.method then params.toJsonAST.toOption else None
+      pending(id) = Pending(
+        result,
+        timer,
+        value =>
+          if method != TurnSubmit.method && method != BranchesSubmit.method then
+            observeReply(method, observationParams, value)
+      )
       try connection.send(JsonRpc.Request(Json.Str(id), method, params).toJson)
       catch { case NonFatal(error) => terminate(error) }
-      result.future.flatMap(value =>
-        Future.fromTry(Try(value.as[A].fold(_ => throw new RuntimeException("Invalid server result"), identity)))
-      )
+      result.future
+        .flatMap { value =>
+          if terminal && context != generation then
+            Future.failed(new RuntimeException("Terminal result context retired"))
+          else if terminal then
+            value.as[RpcContinuation] match {
+              case Right(reference) =>
+                readEventText(reference.continuation, () => context != generation)
+                  .flatMap { text =>
+                    Future.fromTry(
+                      Try(text.fromJson[Json].fold(reason => throw new RuntimeException(reason), identity))
+                    )
+                  }
+                  .recoverWith { case error: RpcException =>
+                    Future.failed(new RuntimeException("Terminal result unavailable; outcome unknown", error))
+                  }
+              case Left(_) => Future.successful(value)
+            }
+          else Future.successful(value)
+        }
+        .map { value =>
+          if terminal && context != generation then throw new RuntimeException("Terminal result context retired")
+          val decoded = value.as[A].fold(_ => throw new RuntimeException("Invalid server result"), identity)
+          // Continuations are not observed until the terminal domain value is completely decoded.
+          if method == TurnSubmit.method || method == BranchesSubmit.method then
+            observeReply(method, observationParams, value)
+          decoded
+        }
   }
 
   private def receive(text: String): Unit = {
@@ -387,7 +496,52 @@ final class OrchestratorWSClient private[webharness] (
         notification match {
           case Left(error) => terminate(new RuntimeException(error))
           // Issued, retired nonces are safe to ignore without an ever-growing retired set.
-          case Right(params) => eventListeners.get(params.nonce).foreach(_(params))
+          case Right(params) =>
+            if eventListeners.contains(params.nonce) then {
+              val context = generation
+              queuedEventDeliveries += 1
+              if queuedEventDeliveries > EventSubscription.MaxBufferedEvents then
+                terminate(new RuntimeException("Event delivery buffer overflow"))
+              else {
+                val previous = eventDelivery.getOrElse(params.nonce, Future.successful(()))
+                val delivery = previous
+                  .flatMap { _ =>
+                    params.change match {
+                      case EventChange.Referenced(token) =>
+                        readEventText(token, () => !eventListeners.contains(params.nonce)).flatMap { text =>
+                          Future
+                            .fromTry(
+                              Try(
+                                text.fromJson[EventChange].fold(reason => throw new RuntimeException(reason), identity)
+                              )
+                            )
+                            .map(change => params.copy(change = change))
+                        }
+                      case _ => Future.successful(params)
+                    }
+                  }
+                  .map { event =>
+                    if context == generation then
+                      eventListeners.get(event.nonce).foreach { listener =>
+                        event.change match {
+                          case EventChange.Confirmed(_, messages, _) =>
+                            publishMessages(zio.Chunk.fromIterable(messages))
+                          case _: EventChange.Referenced => throw new RuntimeException("Nested event reference")
+                          case _                         => ()
+                        }
+                        listener(event)
+                      }
+                  }
+                eventDelivery(params.nonce) = delivery
+                delivery.onComplete { outcome =>
+                  if context == generation then {
+                    queuedEventDeliveries -= 1
+                    if eventDelivery.get(params.nonce).contains(delivery) then eventDelivery -= params.nonce
+                    if eventListeners.contains(params.nonce) then outcome.failed.foreach(terminate)
+                  }
+                }
+              }
+            }
         }
       case Right(fields) =>
         val response = for {
@@ -404,14 +558,52 @@ final class OrchestratorWSClient private[webharness] (
           case Right((id, outcome)) =>
             pending.remove(id).foreach { entry =>
               entry.timer.foreach(clearTimeout)
+              outcome.foreach(entry.observe)
               entry.result.tryComplete(outcome.toTry)
             }
         }
     }
   }
 
+  private def observeReply(method: String, params: Option[Json], value: Json): Unit = if messageObservers.nonEmpty
+  then {
+    val snapshots: Option[zio.Chunk[MessageSnapshot]] = method match {
+      case MessagesList.method => value.as[MessagesList.Result].toOption
+      case SessionsGet.method  =>
+        value.as[SessionSnapshot].toOption.map(result => zio.Chunk.fromIterable(result.messages))
+      case EventsSubscribe.method =>
+        value
+          .as[EventsSubscribe.Result]
+          .toOption
+          .map(result => zio.Chunk.fromIterable(result.messages)) // Never the pending overlay.
+      case MessagesAncestors.method =>
+        for {
+          request <- params.flatMap(_.as[MessagesAncestors.Params].toOption)
+          page <- value.as[MessagesAncestors.Result].toOption
+          messages = page.messages
+          if messages.nonEmpty && messages.size <= request.maxMessages && messages
+            .map(_.id)
+            .distinct
+            .size == messages.size &&
+            messages.last.id == request.head && page.toJson.getBytes(UTF_8).length <= request.maxBytes &&
+            messages.sliding(2).forall(pair => pair.size < 2 || pair.last.parentId.contains(pair.head.id)) &&
+            page.next == messages.head.parentId.filterNot(request.stopBefore.contains)
+        } yield messages
+      case BranchesSubmit.method =>
+        value.as[BranchOutcome].toOption.map {
+          case result: BranchOutcome.Succeeded => result.newMessages
+          case result: BranchOutcome.Failed    => result.newMessages
+        }
+      case AgentsInvoke.method =>
+        value.as[Message].toOption.map(message => zio.Chunk(MessageSnapshot.complete(message)))
+      case _ => None
+    }
+    snapshots.filter(_.nonEmpty).foreach(publishMessages)
+  }
+
   private def terminate(error: Throwable): Unit = {
     generation += 1
+    publishMessages(zio.Chunk.empty)
     openingTimer.foreach(clearTimeout)
     openingTimer = None
     val previous = socket
@@ -423,13 +615,19 @@ final class OrchestratorWSClient private[webharness] (
     }
     pending.clear()
     eventListeners.clear()
+    eventDelivery.clear()
+    queuedEventDeliveries = 0
     audioListeners.clear()
     previous.foreach(_.close())
     onDisconnect(error)
   }
 }
 
-private[webharness] final case class EventSubscription(result: Future[EventsSubscribe.Result], cancel: () => Unit)
+private[webharness] final case class EventSubscription(
+    result: Future[EventsSubscribe.Result],
+    cancel: () => Unit,
+    onPage: (EventsSubscribe.Result => Unit) => Unit = _ => ()
+)
 
 private[webharness] object EventSubscription {
   // Browser-side bounds for buffered bootstrap events and provisional publication operations.

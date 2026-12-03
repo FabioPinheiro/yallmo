@@ -76,9 +76,9 @@ final class OrchestratorWebSocketSuite extends FunSuite {
         assertEquals(confirmed.messages.map(_.id), saved.messages.map(_.id))
         assertEquals(confirmed.sessions.head.head, saved.messages.lastOption.map(_.id))
         assert(confirmed.sessions.head.revision > baseline.sessions.head.revision)
-        assertEquals(reads._3.map(_.content), Chunk("pushed"))
+        assertEquals(reads._3.map(_.content), Chunk(None))
         assertEquals(next._1.subscriptionId, replacement.subscriptionId)
-        assertEquals(inventory.map(_.content), Chunk("pushed", "still pushed", "unsubscribed"))
+        assertEquals(inventory.map(_.content), Chunk(None, None, None))
       }
     })
   }
@@ -142,7 +142,7 @@ final class OrchestratorWebSocketSuite extends FunSuite {
         assertEquals(events.map(_.sequence), (baseline.startSequence + 1 to baseline.startSequence + 4).toList)
         assert(events.forall(_.origin.exists(_.sessionId == sessionId)))
         val finalChange = events.last.change.asInstanceOf[EventChange.Confirmed]
-        assertEquals(finalChange.messages.map(_.content), Chunk("scoped"))
+        assertEquals(finalChange.messages.map(_.content), Chunk(None))
         assertEquals(finalChange.sessions.map(_.id), Chunk(sessionId))
       }
     })
@@ -175,12 +175,12 @@ final class OrchestratorWebSocketSuite extends FunSuite {
       assert(inventory.messages.isEmpty && inventory.pending.isEmpty)
       assertEquals(inventory.sessions.head.messageCount, 8L)
       assertEquals(baseline.messages.size, 8)
-      assertEquals(loaded.messages, baseline.messages)
+      assertEquals(loaded.messages.map(_.copy(content = None)), baseline.messages)
       assert(!baseline.historyDeferred) // Client assembles bounded pages before publishing the baseline.
       assertEquals(pending.sequence, baseline.startSequence + 1)
       assertEquals(confirmed.sequence, baseline.startSequence + 2)
       val change = confirmed.change.asInstanceOf[EventChange.Confirmed]
-      assertEquals(change.messages.map(_.content), Chunk("tiny new message"))
+      assertEquals(change.messages.map(_.content), Chunk(None))
       assertEquals(change.sessions.head.head, saved.messages.lastOption.map(_.id))
       assertEquals(change.sessions.head.messageCount, 9L)
       val summaryChange = summary.change.asInstanceOf[EventChange.Confirmed]
@@ -225,49 +225,178 @@ final class OrchestratorWebSocketSuite extends FunSuite {
       assertEquals(confirmed.sequence, baseline.startSequence + 2)
       assertEquals(
         confirmed.change.asInstanceOf[EventChange.Confirmed].messages.map(_.content),
-        Chunk("live after paging")
+        Chunk(None)
       )
     }))
   }
 
-  test("a single oversized observation logs payload-free diagnostics correlated with the WebSocket close") {
-    val overflows = new LinkedBlockingQueue[String]()
-    val closures = new LinkedBlockingQueue[String]()
-    val capture = ZLogger.default.map { line =>
-      if line.contains("Event subscription buffer overflow") then overflows.offer(line)
-      if line.contains("WebSocket closing status=1013") then closures.offer(line)
-      ()
-    }
-    def awaitLog(queue: LinkedBlockingQueue[String]): Task[String] = ZIO.attemptBlocking {
-      Option(queue.poll(5, TimeUnit.SECONDS)).getOrElse(throw new AssertionError("Missing overflow/closure log"))
-    }
+  test("oversized Unicode bodies never enter event frames and explicit ID reads reconstruct complete public content") {
+    val body = "PRIVATE🦆\"\n" * 140000
     run(ZIO.scoped(for {
-      _ <- MainServer.configureLogging(LogLevel.Info, capture).build
       backend <- live
       master = backend.application.master
       _ <- master.createSession(sessionId, Chunk(author))
-      // Existing history fits the baseline. A separately oversized new message must still fail explicitly.
-      _ <- master.append(sessionId, author, Chunk(MessagePayload.User("PRIVATE_TRANSCRIPT" + "x" * 400000)))
       port <- fmgp.yallmo.server.TestWebSession.start(backend)
       client <- fmgp.yallmo.server.TestWebSession.connect(s"ws://127.0.0.1:$port/rpc")
-      baseline <- client.subscribeEvents("overflow-diagnostics", SubscriptionScope.Session(sessionId))
-      saved <- master.append(sessionId, author, Chunk(MessagePayload.User("NEW_PRIVATE" + "y" * 400000)))
-      overflow <- awaitLog(overflows)
-      closure <- awaitLog(closures)
+      baseline <- client.subscribeEvents("large-body", SubscriptionScope.Session(sessionId))
+      saved <- master.append(sessionId, author, Chunk(MessagePayload.User(body)))
+      pending <- client.nextEventUpdate(baseline.subscriptionId)
+      confirmed <- client.nextEventUpdate(baseline.subscriptionId)
+      complete <- client.readMessage(saved.messages.last.id)
     } yield {
-      assertEquals(saved.messages.size, 2) // Subscription overflow must not reject reliable storage.
-      assert(overflow.contains("cause=event_too_large"))
-      assert(overflow.contains("eventType=pending"))
-      assert(overflow.contains("messageCount=1"))
-      assert(overflow.contains("sessionCount=0"))
-      assert(overflow.contains(s"subscriptionId=${baseline.subscriptionId}"))
-      assert(overflow.contains(s"streamId=${baseline.streamId}"))
-      assert(closure.contains(s"subscriptionId=${baseline.subscriptionId}"))
-      assert(closure.contains("connectionId="))
-      assert(closure.contains("reason=Event buffer overflow; reconnect and resubscribe"))
-      assert(!overflow.contains("PRIVATE_TRANSCRIPT"))
-      assert(!closure.contains("PRIVATE_TRANSCRIPT"))
+      assert(pending.change.asInstanceOf[EventChange.Pending].messages.forall(_.content.isEmpty))
+      assert(confirmed.change.asInstanceOf[EventChange.Confirmed].messages.forall(_.content.isEmpty))
+      assert(RpcWire.size(pending.toJson) < 2048)
+      assertEquals(complete.content, Some(body))
+      assertEquals(complete.copy(content = None), confirmed.change.asInstanceOf[EventChange.Confirmed].messages.head)
     }))
+  }
+
+  test("large live header batches are delivered atomically through references without body reads") {
+    run(ZIO.scoped(for {
+      backend <- live
+      master = backend.application.master
+      _ <- master.createSession(sessionId, Chunk(author))
+      port <- fmgp.yallmo.server.TestWebSession.start(backend)
+      client <- fmgp.yallmo.server.TestWebSession.connect(s"ws://127.0.0.1:$port/rpc")
+      baseline <- client.subscribeEvents("large-batch")
+      saved <- master.append(sessionId, author, (1 to 1200).map(i => MessagePayload.User(i.toString)))
+      pending <- client.nextEventUpdate(baseline.subscriptionId)
+      confirmed <- client.nextEventUpdate(baseline.subscriptionId)
+      paged <- client.subscribeEvents("fixed-membership")
+    } yield {
+      val provisional = pending.change.asInstanceOf[EventChange.Pending]
+      val canonical = confirmed.change.asInstanceOf[EventChange.Confirmed]
+      assertEquals(provisional.messages.size, 1200)
+      assertEquals(canonical.messages.map(_.id), saved.messages.map(_.id))
+      assert(canonical.messages.forall(_.content.isEmpty))
+      assertEquals(confirmed.sequence, pending.sequence + 1)
+      assertEquals(paged.messages.map(_.id).toSet, saved.messages.map(_.id).toSet)
+    }))
+  }
+
+  for fault <- List("none", "disconnect", "expired") do
+    test(
+      s"JVM complete terminal continuation preserves oversized AgentResult and never replays: fault=$fault"
+    ) {
+      val id = MessageId.sha256("terminal")
+      val outcome: BranchOutcome = BranchOutcome.Succeeded(
+        id,
+        id,
+        id,
+        fmgp.yallmo.orchestration.AgentResult(author, "🦆\"\n" * 220000),
+        Chunk.empty
+      )
+      val text = outcome.toJson
+      run(ZIO.scoped(for {
+        executions <- Ref.make(0)
+        port <- peer { (channel, request) =>
+          if request.method == BranchesSubmit.method then
+            executions.update(_ + 1) *> reply(channel, request.id, RpcContinuation("result").toJsonAST.toOption.get)
+          else if request.method == EventsRead.method then {
+            val params = request.params.as[EventsRead.Params].toOption.get
+            if fault == "disconnect" && params.offset > 0 then channel.shutdown
+            else if fault == "expired" then
+              channel.send(
+                ChannelEvent.Read(WebSocketFrame.Text(JsonRpc.Failure(request.id, JsonRpc.Error.InvalidParams).toJson))
+              )
+            else {
+              val end = MessagesRead.end(text, params.offset)
+              reply(
+                channel,
+                request.id,
+                EventsRead
+                  .Result(params.offset, text.substring(params.offset, end), text.length, end == text.length)
+                  .toJsonAST
+                  .toOption
+                  .get
+              )
+            }
+          } else ZIO.fail(new AssertionError("Unexpected request"))
+        }
+        client <- fmgp.yallmo.server.TestWebSession.connect(s"ws://127.0.0.1:$port/rpc")
+        result <- client.submitBranch(BranchesSubmit.Params(id, author, BranchesSubmit.Task("prompt"), author)).either
+        count <- executions.get
+      } yield {
+        if fault == "none" then assertEquals(result, Right(outcome))
+        else if fault == "expired" then assertEquals(result, Left(OrchestratorClient.Error.InvalidResponse))
+        else assert(result.isLeft)
+        assertEquals(count, 1)
+      }))
+    }
+
+  for fault <- List("remote", "interrupt") do
+    test(s"consumed referenced events retire the JVM feed on $fault during assembly") {
+      run(ZIO.scoped(for {
+        secondChunk <- Promise.make[Nothing, Unit]
+        port <- peer { (channel, request) =>
+          if request.method == EventsSubscribe.method then
+            for {
+              _ <- reply(
+                channel,
+                request.id,
+                EventsSubscribe
+                  .Result("sub", "stream", "reference-failure", 0L, Nil, Nil, Chunk.empty)
+                  .toJsonAST
+                  .toOption
+                  .get
+              )
+              _ <- ZIO.foreachDiscard(
+                List(
+                  EventsUpdate.Params("sub", "stream", "reference-failure", 1L, EventChange.Referenced("ref")),
+                  EventsUpdate.Params("sub", "stream", "reference-failure", 2L, EventChange.Pending("later", Nil))
+                )
+              ) { event =>
+                channel.send(
+                  ChannelEvent.Read(WebSocketFrame.Text(JsonRpc.Notification(EventsUpdate.method, event).toJson))
+                )
+              }
+            } yield ()
+          else if request.method == EventsRead.method then {
+            val params = request.params.as[EventsRead.Params].toOption.get
+            if params.offset == 0 then
+              reply(channel, request.id, EventsRead.Result(0, "partial", 100, false).toJsonAST.toOption.get)
+            else
+              secondChunk.succeed(()).unit *> (if fault == "remote" then
+                                                 channel.send(
+                                                   ChannelEvent.Read(
+                                                     WebSocketFrame.Text(
+                                                       JsonRpc.Failure(request.id, JsonRpc.Error.InvalidParams).toJson
+                                                     )
+                                                   )
+                                                 )
+                                               else ZIO.unit)
+          } else reply(channel, request.id, Json.Arr())
+        }
+        client <- fmgp.yallmo.server.TestWebSession.connect(s"ws://127.0.0.1:$port/rpc")
+        _ <- client.subscribeEvents("reference-failure")
+        reading <- client.nextEventUpdate("sub").either.fork
+        _ <- secondChunk.await
+        outcome <- if fault == "interrupt" then reading.interrupt else reading.await
+        later <- client.nextEventUpdate("sub").either
+      } yield {
+        assert(outcome.isInterrupted || outcome.toEither.exists(_.isLeft))
+        assert(later.isLeft, "sequence 2 must never be delivered after consumed sequence 1 was lost")
+      }))
+    }
+
+  test("interrupting an empty JVM event wait leaves the connection usable") {
+    run(ZIO.scoped(for {
+      port <- peer { (channel, request) =>
+        if request.method == EventsSubscribe.method then
+          reply(
+            channel,
+            request.id,
+            EventsSubscribe.Result("sub", "stream", "empty-wait", 0L, Nil, Nil, Chunk.empty).toJsonAST.toOption.get
+          )
+        else reply(channel, request.id, Json.Arr())
+      }
+      client <- fmgp.yallmo.server.TestWebSession.connect(s"ws://127.0.0.1:$port/rpc")
+      _ <- client.subscribeEvents("empty-wait")
+      waiting <- client.nextEventUpdate.fork
+      _ <- ZIO.yieldNow *> waiting.interrupt
+      stillConnected <- client.listSessions.either
+    } yield assertEquals(stillConnected, Right(Chunk.empty))))
   }
 
   test("JVM graph demultiplexing accepts notification before subscribe response and interleaved request IDs") {
@@ -431,8 +560,8 @@ final class OrchestratorWebSocketSuite extends FunSuite {
         assert(info.methods.contains(TurnSubmit.method))
         assertEquals(sessions.map(_.id), Chunk(sessionId))
         assertEquals(before.messages, Chunk.empty)
-        assertEquals(after.messages.map(_.content), Chunk("Hello"))
-        assertEquals(messages, after.messages)
+        assertEquals(after.messages.map(_.content.get), Chunk("Hello"))
+        assertEquals(messages, after.messages.map(_.copy(content = None)))
         assertEquals(agents.toSet, Set(author) ++ TestWebSession.observerActors)
         assertEquals(concurrent.map(_.messages.size).toSet, Set(1))
       }
@@ -639,7 +768,7 @@ final class OrchestratorWebSocketSuite extends FunSuite {
         messages <- client.listMessages
         missing <- client.loadSession(SessionId.unsafe("missing")).either
       } yield {
-        assertEquals(messages.head.content, "Public summary")
+        assertEquals(messages.head.content, None)
         assert(!messages.toJson.contains("private-item"))
         assert(!messages.toJson.contains("private-ciphertext"))
         assertEquals(missing, Left(OrchestratorClient.Error.Remote(JsonRpc.Error(ErrorCode.NotFound, "Not found"))))

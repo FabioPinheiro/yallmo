@@ -61,6 +61,7 @@ private[orchestration] final class StorageEvents(base: Storage, updates: Orchest
   private def session(id: SessionId)(effect: IO[YallmoError, Session]): IO[YallmoError, Session] =
     updates.mutationGate.withPermit(dispatch[Session](Chunk.empty, Some(id), saved => Chunk(saved))(effect))
 
+  override def getMessage(id: MessageId) = base.getMessage(id)
   override def listMessages = base.listMessages
   override def listBlobIds = base.listBlobIds
   override def listSessions = base.listSessions

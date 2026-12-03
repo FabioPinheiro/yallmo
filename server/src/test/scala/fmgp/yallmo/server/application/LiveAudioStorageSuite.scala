@@ -50,6 +50,7 @@ final class LiveAudioStorageSuite extends FunSuite {
         gatedId <- Ref.make(Option.empty[BlobId])
         storage = new Storage {
           export base.{
+            getMessage,
             listMessages,
             putMessage,
             listBlobIds,
@@ -132,6 +133,7 @@ final class LiveAudioStorageSuite extends FunSuite {
       release <- Promise.make[Nothing, Unit]
       storage = new Storage {
         export base.{
+          getMessage,
           listMessages,
           putMessage,
           listBlobIds,
@@ -175,6 +177,7 @@ final class LiveAudioStorageSuite extends FunSuite {
         _ <- ZIO.when(reading)(base.putBlob(Blob(blocked, Chunk[Byte](3, 4))))
         storage = new Storage {
           export base.{
+            getMessage,
             listMessages,
             putMessage,
             listBlobIds,

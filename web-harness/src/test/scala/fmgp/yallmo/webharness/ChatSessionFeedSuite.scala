@@ -17,7 +17,7 @@ final class ChatSessionFeedSuite extends FunSuite {
     None,
     Instant.parse("2026-01-01T00:00:00Z"),
     "user",
-    "hello",
+    Some("hello"),
     Chunk.empty
   )
   private val last = first.copy(id = MessageId.unsafe("sha256:" + "b" * 64), parentId = Some(first.id))
@@ -62,6 +62,30 @@ final class ChatSessionFeedSuite extends FunSuite {
     def flush(): Unit = while callbacks.nonEmpty do callbacks.dequeue().run()
     def start(): Feed = { model.start(); feeds.last }
     def ids: List[MessageId] = state.snapshot.toList.flatMap(_.messages.map(_.id))
+  }
+
+  test("a small pending baseline preserves both omitted-content headers without promoting either") {
+    val h = new Harness
+    val feed = h.start()
+    val a = first.copy(content = None)
+    val b = last.copy(content = None)
+    feed.result.success(
+      EventsSubscribe.Result(
+        "sub",
+        "stream",
+        "nonce",
+        10L,
+        Nil,
+        List(EventSession(id, Nil, 0L, None, 1L)),
+        Chunk(EventPending("operation", List(a, b), Some(EventOrigin(id)))),
+        SubscriptionScope.Session(id)
+      )
+    )
+    h.flush()
+    assertEquals(h.state.pending.map(_.id).toSet, Set(a.id, b.id))
+    assert(h.state.pending.forall(_.content.isEmpty))
+    assert(h.state.snapshot.get.messages.isEmpty)
+    assert(h.state.baseline)
   }
 
   test("canonical info-only events refresh metadata while preserving the transcript") {
@@ -128,7 +152,7 @@ final class ChatSessionFeedSuite extends FunSuite {
           val missing = last.copy(parentId = Some(MessageId.unsafe("sha256:" + "c" * 64)))
           f.event(12, EventChange.Confirmed("x", Chunk(missing), Chunk(session(missing, 2))))
         case "overflow" =>
-          f.event(12, EventChange.Pending("large", Chunk(last.copy(content = "x" * (2 * 1024 * 1024 + 1)))))
+          f.event(12, EventChange.Pending("large", Chunk(last.copy(content = Some("x" * (2 * 1024 * 1024 + 1))))))
         case _ => f.event(12, EventChange.Uncertain("x"))
       }
       assert(f.cancelled)

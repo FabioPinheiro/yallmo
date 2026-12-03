@@ -47,7 +47,7 @@ object YallmoProtocol {
       parentId: Option[MessageId],
       timestamp: Instant,
       role: String,
-      content: String,
+      content: Option[String],
       blobIds: Chunk[BlobId],
       toolName: Option[FunctionKey] = None,
       executionEnvironment: Option[ScalaExecutionEnvironment] = None
@@ -67,6 +67,9 @@ object YallmoProtocol {
     )
 
     def from(message: Message): MessageSnapshot = from(EventMessage.from(message))
+
+    /** Explicit complete public body; never includes private provider continuation data. */
+    def complete(message: Message): MessageSnapshot = from(message).copy(content = Some(message.payload.contentStr))
   }
 
   /** Session metadata is reused, but messages are public snapshots rather than raw persisted provider payloads. */
@@ -179,6 +182,8 @@ object YallmoProtocol {
         extends EventChange
     @jsonHint("uncertain")
     final case class Uncertain(operationId: String) extends EventChange
+    @jsonHint("referenced")
+    final case class Referenced(token: String) extends EventChange
   }
 
   object EventsSubscribe {
@@ -194,10 +199,66 @@ object YallmoProtocol {
         sessions: Seq[EventSession],
         pending: Chunk[EventPending],
         scope: SubscriptionScope = SubscriptionScope.All(),
+        // Retained legacy wire defaults; current fixed-membership pagination uses next.
         historyDeferred: Boolean = false,
-        // Immutable tips covering all stored messages (including disconnected branches) for a deferred All baseline.
-        historyHeads: Seq[MessageId] = Seq.empty
+        historyHeads: Seq[MessageId] = Seq.empty,
+        next: Option[String] = None
     ) derives JsonCodec
+  }
+
+  /** Merge pages from exactly one captured baseline, retaining pending as an overlay. */
+  def appendEventPage(a: EventsSubscribe.Result, b: EventsSubscribe.Result): Either[String, EventsSubscribe.Result] =
+    if a.copy(messages = Seq.empty, sessions = Seq.empty, pending = Chunk.empty, next = None) !=
+        b.copy(messages = Seq.empty, sessions = Seq.empty, pending = Chunk.empty, next = None)
+    then Left("Event page identity changed")
+    else
+      Right(
+        a.copy(
+          messages = a.messages ++ b.messages,
+          sessions = a.sessions ++ b.sessions,
+          pending =
+            Chunk.fromIterable((a.pending ++ b.pending).groupBy(p => (p.operationId, p.origin)).values.map { group =>
+              group.head.copy(messages = group.flatMap(_.messages))
+            }),
+          next = b.next
+        )
+      )
+
+  /** Transport-only envelope for a completed turn/branch result; retrieval never reexecutes authoring. */
+  @jsonNoExtraFields
+  final case class RpcContinuation(continuation: String) derives JsonCodec
+
+  /** Connection/subscription-owned immutable JSON continuation. Decode only after complete assembly. */
+  object EventsRead {
+    val method = "events.read"
+    @jsonNoExtraFields
+    final case class Params(token: String, offset: Int = 0) derives JsonCodec
+    final case class Result(offset: Int, text: String, total: Int, eof: Boolean) derives JsonCodec
+  }
+
+  /** Public content chunks use UTF-16 code-unit offsets, never splitting a surrogate pair. `header.content` is None;
+    * only a fully assembled body may enrich a MessageSnapshot to Some(content), including Some("").
+    */
+  object MessagesRead {
+    val method = "messages.read"
+    val MaxChunkChars = 32768
+    @jsonNoExtraFields
+    final case class Params(id: MessageId, offset: Int = 0) derives JsonCodec
+    final case class Result(header: MessageSnapshot, offset: Int, text: String, total: Int, eof: Boolean)
+        derives JsonCodec
+
+    def end(text: String, offset: Int): Int = {
+      val candidate = (offset.toLong + MaxChunkChars).min(text.length.toLong).toInt
+      if candidate < text.length && candidate > offset && Character.isHighSurrogate(text.charAt(candidate - 1)) &&
+        Character.isLowSurrogate(text.charAt(candidate))
+      then candidate - 1
+      else candidate
+    }
+
+    def valid(offset: Int, text: String, total: Int, eof: Boolean): Boolean =
+      offset >= 0 && total >= offset && text.length <= MaxChunkChars &&
+        text.length.toLong + offset <= total && eof == (offset.toLong + text.length == total) &&
+        (text.nonEmpty || eof)
   }
 
   /** Read-only snapshot of subscriptions registered on the calling connection, without history or pending messages. */

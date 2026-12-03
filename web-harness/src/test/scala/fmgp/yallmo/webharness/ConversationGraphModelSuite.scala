@@ -22,7 +22,7 @@ final class ConversationGraphModelSuite extends FunSuite {
     None,
     Instant.parse("2026-01-01T00:00:00Z"),
     "user",
-    "hello",
+    Some("hello"),
     Chunk.empty
   )
   private val last = first.copy(id = MessageId.unsafe("sha256:" + "b" * 64), parentId = Some(first.id))
@@ -32,6 +32,7 @@ final class ConversationGraphModelSuite extends FunSuite {
   private class Feed(callback: EventsUpdate.Params => Unit) {
     val result = Promise[EventsSubscribe.Result]()
     var cancelled = false
+    var onPage: EventsSubscribe.Result => Unit = _ => ()
     def baseline(
         messages: List[MessageSnapshot] = List(first),
         sessions: List[PublishedSession] = Nil,
@@ -67,7 +68,7 @@ final class ConversationGraphModelSuite extends FunSuite {
       callback => {
         val feed = new Feed(callback)
         feeds += feed
-        EventSubscription(feed.result.future, () => feed.cancelled = true)
+        EventSubscription(feed.result.future, () => feed.cancelled = true, callback => feed.onPage = callback)
       },
       () => version,
       () => connected,
@@ -78,6 +79,60 @@ final class ConversationGraphModelSuite extends FunSuite {
     def flush(): Unit = while callbacks.nonEmpty do callbacks.dequeue().run()
     def start(): Feed = { model.refresh(); feeds.last }
     def ids: Set[MessageId] = model.state.now().snapshot.get.messages.map(_.id).toSet
+  }
+
+  for complete <- List(false, true) do
+    test(s"progressive refresh retains canonical sessions through message-only previews: complete=$complete") {
+      val h = new Harness
+      h.start().baseline(sessions = List(session("main", first, 1)))
+      h.flush()
+      val previous = h.model.state.now().snapshot.get.sessions
+      val refresh = h.start()
+      refresh.onPage(
+        EventsSubscribe.Result("sub", "stream", "nonce", 10L, List(first, last), Nil, Chunk.empty, next = Some("more"))
+      )
+      assertEquals(h.model.state.now().snapshot.get.sessions, previous)
+      assertEquals(h.summaries.map(_.id.value), List("main"))
+      assertEquals(h.ids, Set(first.id, last.id))
+      if complete then refresh.baseline(List(first, last), List(session("main", last, 2)))
+      else refresh.result.failure(new RuntimeException("continuation failed"))
+      h.flush()
+      assertEquals(h.model.state.now().snapshot.get.sessions.map(_.id), List("main"))
+      assertEquals(
+        h.model.state.now().snapshot.get.sessions.head.head,
+        Some(MessageId.value(if complete then last.id else first.id))
+      )
+    }
+
+  test("successful baseline completion, not a preview, authoritatively removes absent sessions") {
+    val h = new Harness
+    h.start().baseline(sessions = List(session("main", first, 1)))
+    h.flush()
+    val refresh = h.start()
+    refresh.onPage(
+      EventsSubscribe.Result("sub", "stream", "nonce", 10L, List(first), Nil, Chunk.empty, next = Some("more"))
+    )
+    assert(h.model.state.now().snapshot.get.sessions.nonEmpty)
+    refresh.baseline()
+    h.flush()
+    assert(h.model.state.now().snapshot.get.sessions.isEmpty)
+  }
+
+  test("two pending baseline headers remain provisional and identical confirmation changes bridge status") {
+    val h = new Harness
+    val a = first.copy(content = None)
+    val b = last.copy(content = None)
+    val feed = h.start()
+    feed.baseline(messages = Nil, pending = List(EventPending("op", List(a, b))))
+    h.flush()
+    val pending = h.model.state.now().snapshot.get
+    assertEquals(pending.messages.map(_.id).toSet, Set(a.id, b.id))
+    assert(pending.confirmedMessageIds.isEmpty)
+    feed.event(11L, EventChange.Confirmed("op", List(a, b), Nil))
+    val confirmed = h.model.state.now().snapshot.get
+    assertEquals(confirmed.messages, pending.messages)
+    assertEquals(confirmed.confirmedMessageIds, Set(a.id, b.id))
+    assertNotEquals(confirmed, pending)
   }
 
   test("graph inventory preserves session metadata and titles in baselines and info-only updates") {
@@ -263,7 +318,7 @@ final class ConversationGraphModelSuite extends FunSuite {
   test("bootstrap UTF8 byte overflow is bounded") {
     val h = new Harness
     val feed = h.start()
-    val large = last.copy(content = "🦆" * 200000)
+    val large = last.copy(content = Some("🦆" * 200000))
     (11L to 13L).foreach(i => feed.event(i, EventChange.Pending(i.toString, Chunk(large))))
     assert(feed.cancelled)
     assertEquals(h.feeds.size, 2)

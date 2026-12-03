@@ -189,7 +189,8 @@ final class OrchestratorServerLoggingSuite extends FunSuite {
   test("TRACE emits RPC directions without binary content, while OFF suppresses application logs") {
     val lines = exchange(LogLevel.Trace)
     assert(lines.exists(line => line.contains("RPC incoming payload=") && line.contains("sessions.get")))
-    assert(lines.exists(line => line.contains("RPC outgoing payload=") && line.contains("PRIVATE_TRANSCRIPT")))
+    assert(lines.exists(line => line.contains("RPC outgoing payload=")))
+    assert(!lines.exists(_.contains("PRIVATE_TRANSCRIPT")))
     assert(!lines.exists(_.contains("AAH/")))
     assert(lines.exists(_.contains("<redacted>")))
     assert(lines.filter(_.contains("payload=")).forall(_.contains("connectionId=")))

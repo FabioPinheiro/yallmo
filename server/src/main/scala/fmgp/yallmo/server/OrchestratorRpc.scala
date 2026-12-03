@@ -48,17 +48,20 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
     (for {
       state <- Ref.Synchronized.make[ConnectionState](ConnectionState.Uninitialized)
       uploads <- Ref.make(Map.empty[BlobId, BlobUploader])
+      pages <- EventPages.make
       active <- Ref.make(Map.empty[String, ActiveEvents])
       live <- configured.openLiveAudio
       scope = live.scope
       notifications <- Queue.bounded[Either[String, String]](64)
-      _ <- scope.addFinalizerExit(_ => notifications.shutdown)
+      _ <- scope.addFinalizerExit(_ => notifications.shutdown *> pages.close)
+      _ <- (ZIO.sleep(1.minute) *> pages.expire).forever.interruptible.forkIn(scope)
       connection = new Connection(
         UUID.randomUUID(),
         principal,
         state,
         uploads,
         active,
+        pages,
         live,
         scope,
         notifications
@@ -93,6 +96,8 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
     SessionsList.method,
     SessionsGet.method,
     SessionsState.method,
+    MessagesRead.method,
+    EventsRead.method,
     MessagesList.method,
     MessagesAncestors.method,
     AgentsList.method,
@@ -126,8 +131,10 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
       val fields = entries.toMap
       val id = fields.get("id")
       val validId = id.forall {
-        case Json.Str(_) | Json.Num(_) | Json.Null => true
-        case _                                     => false
+        case Json.Str(value) => value.length <= 128
+        case Json.Num(value) => value.toString.length <= 128
+        case Json.Null       => true
+        case _               => false
       }
       val method = fields.get("method").collect { case Json.Str(value) => value }
       if entries.size != fields.size || !fields.get("jsonrpc").contains(Json.Str(JsonRpc.Version)) ||
@@ -255,6 +262,10 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
             operator(state) *> decode[AudioCancel.Params](params).flatMap(request =>
               audioDomain(connection.live.cancel(request.recordingId))
             ) *> encode(Empty())
+          case MessagesRead.method =>
+            decode[MessagesRead.Params](params).flatMap(readMessage).flatMap(encode(_))
+          case EventsRead.method =>
+            decode[EventsRead.Params](params).flatMap(connection.pages.read).flatMap(encode(_))
           case EventsSubscribe.method =>
             decode[EventsSubscribe.Params](params).flatMap(subscribeEvents(_, connection))
           case EventsSubscriptions.method =>
@@ -352,31 +363,33 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
             }.uninterruptible
           case BlobsRead.method  => readBlob(params)
           case TurnSubmit.method =>
-            for {
-              request <- decode[TurnSubmit.Params](params)
-              author <- acting(state, request.actingAgentId)
-              owner <- operator(state)
-              outcome <- ZIO.logAnnotate(
-                "sessionId",
-                request.target match {
-                  case TurnSubmit.Target.Existing(id) => id.value
-                  case TurnSubmit.Target.New(name)    => name.fold("new")(_.value)
+            connection.pages.terminal {
+              for {
+                request <- decode[TurnSubmit.Params](params)
+                author <- acting(state, request.actingAgentId)
+                owner <- operator(state)
+                outcome <- ZIO.logAnnotate(
+                  "sessionId",
+                  request.target match {
+                    case TurnSubmit.Target.Existing(id) => id.value
+                    case TurnSubmit.Target.New(name)    => name.fold("new")(_.value)
+                  }
+                ) {
+                  ZIO.logAnnotate("agentId", AgentId.value(request.agentId)) {
+                    configured.submit(
+                      author,
+                      request.target,
+                      request.agentId,
+                      request.task.prompt,
+                      request.expectedHead,
+                      request.resetContinuation,
+                      request.recoveryId.map(owner -> _)
+                    )
+                  }
                 }
-              ) {
-                ZIO.logAnnotate("agentId", AgentId.value(request.agentId)) {
-                  configured.submit(
-                    author,
-                    request.target,
-                    request.agentId,
-                    request.task.prompt,
-                    request.expectedHead,
-                    request.resetContinuation,
-                    request.recoveryId.map(owner -> _)
-                  )
-                }
-              }
-              result <- encode(outcome)
-            } yield result
+                result <- encode(outcome)
+              } yield result
+            }
           case TurnRecover.method =>
             for {
               request <- decode[TurnRecover.Params](params)
@@ -385,13 +398,15 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
               result <- encode(status)
             } yield result
           case BranchesSubmit.method =>
-            for {
-              request <- decode[BranchesSubmit.Params](params)
-              author <- acting(state, request.actingAgentId)
-              _ <- ZIO.fail(JsonRpc.Error.InvalidParams).when(request.task.prompt.trim.isEmpty)
-              outcome <- configured.submitBranch(author, request.parentId, request.agentId, request.task.prompt)
-              result <- encode(outcome)
-            } yield result
+            connection.pages.terminal {
+              for {
+                request <- decode[BranchesSubmit.Params](params)
+                author <- acting(state, request.actingAgentId)
+                _ <- ZIO.fail(JsonRpc.Error.InvalidParams).when(request.task.prompt.trim.isEmpty)
+                outcome <- configured.submitBranch(author, request.parentId, request.agentId, request.task.prompt)
+                result <- encode(outcome)
+              } yield result
+            }
           case ScalamodeCapabilities.method =>
             operator(state) *> decode[Empty](params) *> encode(configured.application.manualJs.capabilities)
           case AgentsInvoke.method =>
@@ -469,6 +484,7 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
             (registered, activeCount) = registration
             _ <- (subscription.close *> ZIO.fail(JsonRpc.Error(ErrorCode.Busy, "Too many event subscriptions")))
               .unless(registered)
+            _ <- connection.pages.register(subscription.id)
             _ <- ZIO.logAnnotate("connectionId", connection.id.toString) {
               ZIO.logDebug(
                 s"Event subscription registered subscriptionId=${subscription.id} nonce=${request.nonce.toJson} scope=${request.scope.toJson} activeSubscriptions=$activeCount"
@@ -476,10 +492,13 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
             }
             _ <- (subscription.take
               .flatMap { event =>
-                connection.notifications.offer(
-                  Right(eventNotification(ActiveEvents(subscription, request.nonce, request.scope), event))
-                )
+                eventNotification(ActiveEvents(subscription, request.nonce, request.scope), event, connection)
+                  .flatMap(text => connection.notifications.offer(Right(text)))
               })
+              .mapError {
+                case error: JsonRpc.Error => error.message
+                case reason               => reason.toString
+              }
               .forever
               .catchAll {
                 case "Subscription closed" => ZIO.unit
@@ -534,21 +553,7 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
               ),
               request.scope
             )
-            // Large baselines use immutable, head-anchored pages. Registration remains first, so live changes
-            // are buffered while clients read history. All tips, not just session heads, retain disconnected branches.
-            deferred = !request.scope.isInstanceOf[SubscriptionScope.Sessions] &&
-              RpcWire.size(JsonRpc.Success(Json.Str(""), baseline).toJson) > RpcWire.MaxMessageBytes
-            historyHeads =
-              if deferred && request.scope.isInstanceOf[SubscriptionScope.All] then {
-                val parents = messages.flatMap(_.parentId).toSet
-                messages.map(_.id).filterNot(parents.contains)
-              } else Seq.empty
-            selected =
-              if deferred then baseline.copy(messages = Seq.empty, historyDeferred = true, historyHeads = historyHeads)
-              else baseline
-            _ <- ZIO
-              .fail(JsonRpc.Error(ErrorCode.Rejected, "Event snapshot too large"))
-              .when(RpcWire.size(JsonRpc.Success(Json.Str(""), selected).toJson) > RpcWire.MaxMessageBytes)
+            selected <- connection.pages.baseline(baseline)
             result <- encode(selected)
           } yield result
         }.onExit {
@@ -566,7 +571,10 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
       }
       .flatMap { (removed, activeCount) =>
         ZIO.foreachDiscard(removed) { active =>
-          active.subscription.close *> ZIO.logAnnotate("connectionId", connection.id.toString) {
+          connection.pages.remove(active.subscription.id) *> active.subscription.close *> ZIO.logAnnotate(
+            "connectionId",
+            connection.id.toString
+          ) {
             ZIO.logDebug(
               s"Event subscription stopped subscriptionId=${active.subscription.id} nonce=${active.nonce.toJson} activeSubscriptions=$activeCount"
             )
@@ -577,27 +585,60 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
   /** All subscription senders share the connection's bounded notification queue and serialized transport writer. */
   def nextNotification(connection: Connection): IO[String, String] = connection.notifications.take.absolve
 
-  private def eventNotification(active: ActiveEvents, event: SequencedEventUpdate): String = {
+  private def eventNotification(
+      active: ActiveEvents,
+      event: SequencedEventUpdate,
+      connection: Connection
+  ): IO[JsonRpc.Error, String] = {
     val change: EventChange = event.change match {
       case EventUpdate.Pending(id, messages)             => EventChange.Pending(id, messages.map(MessageSnapshot.from))
       case EventUpdate.Confirmed(id, messages, sessions) =>
         EventChange.Confirmed(id, messages.map(MessageSnapshot.from), sessions)
       case EventUpdate.Uncertain(id) => EventChange.Uncertain(id)
     }
-    JsonRpc
+    def notification(selected: EventChange): String = JsonRpc
       .Notification(
         EventsUpdate.method,
-        EventsUpdate.Params(
-          active.subscription.id,
-          master.events.streamId,
-          active.nonce,
-          event.sequence,
-          change,
-          event.origin
-        )
+        EventsUpdate
+          .Params(active.subscription.id, master.events.streamId, active.nonce, event.sequence, selected, event.origin)
       )
       .toJson
+    val text = notification(change)
+    if RpcWire.size(text) <= 256 * 1024 then ZIO.succeed(text)
+    else
+      connection.pages
+        .reference(active.subscription.id, change.toJson)
+        .map(token => notification(EventChange.Referenced(token)))
   }
+
+  private def readMessage(request: MessagesRead.Params): IO[JsonRpc.Error, MessagesRead.Result] =
+    for {
+      _ <- ZIO.fail(JsonRpc.Error.InvalidParams).when(request.offset < 0)
+      found <- domain(master.getMessage(request.id))
+      message <- ZIO.fromOption(found).orElseFail(JsonRpc.Error(ErrorCode.NotFound, "Message not found"))
+      text = message.payload.contentStr
+      _ <- ZIO
+        .fail(JsonRpc.Error.InvalidParams)
+        .unless(
+          request.offset <= text.length &&
+            !(request.offset > 0 && request.offset < text.length &&
+              Character.isHighSurrogate(text.charAt(request.offset - 1)) && Character
+                .isLowSurrogate(text.charAt(request.offset)))
+        )
+      end = MessagesRead.end(text, request.offset)
+      result = MessagesRead.Result(
+        MessageSnapshot.from(message),
+        request.offset,
+        text.substring(request.offset, end),
+        text.length,
+        end == text.length
+      )
+      _ <- ZIO
+        .fail(JsonRpc.Error(ErrorCode.Rejected, "Message metadata exceeds wire limit"))
+        .when(
+          RpcWire.size(JsonRpc.Success(Json.Str("\u0000" * 128), result).toJson) > RpcWire.MaxMessageBytes
+        )
+    } yield result
 
   private def messageAncestors(request: MessagesAncestors.Params): IO[JsonRpc.Error, MessagesAncestors.Result] =
     for {
@@ -826,6 +867,7 @@ private[server] object OrchestratorRpc {
       private[OrchestratorRpc] val state: Ref.Synchronized[ConnectionState],
       private[server] val uploads: Ref[Map[BlobId, BlobUploader]],
       private[OrchestratorRpc] val active: Ref[Map[String, ActiveEvents]],
+      private[OrchestratorRpc] val pages: EventPages,
       private[OrchestratorRpc] val live: LiveAudioService#Connection,
       private[OrchestratorRpc] val scope: Scope.Closeable,
       private[OrchestratorRpc] val notifications: Queue[Either[String, String]]

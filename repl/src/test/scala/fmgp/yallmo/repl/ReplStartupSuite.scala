@@ -506,7 +506,8 @@ final class ReplStartupSuite extends FunSuite {
       "chat",
       functions = Chunk(FunctionToolDefinition(FunctionKey.unsafe("shell"), "commands"))
     )
-    val skill = StaticContext[Any]("chat", skills = Chunk(Skill("brief", "brief", "be brief")))
+    val skill =
+      StaticContext[Any]("chat", skills = Chunk(Skill("brief", "brief", fmgp.yallmo.skill.SkillContent("be brief"))))
     def check(policy: AgentCapabilities, context: StaticContext[Any]) = {
       val c = voiceConfig.copy(
         agents = voiceConfig.agents.updated(voiceId, voiceDefinition.copy(capabilities = policy))

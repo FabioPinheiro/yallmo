@@ -10,8 +10,8 @@ export class GraphSearch {
     const field = element(document, "div", "graph-search");
     this.input = element(document, "input");
     this.input.type = "search";
-    this.input.placeholder = "ID, text or conversation title";
-    this.input.setAttribute("aria-label", "Search graph");
+    this.input.placeholder = "ID, role, author or title (metadata only)";
+    this.input.setAttribute("aria-label", "Search graph metadata (not message content)");
     this.results = element(document, "ul", "graph-search-results");
     this.results.setAttribute("aria-label", "Graph search results");
     this.results.hidden = true;

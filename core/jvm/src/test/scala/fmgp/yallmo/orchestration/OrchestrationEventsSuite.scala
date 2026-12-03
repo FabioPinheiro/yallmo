@@ -200,7 +200,9 @@ final class OrchestrationEventsSuite extends FunSuite {
         _ <- (Runtime.removeDefaultLoggers >>> Runtime.addLogger(capture)).build
         updates <- OrchestrationEvents.make
         subscriber <- updates.subscribe(EventScope.Session(id))
-        message = Message(root.data.copy(payload = MessagePayload.User("PRIVATE_TRANSCRIPT" + "x" * contentLength)))
+        message = Message(
+          root.data.copy(agentId = AgentId("x" * contentLength), payload = MessagePayload.User("PRIVATE_TRANSCRIPT"))
+        )
         origin = Some(EventOrigin(id))
         pending <- updates.begin(Chunk(message), origin)
         _ <- ZIO.foreachDiscard(1 to offers)(_ => updates.pending(pending, origin))
@@ -606,7 +608,12 @@ final class OrchestrationEventsSuite extends FunSuite {
       subscriber <- updates.subscribe
       waiter <- subscriber.take.fork
       huge = Message(
-        MessageData(author, None, Instant.EPOCH, MessagePayload.User("x" * OrchestrationEvents.MaxQueuedBytes.toInt))
+        MessageData(
+          AgentId("x" * OrchestrationEvents.MaxQueuedBytes.toInt),
+          None,
+          Instant.EPOCH,
+          MessagePayload.User("private")
+        )
       )
       pending <- updates.begin(Chunk(huge))
       rejected <- updates.subscribe.either
@@ -781,14 +788,13 @@ final class OrchestrationEventsSuite extends FunSuite {
     } yield {
       assertEquals(firstTerminal, None)
       assertEquals(secondTerminal, None)
-      List((id, "first", observations._1), (other, "second", observations._2)).foreach { (session, text, events) =>
+      List((id, observations._1), (other, observations._2)).foreach { (session, events) =>
         val pending = events.collect {
           case event if event.change.isInstanceOf[EventUpdate.Pending] =>
             event.change.asInstanceOf[EventUpdate.Pending].messages
         }.flatten
         assertEquals(pending.map(_.role), List("user", "tool_call", "tool_result", "assistant"))
-        assertEquals(pending.filter(m => Set("user", "assistant")(m.role)).map(_.content), List(text, text))
-        assert(pending.forall(m => !m.content.startsWith("independent-")))
+        assert(pending.forall(_.content.isEmpty))
         assertEquals(pending.map(_.id).distinct.size, 4)
         assert(events.forall(_.origin.exists(_.sessionId == session)))
         assertEquals(events.map(_.sequence), (events.head.sequence to events.last.sequence).toList)
@@ -842,7 +848,7 @@ final class OrchestrationEventsSuite extends FunSuite {
             event.change match {
               case EventUpdate.Confirmed(_, messages, sessions) =>
                 if sideBranchSeen && sessions.nonEmpty then ZIO.succeed(all)
-                else loop(all, sideBranchSeen || (messages.exists(_.content == "side-branch") && sessions.isEmpty))
+                else loop(all, sideBranchSeen || (messages.exists(_.role == "assistant") && sessions.isEmpty))
               case _ => loop(all, sideBranchSeen)
             }
           }
@@ -853,14 +859,14 @@ final class OrchestrationEventsSuite extends FunSuite {
     } yield {
       val objectConfirmation = observed.collectFirst {
         case SequencedEventUpdate(_, confirmation: EventUpdate.Confirmed, _)
-            if confirmation.messages.exists(_.content == "side-branch") =>
+            if confirmation.messages.exists(_.role == "assistant") =>
           confirmation
       }.get
       assert(objectConfirmation.sessions.isEmpty)
       val pointer = observed.last.change.asInstanceOf[EventUpdate.Confirmed]
       assertEquals(pointer.sessions.head.head, canonical.messages.lastOption.map(_.id))
       assert(pointer.messages.isEmpty) // Unchanged canonical head does not retransmit known ancestry.
-      assert(!pointer.messages.exists(_.content == "side-branch"))
+      assert(!pointer.messages.exists(_.role == "assistant"))
     })
   }
 
@@ -894,7 +900,7 @@ final class OrchestrationEventsSuite extends FunSuite {
     })
   }
 
-  test("scoped canonical ancestry is included in queue byte accounting without rejecting reliable publication") {
+  test("scoped canonical ancestry excludes large bodies before queue retention") {
     run(for {
       base <- StorageInMemory.make
       _ <- base.createSession(id, Chunk(author))
@@ -908,7 +914,7 @@ final class OrchestrationEventsSuite extends FunSuite {
       _ <- scoped.close
     } yield {
       assertEquals(saved.messages, Chunk(huge))
-      assert(overflow.isLeft)
+      assert(overflow.isRight)
     })
   }
 
@@ -978,6 +984,7 @@ final class OrchestrationEventsSuite extends FunSuite {
   }
 
   private class StorageProbe(base: Storage) extends Storage {
+    override def getMessage(id: MessageId) = base.getMessage(id)
     def listMessages = base.listMessages
     def putMessage(message: Message) = base.putMessage(message)
     def listBlobIds = base.listBlobIds

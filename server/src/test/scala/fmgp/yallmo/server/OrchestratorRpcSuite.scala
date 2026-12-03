@@ -95,6 +95,8 @@ final class OrchestratorRpcSuite extends ZSuite {
             "sessions.get",
             "sessions.state",
             "sessions.rename",
+            "messages.read",
+            "events.read",
             "messages.list",
             "messages.ancestors",
             "agents.list",
@@ -121,7 +123,7 @@ final class OrchestratorRpcSuite extends ZSuite {
             "providers.login.cancel"
           )
         )
-        assertEquals(result.methods.size, 29)
+        assertEquals(result.methods.size, 31)
         assertEquals(result.notifications, List(EventsUpdate.method))
         assertEquals(error(changed).code, ErrorCode.Conflict)
         assertEquals(error(removed).code, ErrorCode.Conflict)
@@ -348,7 +350,7 @@ final class OrchestratorRpcSuite extends ZSuite {
       assertEquals(subscription, None) // Listing inventory does not implicitly subscribe to history.
       val selected = success[SessionsGet.Result](loaded.get)
       assertEquals(selected.id, last)
-      assertEquals(selected.messages.map(_.content), Chunk(transcript))
+      assert(selected.messages.forall(_.content.isEmpty))
     })
   }
 
@@ -413,7 +415,153 @@ final class OrchestratorRpcSuite extends ZSuite {
     })
   }
 
-  testZ("oversized all-events snapshots defer to immutable tips covering detached branches") {
+  testZ("public content reads reject offsets inside surrogate pairs and preserve valid boundaries") {
+    ZIO.scoped(for {
+      configured <- backend
+      master = configured.application.master
+      id = SessionId.unsafe("unicode-offsets")
+      _ <- master.createSession(id, Chunk(executable))
+      saved <- master.append(id, executable, Chunk(MessagePayload.User("a🦆b")))
+      rpc = new OrchestratorRpc(configured)
+      connection <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(connection))
+      _ <- init(rpc, connection, None)
+      rejected <- ZIO.foreach(List(-1, 2, 5))(offset =>
+        rpc.handle(
+          JsonRpc
+            .Request(Json.Str("read"), MessagesRead.method, MessagesRead.Params(saved.messages.head.id, offset))
+            .toJson,
+          connection
+        )
+      )
+      valid <- rpc.handle(
+        JsonRpc.Request(Json.Str("read"), MessagesRead.method, MessagesRead.Params(saved.messages.head.id, 1)).toJson,
+        connection
+      )
+      empty <- rpc.handle(
+        JsonRpc.Request(Json.Str("read"), MessagesRead.method, MessagesRead.Params(saved.messages.head.id, 4)).toJson,
+        connection
+      )
+    } yield {
+      assert(rejected.forall(reply => error(reply.get) == JsonRpc.Error.InvalidParams))
+      val chunk = success[MessagesRead.Result](valid.get)
+      assertEquals(chunk.text, "🦆b")
+      assertEquals(chunk.total, 4)
+      assert(chunk.eof && chunk.header.content.isEmpty)
+      val eof = success[MessagesRead.Result](empty.get)
+      assertEquals(eof.text, "")
+      assert(eof.eof)
+    })
+  }
+
+  testZ("content reads measure encoded public-header frames at the actual WebSocket boundary") {
+    import fmgp.yallmo.tool.{FunctionCall, FunctionCallId, FunctionKey}
+    ZIO.scoped(for {
+      configured <- backend
+      master = configured.application.master
+      id = SessionId.unsafe("header-boundary")
+      _ <- master.createSession(id, Chunk(executable))
+      smallName = "x" * (RpcWire.MaxMessageBytes - 4096)
+      saved <- master.append(
+        id,
+        executable,
+        Chunk(
+          MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe("fits"), FunctionKey.unsafe(smallName), "{}")),
+          MessagePayload.ToolCall(
+            FunctionCall(FunctionCallId.unsafe("too-large"), FunctionKey.unsafe(smallName + "x" * 8192), "{}")
+          )
+        )
+      )
+      rpc = new OrchestratorRpc(configured)
+      connection <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(connection))
+      _ <- init(rpc, connection, None)
+      fits <- rpc.handle(
+        JsonRpc
+          .Request(Json.Str("\u0000" * 128), MessagesRead.method, MessagesRead.Params(saved.messages.head.id))
+          .toJson,
+        connection
+      )
+      tooLarge <- rpc.handle(
+        JsonRpc.Request(Json.Str("read"), MessagesRead.method, MessagesRead.Params(saved.messages.last.id)).toJson,
+        connection
+      )
+    } yield {
+      val chunk = success[MessagesRead.Result](fits.get)
+      assert(RpcWire.size(fits.get) < RpcWire.MaxMessageBytes)
+      assertEquals(chunk.header.toolName.map(_.value.length), Some(smallName.length))
+      assertEquals(chunk.text, "{}")
+      assertEquals(error(tooLarge.get).code, ErrorCode.Rejected)
+    })
+  }
+
+  testZ("header page membership stays fixed across concurrent and backdated detached appends") {
+    val id = SessionId.unsafe("fixed-bootstrap")
+    ZIO.scoped(for {
+      configured <- backend
+      master = configured.application.master
+      _ <- master.createSession(id, Chunk(executable))
+      captured <- master.append(id, executable, (1 to 300).map(i => MessagePayload.User(s"initial-$i")))
+      rpc = new OrchestratorRpc(configured)
+      connection <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(connection))
+      _ <- init(rpc, connection, None)
+      reply <- rpc.handle(
+        JsonRpc
+          .Request(
+            Json.Str("baseline"),
+            EventsSubscribe.method,
+            EventsSubscribe.Params("fixed", SubscriptionScope.All())
+          )
+          .toJson,
+        connection
+      )
+      first = success[EventsSubscribe.Result](reply.get)
+      _ = assert(first.next.nonEmpty && first.messages.size <= 128)
+      // These objects are saved after membership capture. Rebase preserves old timestamps and creates a detached root.
+      concurrent <- master.append(id, executable, Chunk(MessagePayload.User("newer"))).fork
+      backdated <- master.rebase(captured.messages.head.id, captured.messages(1).id, None)
+      _ <- concurrent.join
+      complete <- {
+        def readText(token: String, offset: Int, text: String): UIO[String] =
+          rpc
+            .handle(
+              JsonRpc.Request(Json.Str("chunk"), EventsRead.method, EventsRead.Params(token, offset)).toJson,
+              connection
+            )
+            .flatMap { reply =>
+              val page = success[EventsRead.Result](reply.get)
+              assert(RpcWire.size(reply.get) < RpcWire.MaxMessageBytes)
+              if page.eof then ZIO.succeed(text + page.text)
+              else readText(token, offset + page.text.length, text + page.text)
+            }
+        def readPages(value: EventsSubscribe.Result): UIO[EventsSubscribe.Result] = value.next match {
+          case None        => ZIO.succeed(value)
+          case Some(token) =>
+            readText(token, 0, "").flatMap { text =>
+              val page = text.fromJson[EventsSubscribe.Result].fold(fail(_), identity)
+              assert(page.messages.size <= 128)
+              readPages(appendEventPage(value, page).fold(fail(_), identity))
+            }
+        }
+        readPages(first)
+      }
+      inventory <- master.listMessages
+    } yield {
+      assertEquals(complete.messages.map(_.id), captured.messages.map(_.id))
+      assertEquals(complete.messages.map(_.id).distinct.size, 300)
+      assert(complete.messages.forall(_.content.isEmpty))
+      assertEquals(complete.sessions.head.head, captured.messages.lastOption.map(_.id))
+      assertEquals(inventory.size, 302)
+      assert(!complete.messages.exists(_.id == backdated.head.id))
+      assert(
+        backdated.head.timestamp.isBefore(captured.messages.last.timestamp) ||
+          backdated.head.timestamp == captured.messages.last.timestamp
+      )
+    })
+  }
+
+  testZ("large bodies do not inflate header snapshots and detached branches remain present") {
     val id = SessionId.unsafe("large-graph")
     ZIO.scoped(for {
       configured <- backend
@@ -442,22 +590,13 @@ final class OrchestratorRpcSuite extends ZSuite {
         .map(_.get)
       baseline = success[EventsSubscribe.Result](reply)
       _ <- master.append(id, executable, Chunk(MessagePayload.User("not in captured snapshot")))
-      pages <- ZIO.foreach(baseline.historyHeads) { head =>
-        rpc
-          .handle(
-            JsonRpc.Request(Json.Str("page"), MessagesAncestors.method, MessagesAncestors.Params(head)).toJson,
-            connection
-          )
-          .map(reply => success[MessagesAncestors.Result](reply.get))
-      }
     } yield {
-      assert(baseline.historyDeferred && baseline.messages.isEmpty)
-      assert(RpcWire.size(reply) < RpcWire.MaxMessageBytes)
-      assertEquals(baseline.historyHeads.toSet, Set(session.messages.last.id, detached.last.id))
+      assert(!baseline.historyDeferred && baseline.next.isEmpty)
+      assert(RpcWire.size(reply) < 16000)
+      assertEquals(baseline.messages.map(_.id).toSet, (session.messages ++ detached).map(_.id).toSet)
       assertEquals(baseline.sessions.head.head, Some(session.messages.last.id))
-      assert(pages.forall(_.messages.forall(_.content != "not in captured snapshot")))
-      assert(pages.forall(page => RpcWire.size(page.toJson) <= MessagesAncestors.MaxBytes))
-      assert(pages.forall(_.next.nonEmpty))
+      assert(baseline.messages.forall(_.content.isEmpty))
+      assert(!reply.contains("graph-1"))
     })
   }
 
@@ -529,10 +668,10 @@ final class OrchestratorRpcSuite extends ZSuite {
         )
         .map(_.get)
     } yield {
-      assertEquals(page.messages.map(_.content), Chunk("two"))
+      assert(page.messages.forall(_.content.isEmpty))
       assertEquals(page.next, Some(one.messages.head.id))
       val oldest = success[MessagesAncestors.Result](second)
-      assertEquals(oldest.messages.map(_.content), Chunk("one"))
+      assert(oldest.messages.forall(_.content.isEmpty))
       assertEquals(oldest.next, None)
       val delta = success[MessagesAncestors.Result](stopped)
       assertEquals(delta.messages, page.messages)

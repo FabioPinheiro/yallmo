@@ -2285,6 +2285,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
 
   /** Test-only fault injection at the independent object/publication seams, preserving the real backend semantics. */
   private class StorageProbe(delegate: Storage) extends Storage {
+    override def getMessage(id: MessageId) = delegate.getMessage(id)
     def compareAndSetSessionHead(
         id: SessionId,
         expectedHead: Option[MessageId],

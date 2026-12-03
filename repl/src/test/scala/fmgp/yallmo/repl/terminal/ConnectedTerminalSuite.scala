@@ -26,7 +26,7 @@ final class ConnectedTerminalSuite extends FunSuite {
     None,
     java.time.Instant.EPOCH,
     "tool\u009b",
-    "hello\u001b[31mRED\u001b[0m\n\u0007",
+    Some("hello\u001b[31mRED\u001b[0m\n\u0007"),
     Chunk(BlobId.fresh()),
     Some(FunctionKey.unsafe("name\r\u001b"))
   )
@@ -40,9 +40,9 @@ final class ConnectedTerminalSuite extends FunSuite {
   test("snapshot bodies preserve LF and tabs, normalize carriage returns and strip ANSI, controls and format escapes") {
     val content =
       "a\u001b[31m\nb\u001b[0m\tc\r\nd\re\u001b[2J\u0000\u0007\u0008\u000b\u007f\u0085\u009b\u009d\u200b\u202e\u2028\u2029"
-    val message = snapshot.copy(content = content, blobIds = Chunk.empty)
+    val message = snapshot.copy(content = Some(content), blobIds = Chunk.empty)
     assertEquals(TerminalMessageRenderer.renderSnapshot(message), "tool[user-human] tool[name]> a\nb\tc\nd\ne")
-    assertEquals(message.content, content)
+    assertEquals(message.content, Some(content))
     assertEquals(message.id, snapshot.id)
   }
 

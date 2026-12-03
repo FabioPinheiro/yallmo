@@ -43,6 +43,9 @@ Reasoning records sometimes appear after the final assistant reply in the web-ha
 - [ ] [Local RAG demo](RAG.md)
 - [x] Flatten Scala execution packages under fmgp.yallmo.tool.scalamode
 - [ ] Reorganize imports order
+- [ ] Orchestrator - FIXME REMOVE all unsupported methods from the trait Orchestrator
+- [ ] Review RPC's MessageSnapshot vs Message. Do we realy need MessageSnapshot or can we reuse the other models?
+  - Its just becuase of encryptedContent ProviderContinuation? For me that is not a good reason enough I don't care that much! 
 
 ### REPL
 

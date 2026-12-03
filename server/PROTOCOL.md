@@ -128,19 +128,19 @@ The query does not subscribe, unsubscribe, read history, consume events, or rese
 `startSequence` is the original subscription baseline, not the current delivery cursor or a replay position.
 With no active registrations it returns `[]`; descriptors contain no messages, session snapshots, or pending payloads.
 
-`EventsSubscribe.Result` contains `{subscriptionId, streamId, nonce, startSequence, messages, sessions, pending, scope, historyDeferred}`;
+`EventsSubscribe.Result` contains `{subscriptionId, streamId, nonce, startSequence, messages, sessions, pending, scope, next?}`;
 `scope` echoes the accepted selection:
 
-- Inventory scope returns session metadata only: `messages` and `pending` are always empty, `historyDeferred` is false.
+- Inventory scope returns session metadata only: `messages` and `pending` are always empty; large metadata inventories still use `next` pages.
   It sends only confirmed metadata updates (plus uncertainty invalidation), never pending transcript observations.
   Chat subscribes to inventory and the selected session independently; the sidebar never needs a global graph baseline.
-- `messages`: canonical public `MessageSnapshot` inventory, without opaque provider continuations.
+- `messages`: canonical public `MessageSnapshot` **headers**, with content omitted and no opaque provider continuations.
 - `sessions`: `EventSession = {id, agentIds, messageCount, head?, revision, error?, meta?, info?}`. After a successful inventory
   listing, an individual subsequent history-read failure retains summary fields and a sanitized `error`; its absent
   head is **unknown**, not a confirmed empty pointer. Inventory-listing failures still fail bootstrap: filesystem
   listing itself traverses histories, so a missing referenced message can prevent that initial listing.
 - `pending`: `[{operationId, messages: [MessageSnapshot], origin?}]` for retained in-flight observations at registration.
-- In session scope, `messages` is **only the complete canonical head ancestry**, ordered parent before child, and
+- Across session-scope pages, `messages` is **only the complete canonical head ancestry**, ordered parent before child, and
   `sessions` contains only that session's revisioned metadata. Shared/forked ancestry is included even when originally
   observed elsewhere. No standalone branches are included merely because they descend from one of these objects.
 - A not-yet-created session is a valid read-only waiting subscription: `messages`, `sessions`, and `pending` may all be
@@ -207,7 +207,7 @@ fields (including origin metadata, scoped ancestry, tool names and JSON escaping
 rather than sliding/dropping loss.
 An over-limit individual observation or ancestry delta still invalidates the socket for explicit recovery; storage
 completes. This is distinct from a long existing history, which is not retransmitted on each update. Large session
-baselines use bounded pages (below). The explicit global graph baseline remains subject to the 1 MiB frame bound.
+baselines use bounded pages (below). All baseline scopes page headers/metadata without exceeding the 1 MiB frame bound.
 Connection-scoped subscription producers share a bounded notification queue and one serialized transport sender,
 independently of the 8 request workers. Overflow,
 oversized notifications (also subject to the **1 MiB** frame limit), or a **5-second** send deadline close only that socket
@@ -221,28 +221,82 @@ allowance; they are not actual encoded frame sizes. A single oversized scoped ca
 even with an empty queue and a fast client. The WebSocket close warning includes `connectionId` and `subscriptionId`
 for correlation. Wire close reasons remain sanitized; diagnostics never include message contents or tool payloads.
 
-### Bounded selected-session history
+### Header pages and explicit content reads
 
-When a session baseline would exceed the 1 MiB wire limit, `events.subscribe` returns its captured `EventSession`
-(head, message count and revision), empty `messages`, and `historyDeferred: true`. `sessions.get` similarly returns an
-empty `messages` array plus `historyHead` when its history needs paging. Ordinary small history replies omit
-`historyHead`. Capture remains under the same ordered mutation gate; subscription registration occurs first.
+This is an intentional shared-contract migration, not transparent compatibility: `MessageSnapshot.content` and
+`EventMessage.content` are now optional. **Omitted/None means not delivered; Some("") means a loaded empty body;
+Some(text) always means the complete public body.** Chunks are never partial `MessageSnapshot.content` values.
+Persisted `Message`/`MessageData`, content addresses, hashes and raw `agents.invoke` envelopes have not changed.
+Public header projection happens before event queues retain or account for observations, without generating a body
+string merely to discard it. Snapshot-bearing session/history/list and branch execution replies also contain headers.
 
-Read `messages.ancestors` with `{head, stopBefore?, maxMessages?: 64, maxBytes?: 786432}`. Each response is
-`{messages: [MessageSnapshot], next?: MessageId}`. Messages in a page are in transcript order; `next` is the parent
-preceding the oldest returned object. Continue from `next` until absent, prepending older pages. `stopBefore`, if
-encountered, is excluded. It permits connected REPL clients to request only messages since their previous head.
-The captured immutable head anchors every page even if the session subsequently advances or rebases. The current
-storage adapter reads the immutable inventory to serve a page; this bounds wire size, not backend inventory-scan cost.
+Every `events.subscribe` scope uses connection-owned, fixed-membership continuation pages. Each ordinary page contains
+at most **128** message/session/pending entries and targets **256 KiB encoded JSON**. The first page is returned inline;
+`next` identifies an immutable serialized `EventsSubscribe.Result` page with the same subscription, stream, nonce,
+start sequence and scope. No mutable timestamp offsets are used. Appends (including backdated/disconnected objects)
+cannot shift captured membership between pages. Pending operations may span pages: merge their messages by operation
+and origin without promoting them to persisted objects. Large individual session/pending metadata is not truncated:
+an empty inline page refers to a completely chunked page. Graph can render each accumulated header page immediately;
+During refresh previews, Graph retains previously published sessions/heads; successful baseline completion alone
+replaces the session inventory authoritatively. Pending fragments are consolidated per operation/origin within each
+page and across pages. An already-open pending inspector becomes loadable on confirmation without fetching pending
+objects. Chat waits for complete canonical ancestry before declaring send/review readiness. Neither needs startup body reads.
+`historyDeferred` (false) and `historyHeads` (empty) remain unused legacy fields, not a continuation mechanism.
 
-The server enforces **1–64 objects / 1024–786432 bytes** per page, including a conservative envelope allowance. A single
-object that cannot fit fails with sanitized Rejected; missing ancestry is NotFound. It is never silently truncated.
-Browser and JVM clients validate chain continuity, page identity and cycles, assemble pages before publishing the
-baseline, and retain bounded early-notification buffers while loading. Cancellation stops further page requests and
-releases the subscription. No aggregate size cap is applied to an assembled selected transcript; page and pending-event
-bounds remain enforced. This is explicit history loading, not durable event replay or a hidden per-update full fetch.
+`events.read {token, offset?: 0}` returns `{offset, text, total, eof}`. Offsets and totals count **UTF-16 code units**,
+not UTF-8 bytes; chunks contain at most **32768 code units** and never split a surrogate pair. Clients verify exact
+offsets, a consistent total, progress and EOF, concatenate all text, then decode the JSON value once. A token is
+connection-owned, sequential/single-consumer and consumed on EOF. It does not execute anything. `events.update`
+changes above 256 KiB use `{kind:"referenced", token}`; assemble the full `EventChange` before applying that sequence.
+Do not publish partial confirmations, heads or pending batches. Other notifications remain ordered behind that read.
+Nested references, gaps, cancellation and old connection generations are rejected/retired, not replayed.
+The JVM client invalidates its connection if a dequeued event cannot be fully delivered, including remote errors,
+timeouts or interruption while resolving its reference. Cancelling an idle queue wait leaves the connection usable.
+Deferred browser terminal callbacks must still belong to their originating connection before reading or publishing.
 
-The wire methods are `events.subscribe`, `events.subscriptions`, `events.unsubscribe`, and `events.update`; the previous graph-prefixed
+Event continuations retain at most **4096 entries / 32 MiB escaped encoded text** per connection. They expire after
+**5 minutes**, are swept every minute and checked at read time, and are released on EOF, unsubscribe, failed bootstrap
+or disconnect. Late producers cannot reinsert pages for a removed subscription. Capacity exhaustion explicitly
+invalidates/rejects the feed rather than truncating inventory. Existing per-master pending and subscriber queue limits
+still apply to headers/metadata; those bounds can reject unusually large metadata batches without rejecting storage.
+
+`messages.read {id, offset?: 0}` returns `{header, offset, text, total, eof}` using the same surrogate-safe code-unit
+chunk bounds. This is a **direct immutable ID lookup**, not an inventory/ancestry scan. The header has content omitted
+and exact public metadata, including tool name and execution environment. Every chunk's header and total must agree;
+clients enrich a snapshot to Some(content) only after complete assembly. Offsets outside the body or inside a surrogate
+pair are InvalidParams; missing IDs are NotFound. A header that itself cannot fit the body-read frame is Rejected,
+never truncated. A single body larger than 1 MiB is supported without raising the
+WebSocket limit. Actual encoded chunks plus bounded JSON-RPC IDs/envelopes remain below that limit (JSON-RPC string
+and numeric request IDs are limited to 128 characters). Private provider continuation data is never returned.
+
+`sessions.get` returns header history or `historyHead` when even headers require ancestry paging.
+`messages.ancestors {head, stopBefore?, maxMessages?:64, maxBytes?:786432}` returns transcript-order **headers** plus
+`next`, the preceding parent ID. Continue from that fixed immutable head, prepending pages. The server enforces
+1–64 objects / 1024–786432 bytes including its envelope allowance; missing ancestry is NotFound and an individually
+oversized header is Rejected, never truncated. This legacy ancestry adapter scans inventory, unlike `messages.read`.
+The JVM convenience client's explicit loadSession/readHistory requests hydrate their selected bodies for terminal
+rendering; event subscriptions remain header-only. The browser repository fetches bodies only on inspection/expansion,
+shares duplicate reads, serializes different IDs, and keeps header and complete indexes using the same snapshot type.
+Graph search is metadata-only (ID, role, author, session title), not implicit full-text downloading. The Messages page
+uses a temporary paged All subscription; legacy `messages.list` is still an explicit unpaged header result.
+
+### Bounded terminal-result transport
+
+`turn.submit` and `branches.submit` preserve their existing domain results, including complete `AgentResult.text`.
+If the encoded terminal result exceeds 256 KiB, the RPC result is instead `{continuation: token}`. Read that fixed
+completed JSON through `events.read` and decode the original TurnOutcome/BranchOutcome only after full assembly;
+branch `newMessages` remain headers. Both clients implement this transport envelope. Reading a result never reruns a
+mutation. Partial chunks never populate repository caches or publish a terminal outcome.
+
+Before authoring admission, a connection reserves one of **8 terminal-result slots**, matching existing request-worker
+concurrency. Each slot retains at most **32 MiB escaped encoded text**, independently of the 32 MiB event-page budget,
+and uses the same EOF/5-minute expiry/disconnect cleanup. Busy at reservation is a known pre-execution rejection. A
+completed result too large to retain is InternalError/unknown outcome, **not** a known safe rejection; transfer loss or
+expiry similarly requires existing recovery/review rules and never authorizes automatic mutation replay. No result
+text is silently truncated. Raw `agents.invoke` remains an explicit full-message contract with its existing frame
+constraint, not this snapshot/result-envelope contract.
+
+The wire methods are `events.subscribe`, `events.read`, `events.subscriptions`, `events.unsubscribe`, and `events.update`; the previous graph-prefixed
 method names have no compatibility aliases. Global scope remains the default; session scope is additive.
 
 ### New Chat before Send
@@ -271,7 +325,9 @@ watch, or persistence-format migration. Direct external-process writes are outsi
 | `sessions.state` | `{sessionId: SessionId}` | `SessionState` (metadata/head only) |
 | `sessions.rename` | `{sessionId, expectedRevision, title: String or null}` | `SessionState` |
 | `messages.ancestors` | `{head, stopBefore?, maxMessages?, maxBytes?}` | `{messages, next?}` (bounded immutable page) |
-| `messages.list` | `{}` | `[MessageSnapshot]` |
+| `messages.list` | `{}` | `[MessageSnapshot]` (headers; legacy unpaged) |
+| `messages.read` | `{id: MessageId, offset?: Int}` | `{header: MessageSnapshot, offset, text, total, eof}` |
+| `events.read` | `{token: String, offset?: Int}` | `{offset, text, total, eof}` (complete JSON continuation) |
 | `events.subscribe` | `{nonce: String, scope?: SubscriptionScope}` (nonce: unique printable ASCII, 1–128 characters) | `EventsSubscribe.Result` (below) |
 | `events.subscriptions` | `{}` | `[{subscriptionId, streamId, nonce, scope, startSequence}]` (connection-owned, no payloads) |
 | `events.unsubscribe` | `{subscriptionId: String}` | `{}` (idempotent, connection-owned) |
@@ -311,7 +367,7 @@ Collections encode as arrays. Protocol-local codecs do not alter storage formats
 - `SessionInfo = {title?: String, parentSessionId?: SessionId, goals?: String, status?: String}`.
   Status is descriptive text, not an execution state or archive flag; parent lineage is fixed at creation.
 - `MessageSnapshot = {id: MessageId, agentId: AgentId, parentId?: MessageId, timestamp: String, role: String,
-  content: String, blobIds: [BlobId], toolName?: String}`.
+  content?: String, blobIds: [BlobId], toolName?: String, executionEnvironment?: String}`.
 - `ApplicationError = {code: String, message: String}` with safe display text, never provider errors, credentials,
   filesystem paths or stacks. Transcript/tool text may itself contain sensitive material.
 

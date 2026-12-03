@@ -230,6 +230,7 @@ final class OrchestratorBranchSuite extends FunSuite {
   }
 
   private class NoSessions(base: Storage) extends Storage {
+    override def getMessage(id: MessageId) = base.getMessage(id)
     def listMessages = base.listMessages
     def putMessage(message: Message) = base.putMessage(message)
     def listBlobIds = base.listBlobIds

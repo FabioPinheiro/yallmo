@@ -5,7 +5,7 @@ import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 import fmgp.yallmo.model.UserId
 import fmgp.yallmo.model.{AgentId, BlobId, Message, MessageData, MessageId}
 import java.time.Instant
-import fmgp.yallmo.orchestration.{AgentTask, EventSession, SessionId}
+import fmgp.yallmo.orchestration.{AgentTask, SessionId}
 import zio.Chunk
 import fmgp.yallmo.server.jsonrpc.JsonRpc
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
@@ -474,15 +474,17 @@ final class OrchestratorWSClientSuite extends FunSuite {
   test("event notification before response is routed without consuming interleaved RPC IDs; retired nonce is ignored") {
     val h = new Harness()
     val observed = mutable.ArrayBuffer.empty[EventsUpdate.Params]
+    val delivered = Promise[Unit]()
     for {
       _ <- h.initialize()
-      feed = h.client.subscribeEvents(value => { observed += value; () })
+      feed = h.client.subscribeEvents(value => { observed += value; delivered.trySuccess(()); () })
       request <- h.awaitRequest(EventsSubscribe.method)
       nonce = request.params.toJson.fromJson[EventsSubscribe.Params].toOption.get.nonce
       agents = h.client.agents()
       agentRequest <- h.awaitRequest(AgentsList.method)
       event = EventsUpdate.Params("sub", "stream", nonce, 1, EventChange.Pending("op", Chunk.empty))
       _ = h.sockets.last.events.message(JsonRpc.Notification(EventsUpdate.method, event).toJson)
+      _ <- delivered.future
       _ = assertEquals(observed.toList, List(event))
       _ = h.reply(agentRequest, Json.Arr())
       _ <- agents
@@ -499,127 +501,277 @@ final class OrchestratorWSClientSuite extends FunSuite {
     }
   }
 
-  test("deferred session baselines assemble immutable pages before completing and keep early events routed") {
+  test("oversized terminal results assemble exactly once before confirmed headers are observed") {
     val h = new Harness()
-    val id = SessionId.unsafe("paged")
-    val root = MessageSnapshot.from(Message(MessageData(AgentId("author"), None, Instant.EPOCH, Message.User("root"))))
-    val head = root.copy(id = MessageId.sha256("head"), parentId = Some(root.id), content = "head")
-    val observed = mutable.ArrayBuffer.empty[EventsUpdate.Params]
+    val id = MessageId.sha256("terminal")
+    val author = AgentId("author")
+    val header = MessageSnapshot(id, author, None, Instant.EPOCH, "assistant", None, Chunk.empty)
+    val outcome: BranchOutcome = BranchOutcome.Succeeded(
+      id,
+      id,
+      id,
+      fmgp.yallmo.orchestration.AgentResult(author, "🦆\"\n" * 220000),
+      Chunk(header)
+    )
+    val text = outcome.toJson
+    val observed = mutable.ArrayBuffer.empty[MessageSnapshot]
+    h.client.observeMessages((_, messages) => observed ++= messages)
+    def serve(index: Int): Future[Unit] = h.awaitRequest(EventsRead.method, index).flatMap { request =>
+      val params = decode[EventsRead.Params](request.params.toJson)
+      val end = MessagesRead.end(text, params.offset)
+      assert(observed.isEmpty)
+      h.reply(
+        request,
+        EventsRead.Result(params.offset, text.substring(params.offset, end), text.length, end == text.length)
+      )
+      if end == text.length then Future.unit else serve(index + 1)
+    }
     for {
       _ <- h.initialize()
-      feed = h.client.subscribeEvents(event => { observed += event; () }, SubscriptionScope.Session(id))
-      subscribe <- h.awaitRequest(EventsSubscribe.method)
-      params = decode[EventsSubscribe.Params](subscribe.params.toJson)
-      _ = h.reply(
-        subscribe,
-        EventsSubscribe.Result(
-          "sub",
-          "stream",
-          params.nonce,
-          0L,
-          Nil,
-          List(EventSession(id, List(AgentId("author")), 2L, Some(head.id), 1L)),
-          Chunk.empty,
-          params.scope,
-          historyDeferred = true
-        )
-      )
-      newest <- h.awaitRequest(MessagesAncestors.method, 0)
-      _ = assertEquals(decode[MessagesAncestors.Params](newest.params.toJson).head, head.id)
-      event = EventsUpdate.Params("sub", "stream", params.nonce, 1L, EventChange.Confirmed("metadata", Nil, Nil))
-      _ = h.sockets.last.events.message(JsonRpc.Notification(EventsUpdate.method, event).toJson)
-      _ = h.reply(newest, MessagesAncestors.Result(Chunk(head), Some(root.id)))
-      oldest <- h.awaitRequest(MessagesAncestors.method, 1)
-      _ = assert(!feed.result.isCompleted)
-      _ = h.reply(oldest, MessagesAncestors.Result(Chunk(root), None))
-      baseline <- feed.result
+      result = h.client.submitBranch(BranchesSubmit.Params(id, author, BranchesSubmit.Task("prompt"), author))
+      request <- h.awaitRequest(BranchesSubmit.method)
+      _ = h.reply(request, RpcContinuation("terminal"))
+      _ <- serve(0)
+      complete <- result
     } yield {
-      assertEquals(baseline.messages, List(root, head))
-      assert(!baseline.historyDeferred)
-      assertEquals(observed.toList, List(event))
+      assertEquals(complete, outcome)
+      assertEquals(observed.toList, List(header))
+      assertEquals(h.sent.count(_.method == BranchesSubmit.method), 1)
       h.client.close()
     }
   }
 
-  test("deferred graph baselines load disconnected tips, deduplicate shared ancestors and keep events routed") {
+  test("disconnect during a terminal continuation fails without replaying the mutation") {
+    val h = new Harness()
+    val id = MessageId.sha256("terminal")
+    val author = AgentId("author")
+    for {
+      _ <- h.initialize()
+      result = h.client.submitBranch(BranchesSubmit.Params(id, author, BranchesSubmit.Task("prompt"), author))
+      request <- h.awaitRequest(BranchesSubmit.method)
+      _ = h.reply(request, RpcContinuation("terminal"))
+      page <- h.awaitRequest(EventsRead.method)
+      _ = h.reply(page, EventsRead.Result(0, "partial", 100, false))
+      _ <- h.awaitRequest(EventsRead.method, 1)
+      _ = h.client.close()
+      _ <- result.failed
+      _ <- h.initialize()
+    } yield {
+      assertEquals(h.sent.count(_.method == BranchesSubmit.method), 1)
+      h.client.close()
+    }
+  }
+
+  test("expired terminal continuations are unknown outcomes, not known safe mutation rejections") {
+    val h = new Harness()
+    val id = MessageId.sha256("expired-terminal")
+    val author = AgentId("author")
+    for {
+      _ <- h.initialize()
+      result = h.client.submitBranch(BranchesSubmit.Params(id, author, BranchesSubmit.Task("prompt"), author))
+      request <- h.awaitRequest(BranchesSubmit.method)
+      _ = h.reply(request, RpcContinuation("expired"))
+      page <- h.awaitRequest(EventsRead.method)
+      _ = h.sockets.last.events.message(JsonRpc.Failure(page.id, JsonRpc.Error.InvalidParams).toJson)
+      error <- result.failed
+    } yield {
+      assert(!error.isInstanceOf[OrchestratorWSClient.RpcException])
+      assert(error.getMessage.contains("outcome unknown"))
+      assertEquals(h.sent.count(_.method == BranchesSubmit.method), 1)
+      h.client.close()
+    }
+  }
+
+  test("retiring a body read ignores its late chunk and never requests the remaining content") {
+    val h = new Harness()
+    val id = MessageId.sha256("retired-body")
+    val header = MessageSnapshot(id, AgentId("author"), None, Instant.EPOCH, "user", None, Chunk.empty)
+    var cancelled = false
+    for {
+      _ <- h.initialize()
+      result = h.client.readMessage(id, () => cancelled)
+      request <- h.awaitRequest(MessagesRead.method)
+      _ = cancelled = true
+      _ = h.reply(request, MessagesRead.Result(header, 0, "partial", 100, false))
+      _ <- result.failed
+    } yield {
+      assertEquals(h.sent.count(_.method == MessagesRead.method), 1)
+      h.client.close()
+    }
+  }
+
+  test("queued terminal callbacks cannot publish old headers into a replacement connection generation") {
+    val callbacks = mutable.Queue.empty[Runnable]
+    val queued = new ExecutionContext {
+      def execute(value: Runnable): Unit = callbacks.enqueue(value)
+      def reportFailure(error: Throwable): Unit = throw error
+    }
+    def drain(): Unit = while callbacks.nonEmpty do callbacks.dequeue().run()
+    val h = new Harness()(using queued)
+    val initialized = h.initialize()
+    drain()
+    assert(initialized.value.get.isSuccess)
+    val observed = mutable.ArrayBuffer.empty[(Long, Chunk[MessageSnapshot])]
+    val remove = h.client.observeMessages((version, messages) => observed += ((version, messages)))
+    val id = MessageId.sha256("retired-terminal")
+    val author = AgentId("author")
+    val header = MessageSnapshot(id, author, None, Instant.EPOCH, "user", None, Chunk.empty)
+    val outcome = h.client.submitBranch(BranchesSubmit.Params(id, author, BranchesSubmit.Task("prompt"), author))
+    drain()
+    val request = h.sent.last
+    h.reply(
+      request,
+      BranchOutcome.Failed(
+        id,
+        PromptAcceptance.Accepted,
+        Some(id),
+        Some(id),
+        Chunk(header),
+        ApplicationError("failed", "saved header")
+      ): BranchOutcome
+    )
+    h.client.close()
+    val reconnected = h.initialize()
+    drain()
+    assert(reconnected.value.get.isSuccess)
+    assert(outcome.value.get.isFailure)
+    assert(observed.forall(_._2.isEmpty), "no stale headers may be tagged with the current source generation")
+    remove()
+    h.client.close()
+  }
+
+  test("referenced browser deltas publish only complete changes and preserve subsequent event order") {
+    val h = new Harness()
+    val observed = mutable.ArrayBuffer.empty[EventsUpdate.Params]
+    val delivered = Promise[Unit]()
+    for {
+      _ <- h.initialize()
+      feed = h.client.subscribeEvents(event => {
+        observed += event; if observed.size == 2 then delivered.trySuccess(()); ()
+      })
+      subscribe <- h.awaitRequest(EventsSubscribe.method)
+      nonce = decode[EventsSubscribe.Params](subscribe.params.toJson).nonce
+      _ = h.reply(subscribe, EventsSubscribe.Result("sub", "stream", nonce, 0L, Nil, Nil, Chunk.empty))
+      _ <- feed.result
+      change = EventChange.Confirmed("complete", Nil, Nil): EventChange
+      text = change.toJson
+      _ = h.sockets.last.events.message(
+        JsonRpc
+          .Notification(
+            EventsUpdate.method,
+            EventsUpdate.Params("sub", "stream", nonce, 1L, EventChange.Referenced("ref"))
+          )
+          .toJson
+      )
+      _ = h.sockets.last.events.message(
+        JsonRpc
+          .Notification(
+            EventsUpdate.method,
+            EventsUpdate.Params("sub", "stream", nonce, 2L, EventChange.Pending("later", Nil))
+          )
+          .toJson
+      )
+      first <- h.awaitRequest(EventsRead.method)
+      _ = assert(observed.isEmpty)
+      _ = h.reply(first, EventsRead.Result(0, text.take(5), text.length, false))
+      second <- h.awaitRequest(EventsRead.method, 1)
+      _ = assert(observed.isEmpty)
+      _ = h.reply(second, EventsRead.Result(5, text.drop(5), text.length, true))
+      _ <- delivered.future
+    } yield {
+      assertEquals(observed.map(_.sequence).toList, List(1L, 2L))
+      assertEquals(observed.head.change, change)
+      h.client.close()
+    }
+  }
+
+  test("header pages render incrementally before bootstrap completes, with no body reads") {
     val h = new Harness()
     val root = MessageSnapshot.from(Message(MessageData(AgentId("author"), None, Instant.EPOCH, Message.User("root"))))
-    val left = root.copy(id = MessageId.sha256("left"), parentId = Some(root.id), content = "left")
-    val right = root.copy(id = MessageId.sha256("right"), parentId = Some(root.id), content = "right")
-    val detached = root.copy(id = MessageId.sha256("detached"), content = "detached")
+    val head = root.copy(id = MessageId.sha256("head"), parentId = Some(root.id))
+    val previews = mutable.ArrayBuffer.empty[EventsSubscribe.Result]
+    for {
+      _ <- h.initialize()
+      feed = h.client.subscribeEvents(_ => ())
+      _ = feed.onPage(page => { previews += page; () })
+      subscribe <- h.awaitRequest(EventsSubscribe.method)
+      params = decode[EventsSubscribe.Params](subscribe.params.toJson)
+      first = EventsSubscribe.Result(
+        "sub",
+        "stream",
+        params.nonce,
+        0L,
+        List(root),
+        Nil,
+        Chunk.empty,
+        next = Some("page")
+      )
+      _ = h.reply(subscribe, first)
+      request <- h.awaitRequest(EventsRead.method)
+      _ = assertEquals(previews.head.messages, List(root))
+      _ = assert(!feed.result.isCompleted)
+      text = first.copy(messages = List(head), next = None).toJson
+      _ = h.reply(request, EventsRead.Result(0, text, text.length, true))
+      result <- feed.result
+    } yield {
+      assertEquals(result.messages, List(root, head))
+      assertEquals(previews.size, 2)
+      assertEquals(h.sent.count(_.method == MessagesRead.method), 0)
+      h.client.close()
+    }
+  }
+
+  test("fixed graph pages include disconnected branches and preserve early notifications") {
+    val h = new Harness()
+    val root = MessageSnapshot.from(Message(MessageData(AgentId("author"), None, Instant.EPOCH, Message.User("root"))))
+    val detached = root.copy(id = MessageId.sha256("detached"))
     val observed = mutable.ArrayBuffer.empty[EventsUpdate.Params]
     for {
       _ <- h.initialize()
       feed = h.client.subscribeEvents(event => { observed += event; () })
       subscribe <- h.awaitRequest(EventsSubscribe.method)
       params = decode[EventsSubscribe.Params](subscribe.params.toJson)
-      _ = h.reply(
-        subscribe,
-        EventsSubscribe.Result(
-          "sub",
-          "stream",
-          params.nonce,
-          0L,
-          Nil,
-          Nil,
-          Chunk.empty,
-          historyDeferred = true,
-          historyHeads = List(left.id, right.id, detached.id)
-        )
+      first = EventsSubscribe.Result(
+        "sub",
+        "stream",
+        params.nonce,
+        0L,
+        List(root),
+        Nil,
+        Chunk.empty,
+        next = Some("page")
       )
-      first <- h.awaitRequest(MessagesAncestors.method, 0)
-      _ = assertEquals(decode[MessagesAncestors.Params](first.params.toJson).head, left.id)
-      _ = h.reply(first, MessagesAncestors.Result(Chunk(root, left), None))
-      second <- h.awaitRequest(MessagesAncestors.method, 1)
-      _ = assertEquals(decode[MessagesAncestors.Params](second.params.toJson).head, right.id)
+      _ = h.reply(subscribe, first)
+      request <- h.awaitRequest(EventsRead.method)
       event = EventsUpdate.Params("sub", "stream", params.nonce, 1L, EventChange.Confirmed("metadata", Nil, Nil))
       _ = h.sockets.last.events.message(JsonRpc.Notification(EventsUpdate.method, event).toJson)
-      _ = h.reply(second, MessagesAncestors.Result(Chunk(root, right), None))
-      third <- h.awaitRequest(MessagesAncestors.method, 2)
-      _ = assertEquals(decode[MessagesAncestors.Params](third.params.toJson).head, detached.id)
-      _ = assert(!feed.result.isCompleted)
-      _ = h.reply(third, MessagesAncestors.Result(Chunk(detached), None))
-      baseline <- feed.result
+      text = first.copy(messages = List(detached), next = None).toJson
+      _ = h.reply(request, EventsRead.Result(0, text, text.length, true))
+      result <- feed.result
     } yield {
-      assertEquals(baseline.messages, Vector(root, left, right, detached))
-      assert(!baseline.historyDeferred && baseline.historyHeads.isEmpty)
+      assertEquals(result.messages, List(root, detached))
       assertEquals(observed.toList, List(event))
       h.client.close()
     }
   }
 
-  test("cancelling while history pages load unsubscribes immediately and does not request the next page") {
+  test("cancelling while header chunks load unsubscribes and ignores late replies") {
     val h = new Harness()
-    val id = SessionId.unsafe("paged")
-    val root = MessageSnapshot.from(Message(MessageData(AgentId("author"), None, Instant.EPOCH, Message.User("root"))))
-    val head = root.copy(id = MessageId.sha256("head"), parentId = Some(root.id))
     for {
       _ <- h.initialize()
-      feed = h.client.subscribeEvents(_ => fail("retired callback"), SubscriptionScope.Session(id))
+      feed = h.client.subscribeEvents(_ => fail("retired callback"))
       subscribe <- h.awaitRequest(EventsSubscribe.method)
       params = decode[EventsSubscribe.Params](subscribe.params.toJson)
-      _ = h.reply(
-        subscribe,
-        EventsSubscribe.Result(
-          "sub",
-          "stream",
-          params.nonce,
-          0L,
-          Nil,
-          List(EventSession(id, Nil, 2L, Some(head.id), 1L)),
-          Chunk.empty,
-          params.scope,
-          historyDeferred = true
-        )
-      )
-      page <- h.awaitRequest(MessagesAncestors.method)
+      initial = EventsSubscribe.Result("sub", "stream", params.nonce, 0L, Nil, Nil, Chunk.empty, next = Some("page"))
+      _ = h.reply(subscribe, initial)
+      page <- h.awaitRequest(EventsRead.method)
       _ = feed.cancel()
       unsubscribe <- h.awaitRequest(EventsUnsubscribe.method)
       _ = h.reply(unsubscribe, Empty())
-      _ = h.reply(page, MessagesAncestors.Result(Chunk(head), Some(root.id)))
+      _ = h.reply(page, EventsRead.Result(0, "partial", 100, false))
       _ <- feed.result.failed
     } yield {
-      assertEquals(h.sent.count(_.method == MessagesAncestors.method), 1)
+      assertEquals(h.sent.count(_.method == EventsRead.method), 1)
       assertEquals(h.sent.count(_.method == EventsUnsubscribe.method), 1)
       assert(!h.sockets.last.closed)
       h.client.close()

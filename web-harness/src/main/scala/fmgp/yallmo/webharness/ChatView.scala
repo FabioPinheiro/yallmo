@@ -207,7 +207,10 @@ private[webharness] object ChatView {
       voice: VoiceModel,
       titles: ConversationTitleModel,
       liveVoice: LiveVoiceModel,
-      liveStarts: EventStream[Unit]
+      liveStarts: EventStream[Unit],
+      getMessage: fmgp.yallmo.model.MessageId => scala.concurrent.Future[
+        fmgp.yallmo.server.protocol.YallmoProtocol.MessageSnapshot
+      ]
   ): HtmlElement = {
     val state = model.state.signal
     val current = state.map(_.current)
@@ -312,7 +315,7 @@ private[webharness] object ChatView {
         div(
           cls := "messages",
           children <-- history.split(_.id) { (id, initial, message) =>
-            App.messageCard(initial, message, client, speech, pendingIds.map(_.contains(id)))
+            App.messageCard(initial, message, client, speech, pendingIds.map(_.contains(id)), Some(getMessage))
           }
         )
       ),

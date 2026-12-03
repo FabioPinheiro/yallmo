@@ -33,6 +33,9 @@ private[orchestration] final class StorageFS(
   override def beginBlobUpload(blobId: BlobId, totalBytes: Long): IO[YallmoError, BlobUploader] =
     BlobOpsUtils.begin(this, uploads, blobId, totalBytes)
 
+  override def getMessage(id: MessageId): IO[YallmoError, Option[Message]] =
+    store.get(id).map(_.map { case DecodedArtifact.Msg(stored) => Message(stored.id, stored.value) })
+
   override def listMessages: IO[YallmoError, Chunk[Message]] = lock.withPermit(store.listMessages)
 
   override def putMessage(message: Message): IO[YallmoError, Message] =

@@ -21,6 +21,9 @@ final class OrchestratorLive[-R] private[orchestration] (
   def listAgentIds: IO[YallmoError, Chunk[AgentId]] =
     catalog.listAgentIds
 
+  override def getMessage(id: MessageId): IO[YallmoError, Option[Message]] =
+    storage.getMessage(id).mapError(YallmoError.StorageFailed.apply)
+
   def listMessages: IO[YallmoError, Chunk[Message]] =
     storage.listMessages.mapError(YallmoError.StorageFailed.apply)
 

@@ -13,7 +13,15 @@ final class ConnectedReplApplicationSuite extends FunSuite {
   private val agent = AgentId("remote")
   private val id = SessionId.unsafe("one")
   private val message =
-    MessageSnapshot(MessageId.sha256("snapshot"), user, None, java.time.Instant.EPOCH, "user", "first", Chunk.empty)
+    MessageSnapshot(
+      MessageId.sha256("snapshot"),
+      user,
+      None,
+      java.time.Instant.EPOCH,
+      "user",
+      Some("first"),
+      Chunk.empty
+    )
 
   private class Reads extends OrchestratorClient {
     var ids = Chunk(agent, user)
@@ -42,7 +50,9 @@ final class ConnectedReplApplicationSuite extends FunSuite {
       empty <- app.submit(app.initialState, "/history")
       list1 <- app.submit(empty.state, "/session list")
       resumed <- app.submit(list1.state, "/session resume one")
-      _ <- ZIO.succeed { client.snapshot = client.snapshot.copy(messages = Chunk(message.copy(content = "fresh"))) }
+      _ <- ZIO.succeed {
+        client.snapshot = client.snapshot.copy(messages = Chunk(message.copy(content = Some("fresh"))))
+      }
       history <- app.submit(resumed.state, "/history")
       list2 <- app.submit(history.state, "/session list")
     } yield {
@@ -231,7 +241,7 @@ final class ConnectedReplApplicationSuite extends FunSuite {
       parentId = Some(message.id),
       agentId = agent,
       role = "assistant",
-      content = "answer"
+      content = Some("answer")
     )
     val completed = empty.copy(messages = Chunk(message, reply))
     var history = completed.messages
@@ -313,7 +323,7 @@ final class ConnectedReplApplicationSuite extends FunSuite {
       app <- ConnectedReplApplication.make(client, user, Some(agent))
       first <- app.submit(app.initialState, "hello")
       next = client.reply
-        .copy(id = MessageId.sha256("next answer"), parentId = Some(client.reply.id), content = "next answer")
+        .copy(id = MessageId.sha256("next answer"), parentId = Some(client.reply.id), content = Some("next answer"))
       _ <- ZIO.succeed {
         client.history = client.completed.messages :+ next
         client.outcome = TurnOutcome.Succeeded(

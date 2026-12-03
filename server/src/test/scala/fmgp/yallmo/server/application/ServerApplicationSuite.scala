@@ -573,6 +573,9 @@ final class ServerApplicationSuite extends FunSuite {
             "sessions.get",
             "sessions.state",
             "messages.list",
+            "messages.read",
+            "events.read",
+            "events.subscriptions",
             "messages.ancestors",
             "agents.list",
             "tools.list",
@@ -586,7 +589,7 @@ final class ServerApplicationSuite extends FunSuite {
             "events.unsubscribe"
           )
         )
-        assertEquals(result.methods.size, 16)
+        assertEquals(result.methods.size, 19)
         assertEquals(result.notifications, List(EventsUpdate.method))
         assertEquals(result.identity.role, Role.Viewer)
         failures.foreach(reply =>

@@ -205,6 +205,60 @@ test("mobile inspector recovery uses the final navigation anchor without clampin
   dom.window.close();
 });
 
+test("an open pending header inspector becomes loadable on identical confirmed-header publication", () => {
+  const dom = new JSDOM("<div id='layer'></div>");
+  const model = new ConversationGraphModel();
+  const header = { id: "pending", parentId: null, timestamp: "2026-01-01T00:00:00Z", role: "user", confirmed: false };
+  let bodyReads = 0, unmounted = 0;
+  const inspector = new GraphInspector(dom.window.document.getElementById("layer"), () => ({ x: 0, y: 0 }),
+    (id, body) => {
+      if (model.messages.get(id).confirmed) { bodyReads++; body.textContent = "Complete inspected body"; }
+      else body.textContent = "Pending publication";
+      return () => { unmounted++; };
+    }, () => {}, () => {});
+  inspector.open(model.reconcile([header], []).nodes.get(m("pending")));
+  const shell = inspector.card.shell;
+  assert.equal(bodyReads, 0, "opening a pending inspector must not read storage");
+  inspector.update(model.reconcile([{ ...header, confirmed: true }], []).nodes.get(m("pending")));
+  assert.equal(inspector.card.shell, shell, "confirmation keeps the already-open inspector shell");
+  assert.equal(inspector.card.id, m("pending"));
+  assert.equal(bodyReads, 1);
+  assert.equal(inspector.card.body.textContent, "Complete inspected body");
+  assert.equal(unmounted, 1);
+  inspector.destroy();
+  dom.window.close();
+});
+
+test("retained canonical session previews preserve renderer selection and the mounted inspector draft", () => {
+  const dom = new JSDOM("<div id='layer'></div>");
+  const cy = cytoscape({ headless: true });
+  const model = new ConversationGraphModel();
+  const sessions = [{ id: "main", head: "a", title: "Main" }];
+  let mounts = 0;
+  const inspector = new GraphInspector(dom.window.document.getElementById("layer"), () => ({ x: 0, y: 0 }),
+    () => () => {}, () => {}, () => {}, (_id, body) => {
+      mounts++;
+      const input = dom.window.document.createElement("input"); input.value = "Unsent title draft"; body.append(input);
+      return () => {};
+    });
+  const initial = model.reconcile([message("a")], sessions);
+  patchGraph(cy, initial);
+  cy.getElementById("session:main").select();
+  inspector.open(initial.nodes.get("session:main"));
+  const shell = inspector.card.shell, input = inspector.card.body.querySelector("input"); input.focus();
+  for (const _stage of ["message-only preview", "continuation failure", "successful completion"]) {
+    const snapshot = model.reconcile([message("a"), message("b", "a")], sessions);
+    patchGraph(cy, snapshot); inspector.update(snapshot.nodes.get("session:main"));
+    assert(cy.getElementById("session:main").selected());
+    assert.equal(inspector.card.shell, shell);
+    assert.equal(inspector.card.body.querySelector("input"), input);
+    assert.equal(input.value, "Unsent title draft");
+    assert.equal(dom.window.document.activeElement, input);
+  }
+  assert.equal(mounts, 1);
+  inspector.destroy(); cy.destroy(); dom.window.close();
+});
+
 test("placeholder/session updates reuse the single shell and maintain safe content", () => {
   const dom = new JSDOM("<div id='layer'></div>");
   let disposed = 0;
@@ -269,7 +323,7 @@ test("search toolbar retains accessible Live toggle and only exposes keyboard re
   assert.deepEqual(opened, ["session:research"]);
   assert.equal(search.input.value, "");
   assert(search.results.hidden);
-  search.input.value = "hello";
+  search.input.value = "message-id";
   search.update();
   search.results.querySelector("button").click();
   assert.deepEqual(opened, ["session:research", m("message-id")]);

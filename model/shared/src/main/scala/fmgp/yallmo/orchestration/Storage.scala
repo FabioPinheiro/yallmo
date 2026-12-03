@@ -18,6 +18,8 @@ final case class SessionSummary(
   * access storage through [[Orchestrator]], which validates those IDs against its registered agents.
   */
 private[orchestration] trait Storage extends BlobOps {
+  def getMessage(id: MessageId): IO[YallmoError, Option[Message]]
+
   def listMessages: IO[YallmoError, Chunk[Message]]
 
   /** Stores an immutable, content-addressed message without creating or advancing a session. Identical writes are

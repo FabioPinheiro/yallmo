@@ -180,7 +180,7 @@ object OrchestrationEvents {
   private def publicBytes(messages: Seq[EventMessage]): Long =
     messages.foldLeft(256L) { (size, message) =>
       // Conservative JSON escaping allowance; private provider continuation payloads are never counted or encoded.
-      size + 512L + message.content.getBytes(UTF_8).length.toLong * 6L +
+      size + 512L + message.content.fold(0L)(_.getBytes(UTF_8).length.toLong * 6L) +
         message.agentId.toString.getBytes(UTF_8).length.toLong * 6L + message.blobIds.size.toLong * 256L +
         message.toolName.fold(0L)(_.toString.getBytes(UTF_8).length.toLong * 6L)
     }

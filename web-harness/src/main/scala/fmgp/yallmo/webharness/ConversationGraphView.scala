@@ -7,6 +7,8 @@ import fmgp.yallmo.server.protocol.YallmoProtocol.MessageSnapshot
 import fmgp.yallmo.server.protocol.YallmoProtocol.{SessionState, SubscriptionScope}
 import org.scalajs.dom
 import scala.concurrent.ExecutionContext.Implicits.global
+import scala.concurrent.Future
+import scala.util.{Failure, Success}
 import scala.scalajs.js
 import scala.scalajs.js.annotation.JSGlobal
 import scala.util.control.NonFatal
@@ -19,8 +21,8 @@ private[webharness] object ConversationGraphView {
     val parentId: String | Null = js.native
     val timestamp: String = js.native
     val role: String = js.native
-    val content: String = js.native
     val author: String = js.native
+    val confirmed: Boolean = js.native
   }
 
   @js.native
@@ -71,7 +73,8 @@ private[webharness] object ConversationGraphView {
       busy: Signal[Boolean],
       titles: ConversationTitleModel,
       titleUpdates: EventStream[SessionState],
-      editTitle: EventStream[Unit]
+      editTitle: EventStream[Unit],
+      getMessage: MessageId => Future[MessageSnapshot]
   ): HtmlElement = {
     var ready = false
     var visible = !dom.document.hidden
@@ -127,7 +130,18 @@ private[webharness] object ConversationGraphView {
     var artifacts = Map.empty[String, MessageSnapshot]
     val bridgeError = Var(Option.empty[String])
     def inspect(id: String, host: dom.Element): js.Function0[Unit] = artifacts.get(id) match {
+      case Some(message) if model.isConfirmed(message.id) || branch.state.now().messages.exists(_.id == message.id) =>
+        val content = Var[HtmlElement](p(role := "status", "Loading message…"))
+        var active = true
+        val root = render(host, div(child <-- content.signal))
+        getMessage(message.id).onComplete {
+          case Success(value) if active => content.set(App.messageCard(value, Val(value), client, speech))
+          case Failure(error) if active => content.set(p(cls := "error", role := "alert", error.getMessage))
+          case _                        => ()
+        }
+        () => { active = false; root.unmount() }
       case Some(message) =>
+        // Pending observations remain local presentation, never proof that an RPC lookup can retrieve the object.
         val root = render(host, App.messageCard(message, Val(message), client, speech))
         () => root.unmount()
       case None =>
@@ -140,7 +154,7 @@ private[webharness] object ConversationGraphView {
       val adopt = if graph.nonEmpty then branch.consumeAdoptedHead() else None
       graph.foreach(
         _.appendMessages(
-          js.Array(state.messages.map(messageNode)*),
+          js.Array(state.messages.map(message => messageNode(message, confirmed = true))*),
           adopt.fold[js.UndefOr[String]](js.undefined)(MessageId.value)
         )
       )
@@ -204,7 +218,15 @@ private[webharness] object ConversationGraphView {
           artifacts = messages.map(message => MessageId.value(message.id) -> message).toMap
           graph.foreach(
             _.update(
-              js.Array(messages.map(messageNode)*),
+              js.Array(
+                messages.map(message =>
+                  messageNode(
+                    message,
+                    value.confirmedMessageIds
+                      .contains(message.id) || branch.state.now().messages.exists(_.id == message.id)
+                  )
+                )*
+              ),
               js.Array(value.sessions.map(sessionNode)*)
             )
           )
@@ -221,15 +243,15 @@ private[webharness] object ConversationGraphView {
     )
   }
 
-  private def messageNode(message: MessageSnapshot): MessageNode =
+  private def messageNode(message: MessageSnapshot, confirmed: Boolean): MessageNode =
     js.Dynamic
       .literal(
         id = MessageId.value(message.id),
         parentId = message.parentId.fold[String | Null](null)(MessageId.value),
         timestamp = message.timestamp.toString,
         role = message.role,
-        content = message.content,
-        author = AgentId.value(message.agentId)
+        author = AgentId.value(message.agentId),
+        confirmed = confirmed
       )
       .asInstanceOf[MessageNode]
 

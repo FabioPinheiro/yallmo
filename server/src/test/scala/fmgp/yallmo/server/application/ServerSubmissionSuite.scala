@@ -238,7 +238,7 @@ final class ServerSubmissionSuite extends FunSuite {
             Chunk(human, UserId.websiteAgent(UserId(AgentId.value(human).stripPrefix("user-"))))
           )
         )
-        assertEquals(info.get.methods.size, 28)
+        assertEquals(info.get.methods.size, 31)
         assertEquals(info.get.configuredAgentIds, Some(Chunk(first, second)))
         assertEquals(count, 1)
         assertEquals(stored.messages.map(_.agentId), Chunk(human, first))
@@ -566,7 +566,7 @@ final class ServerSubmissionSuite extends FunSuite {
         after <- (ZIO.yieldNow *> observer.loadSession(session.id)).repeatUntil(_.messages.size == 2)
         diagnostic <- (ZIO.yieldNow *> observer.providerRequest(session.id)).repeatUntil(_.providerRequest.nonEmpty)
       } yield {
-        assertEquals(during.messages.map(_.content), Chunk("keep"))
+        assertEquals(during.messages.map(_.content.get), Chunk("keep"))
         assertEquals(pendingCapture.providerRequest, None)
         assert(diagnostic.toJson.contains("keep"))
         assertEquals(lost.causeOption.flatMap(_.failureOption), Some(OrchestratorClient.Error.Disconnected))
@@ -574,7 +574,7 @@ final class ServerSubmissionSuite extends FunSuite {
           busy.left.toOption.collect { case OrchestratorClient.Error.Remote(error) => error.code },
           Some(ErrorCode.Busy)
         )
-        assertEquals(after.messages.map(_.content), Chunk("keep", "answer"))
+        assertEquals(after.messages.map(_.content.get), Chunk("keep", "answer"))
       }
     })
   }
@@ -656,12 +656,12 @@ final class ServerSubmissionSuite extends FunSuite {
         executions <- calls.get
       } yield {
         assert(interrupted.isInterrupted)
-        assertEquals(during.messages.map(_.content), Chunk("keep running"))
+        assertEquals(during.messages.map(_.content.get), Chunk("keep running"))
         assertEquals(
           busy.left.toOption.collect { case OrchestratorClient.Error.Remote(error) => error.code },
           Some(ErrorCode.Busy)
         )
-        assertEquals(after.messages.map(_.content), Chunk("keep running", "answer"))
+        assertEquals(after.messages.map(_.content.get), Chunk("keep running", "answer"))
         assertEquals(executions, 1)
       }
     })
@@ -701,7 +701,7 @@ final class ServerSubmissionSuite extends FunSuite {
         }
       } yield results.foreach { case (info, code) =>
         assertEquals(info.identity.role, Role.Viewer)
-        assertEquals(info.methods.size, 16)
+        assertEquals(info.methods.size, 19)
         assertEquals(code, ErrorCode.Forbidden)
       }
     })
@@ -980,7 +980,7 @@ final class ServerSubmissionSuite extends FunSuite {
         assertEquals(overflow, Left(OrchestratorClient.Error.Disconnected))
         assert(stopped.forall(_.isFailure))
         assertEquals(count, OrchestratorWSServer.MaxConnectionWorkers)
-        assert(stored.forall(_.messages.map(_.content) == Chunk("keep", "answer")))
+        assert(stored.forall(_.messages.map(_.content.get) == Chunk("keep", "answer")))
         assert(ids.contains(human)) // Submitted humans intentionally survive connection cleanup.
       }
     })

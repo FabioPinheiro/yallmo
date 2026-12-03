@@ -85,7 +85,7 @@ final class ViewWebSuite extends FunSuite {
     val json =
       """{"id":"main","agentIds":["human"],"messages":[{"id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","agentId":"human","timestamp":"2026-01-01T00:00:00Z","role":"user","content":"<script>not HTML</script>","blobIds":["00000000-0000-0000-0000-000000000001"]}]}"""
     val result = json.fromJson[SessionSnapshot]
-    assertEquals(result.map(_.messages.head.content), Right("<script>not HTML</script>"))
+    assertEquals(result.map(_.messages.head.content), Right(Some("<script>not HTML</script>")))
     assertEquals(result.map(_.messages.head.parentId), Right(None))
     assertEquals(result.flatMap(value => value.toJson.fromJson[SessionSnapshot]), result)
   }

@@ -33,7 +33,7 @@ final class ChatModelSuite extends FunSuite {
     parent,
     Instant.parse("2026-01-01T00:00:00Z").plusSeconds(char.toLong),
     role,
-    "same text",
+    Some("same text"),
     Chunk.empty
   )
 

@@ -69,6 +69,12 @@ trait OrchestratorClient {
     val _ = (head, stopBefore)
     ZIO.fail(OrchestratorClient.Error.Remote(JsonRpc.Error.MethodNotFound))
   }
+
+  /** Explicit complete public body read, independent of session membership. */
+  def readMessage(id: MessageId): IO[OrchestratorClient.Error, MessageSnapshot] = {
+    val _ = id
+    ZIO.fail(OrchestratorClient.Error.Remote(JsonRpc.Error.MethodNotFound))
+  }
   def listMessages: IO[OrchestratorClient.Error, Chunk[MessageSnapshot]]
   def listAgentIds: IO[OrchestratorClient.Error, Chunk[AgentId]]
   def listBlobIds: IO[OrchestratorClient.Error, Chunk[BlobId]]

@@ -797,6 +797,23 @@ final class YallmoProtocolSuite extends FunSuite {
     )
   }
 
+  test("header omission is distinct from a loaded empty public body; content chunks are not snapshots") {
+    val message = Message(MessageData(agentId, None, Instant.EPOCH, MessagePayload.User("")))
+    val header = MessageSnapshot.from(message)
+    val empty = MessageSnapshot.complete(message)
+    assertEquals(header.content, None)
+    assertEquals(empty.content, Some(""))
+    assert(!header.toJson.contains("\"content\""))
+    assert(empty.toJson.contains("\"content\":\"\""))
+    assertEquals(header.toJson.fromJson[MessageSnapshot], Right(header))
+    assertEquals(empty.toJson.fromJson[MessageSnapshot], Right(empty))
+    assert(MessagesRead.valid(0, "", 0, true))
+    assert(!MessagesRead.valid(0, "", 1, false))
+    assert(!MessagesRead.valid(-1, "x", 1, true))
+    val unicode = "x" * (MessagesRead.MaxChunkChars - 1) + "🦆"
+    assertEquals(MessagesRead.end(unicode, 0), MessagesRead.MaxChunkChars - 1)
+  }
+
   test("message/session snapshots retain domain IDs but never expose provider continuations") {
     val continuation = ProviderContinuation(ProviderId.unsafe("provider"), Some("private-item"), "private-ciphertext")
     val message = Message(
@@ -812,7 +829,8 @@ final class YallmoProtocolSuite extends FunSuite {
     val encoded = snapshot.toJson
     assertEquals(encoded.fromJson[SessionSnapshot], Right(snapshot))
     assertEquals(snapshot.messages.head.id, message.id)
-    assertEquals(snapshot.messages.head.content, "Public summary")
+    assertEquals(snapshot.messages.head.content, None)
+    assertEquals(MessageSnapshot.complete(message).content, Some("Public summary"))
     assertEquals(snapshot.messages.head.role, "reasoning")
     assert(!encoded.contains("continuation"))
     assert(!encoded.contains("private-item"))

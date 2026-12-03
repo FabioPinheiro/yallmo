@@ -268,7 +268,7 @@ export class ConversationGraphModel {
   search(query) {
     const text = query.trim().toLocaleLowerCase();
     return [...this.nodes.values()].filter(node => !text ||
-      [node.rawId, node.content, node.author, node.role, node.label].some(value => value?.toLocaleLowerCase().includes(text)));
+      [node.rawId, node.author, node.role, node.label].some(value => value?.toLocaleLowerCase().includes(text)));
   }
 }
 

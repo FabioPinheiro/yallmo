@@ -82,7 +82,7 @@ final class ConnectedReplIntegrationSuite extends FunSuite {
                 refreshed <- selected.submit(resumed.state, "/history")
                 _ <- ZIO.succeed {
                   val snapshot = refreshed.events.head.asInstanceOf[ReplEvent.SnapshotTranscript]
-                  assertEquals(snapshot.messages.map(_.content), Chunk("before", "after"))
+                  assertEquals(snapshot.messages.map(_.content.get), Chunk("before", "after"))
                   assertEquals(selected.initialState.logLevel, LogLevel.Debug)
                   assertEquals(refreshed.state.logLevel, LogLevel.Debug)
                 }
@@ -312,14 +312,14 @@ final class ConnectedReplIntegrationSuite extends FunSuite {
         assertEquals(lost.state.sessionId, None); assert(lost.state.remoteSubmissionUncertain);
         assert(lost.events.toString.contains("unknown"))
         assertEquals(
-          during.events.head.asInstanceOf[ReplEvent.SnapshotTranscript].messages.map(_.content),
+          during.events.head.asInstanceOf[ReplEvent.SnapshotTranscript].messages.map(_.content.get),
           Chunk("keep running")
         )
         assert(list.events.head.isInstanceOf[ReplEvent.SessionList])
         assertEquals(busy.state, during.state); assert(busy.events.toString.contains("busy"))
         assertEquals(count, 1)
         assertEquals(
-          complete.events.head.asInstanceOf[ReplEvent.SnapshotTranscript].messages.map(_.content),
+          complete.events.head.asInstanceOf[ReplEvent.SnapshotTranscript].messages.map(_.content.get),
           Chunk("keep running", "server answer")
         );
         assert(complete.state.remoteResetContinuation)
@@ -453,7 +453,7 @@ final class ConnectedReplIntegrationSuite extends FunSuite {
         assertEquals(after.head.credentials, fmgp.yallmo.server.application.ProviderCatalog.CredentialStatus.Configured)
         assertEquals(sessionsBeforePrompt, Chunk.empty)
         assertEquals(
-          turn.events.collect { case ReplEvent.SnapshotDelta(messages) => messages.map(_.content) }.flatten,
+          turn.events.collect { case ReplEvent.SnapshotDelta(messages) => messages.map(_.content.get) }.flatten,
           Chunk("hello after login", "logged in")
         )
         assertEquals(sent, Vector(s"Bearer $access"))

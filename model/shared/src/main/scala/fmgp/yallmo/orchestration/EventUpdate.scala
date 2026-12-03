@@ -51,7 +51,7 @@ final case class EventMessage(
     parentId: Option[MessageId],
     timestamp: Instant,
     role: String,
-    content: String,
+    content: Option[String],
     blobIds: Chunk[BlobId],
     toolName: Option[FunctionKey],
     executionEnvironment: Option[ScalaExecutionEnvironment] = None
@@ -64,7 +64,7 @@ object EventMessage {
     message.parentId,
     message.timestamp,
     message.payload.role,
-    message.payload.contentStr,
+    None,
     message.payload.blobIds,
     message.payload match {
       case MessagePayload.ToolCall(call)     => Some(call.name)

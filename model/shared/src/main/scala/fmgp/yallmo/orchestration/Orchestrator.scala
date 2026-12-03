@@ -12,6 +12,12 @@ import zio.stream.ZStream
   */
 trait Orchestrator[-R] extends BlobOps {
 
+  /** Direct immutable object lookup; does not load session history or scan inventory. */
+  def getMessage(id: MessageId): IO[YallmoError, Option[Message]] = {
+    val _ = id
+    ZIO.fail(YallmoError.InvalidConfig("Message lookup unsupported"))
+  }
+
   /** Resolves executable behavior; a registered user identity alone is not an agent. */
   def getAgent(id: AgentId): IO[YallmoError, Agent[R]]
 

@@ -43,13 +43,21 @@ final class GraphBranchModelSuite extends FunSuite {
     def send(): Unit = { model.select(Some(parent)); model.draft("branch"); model.send() }
     def success: BranchOutcome.Succeeded = {
       val prompt =
-        MessageSnapshot(MessageId.sha256("prompt"), actor, Some(parent), Instant.EPOCH, "user", "branch", Chunk.empty)
+        MessageSnapshot(
+          MessageId.sha256("prompt"),
+          actor,
+          Some(parent),
+          Instant.EPOCH,
+          "user",
+          Some("branch"),
+          Chunk.empty
+        )
       val answer = prompt.copy(
         id = MessageId.sha256("answer"),
         agentId = agent,
         parentId = Some(prompt.id),
         role = "assistant",
-        content = "answer"
+        content = Some("answer")
       )
       BranchOutcome.Succeeded(parent, prompt.id, answer.id, AgentResult(agent, "answer"), Chunk(prompt, answer))
     }

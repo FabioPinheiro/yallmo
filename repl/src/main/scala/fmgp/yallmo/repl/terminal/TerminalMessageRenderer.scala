@@ -10,7 +10,7 @@ private[terminal] object TerminalMessageRenderer {
     def clean(value: String) = TerminalStatusLayout.sanitize(value)
     val tool = message.toolName.fold("")(name => s" tool[${clean(name.value)}]")
     val blobs = message.blobIds.map(id => s" blob[${clean(fmgp.yallmo.model.BlobId.value(id))}]").mkString
-    s"${clean(message.role)}[${clean(AgentId.value(message.agentId))}]$tool> ${sanitizeBody(message.content)}$blobs"
+    s"${clean(message.role)}[${clean(AgentId.value(message.agentId))}]$tool> ${sanitizeBody(message.content.getOrElse("[content not delivered]"))}$blobs"
   }
 
   private[terminal] def sanitizeBody(text: String): String = {

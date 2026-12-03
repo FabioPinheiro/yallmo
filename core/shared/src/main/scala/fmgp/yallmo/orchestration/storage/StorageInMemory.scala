@@ -6,13 +6,14 @@ import zio.*
 
 /** Process-local [[Storage]] implementation for callers that do not need durable filesystem state.
   *
-  * FIXME there are two separated Message sets... The message should be independent from the session!
+  * A short publication gate keeps session commits and their direct-ID index consistent for readers.
   */
 private[orchestration] final class StorageInMemory private (
     sessions: Ref[Map[SessionId, Session]],
     standalone: Ref[Map[MessageId, Message]],
     blobs: Ref[Map[BlobId, Blob]],
-    uploads: BlobOpsUtils.Registry
+    uploads: BlobOpsUtils.Registry,
+    publication: Semaphore
 ) extends Storage {
   override def readBlob(blobId: BlobId, awaitTimeout: Duration = Duration.Zero): IO[YallmoError, Blob] =
     BlobOpsUtils.read(this, uploads, blobId, awaitTimeout)
@@ -20,8 +21,11 @@ private[orchestration] final class StorageInMemory private (
   override def beginBlobUpload(blobId: BlobId, totalBytes: Long): IO[YallmoError, BlobUploader] =
     BlobOpsUtils.begin(this, uploads, blobId, totalBytes)
 
+  override def getMessage(id: MessageId): IO[YallmoError, Option[Message]] =
+    publication.withPermit(standalone.get.map(_.get(id)))
+
   override def listMessages: IO[YallmoError, Chunk[Message]] =
-    sessions.get.zip(standalone.get).map { (values, independent) =>
+    publication.withPermit(sessions.get.zip(standalone.get)).map { (values, independent) =>
       Chunk
         .fromIterable(values.valuesIterator.flatMap(_.messages).toList ++ independent.values)
         .distinctBy(_.id)
@@ -48,7 +52,7 @@ private[orchestration] final class StorageInMemory private (
     blobs.get.map(values => Chunk.fromIterable(values.keys.toList.sortBy(_.value)))
 
   override def listSessions: IO[YallmoError, Chunk[SessionSummary]] =
-    sessions.get.map { values =>
+    publication.withPermit(sessions.get).map { values =>
       Chunk.fromIterable(
         values.values.toList
           .sortBy(_.id.value)
@@ -111,7 +115,9 @@ private[orchestration] final class StorageInMemory private (
       .flatMap(ZIO.fromEither)
 
   override def loadSession(id: SessionId): IO[YallmoError, Session] =
-    sessions.get.flatMap(values => ZIO.fromOption(values.get(id)).orElseFail(YallmoError.SessionNotFound(id)))
+    publication
+      .withPermit(sessions.get)
+      .flatMap(values => ZIO.fromOption(values.get(id)).orElseFail(YallmoError.SessionNotFound(id)))
 
   override def addSessionAgent(id: SessionId, agentId: AgentId): IO[YallmoError, Session] =
     sessions
@@ -131,18 +137,22 @@ private[orchestration] final class StorageInMemory private (
       expectedHead: Option[MessageId],
       messages: Seq[Message]
   ): IO[YallmoError, Session] =
-    sessions
-      .modify { current =>
-        current.get(id).toRight(YallmoError.SessionNotFound(id)).flatMap { session =>
-          StoreageUtils.validateMessageBatch(id, expectedHead, session.messages.lastOption.map(_.id), messages).map {
-            _ =>
-              session.copy(messages = session.messages ++ messages)
-          }
-        } match
-          case Left(error)    => (Left(error), current)
-          case Right(updated) => (Right(updated), current.updated(id, updated))
-      }
-      .flatMap(ZIO.fromEither)
+    publication.withPermit(
+      (sessions
+        .modify { current =>
+          current.get(id).toRight(YallmoError.SessionNotFound(id)).flatMap { session =>
+            StoreageUtils.validateMessageBatch(id, expectedHead, session.messages.lastOption.map(_.id), messages).map {
+              _ =>
+                session.copy(messages = session.messages ++ messages)
+            }
+          } match
+            case Left(error)    => (Left(error), current)
+            case Right(updated) => (Right(updated), current.updated(id, updated))
+        }
+        .flatMap(ZIO.fromEither)
+        .tap(saved => standalone.update(_ ++ saved.messages.map(m => m.id -> m))))
+        .uninterruptible
+    )
 
   override def compareAndSetSessionHead(
       id: SessionId,
@@ -212,5 +222,6 @@ object StorageInMemory {
     standalone <- Ref.make(Map.empty[MessageId, Message])
     blobs <- Ref.make(Map.empty[BlobId, Blob])
     uploads <- BlobOpsUtils.registry
-  } yield new StorageInMemory(sessions, standalone, blobs, uploads)
+    publication <- Semaphore.make(1)
+  } yield new StorageInMemory(sessions, standalone, blobs, uploads, publication)
 }

@@ -78,6 +78,7 @@ abstract class BlobOpsSuite extends FunSuite {
         release <- Promise.make[Nothing, Unit]
         storage = new Storage {
           export base.{
+            getMessage,
             listMessages,
             putMessage,
             listBlobIds,
@@ -132,6 +133,7 @@ abstract class BlobOpsSuite extends FunSuite {
         checks <- Ref.make(0)
         storage = new Storage {
           export base.{
+            getMessage,
             listMessages,
             putMessage,
             listBlobIds,

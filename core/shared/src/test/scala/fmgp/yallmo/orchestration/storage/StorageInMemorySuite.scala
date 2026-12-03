@@ -48,6 +48,43 @@ final class StorageInMemorySuite extends ZSuite {
     }
   })
 
+  testZ("committed session messages remain directly indexed during interrupted publication and after detaching") {
+    val author = AgentId("author")
+    val id = SessionId.unsafe("indexed")
+    for {
+      storage <- StorageInMemory.make
+      _ <- storage.createSession(id, Chunk(author))
+      firstCommit <- Promise.make[Nothing, Unit]
+      writer <- ZIO
+        .iterate(1)(_ => true) { n =>
+          StorageTestMessages.persistTurn(storage, id, author, Chunk(MessagePayload.User(n.toString))) *>
+            firstCommit.succeed(()).unit *> ZIO.yieldNow.as(n + 1)
+        }
+        .fork
+      _ <- firstCommit.await
+      _ <- ZIO.foreachDiscard(1 to 10) { _ =>
+        for {
+          session <- storage.loadSession(id)
+          indexed <- ZIO.foreach(session.messages)(m => storage.getMessage(m.id))
+          _ <- ZIO.succeed(assertEquals(indexed, session.messages.map(Some(_))))
+          _ <- ZIO.yieldNow
+        } yield ()
+      }
+      interrupted <- writer.interrupt
+      committed <- storage.loadSession(id)
+      indexed <- ZIO.foreach(committed.messages)(m => storage.getMessage(m.id))
+      _ <- storage.compareAndSetSessionHead(id, committed.messages.lastOption.map(_.id), None)
+      detached <- ZIO.foreach(committed.messages)(m => storage.getMessage(m.id))
+      empty <- storage.loadSession(id)
+    } yield {
+      assert(interrupted.isInterrupted)
+      assert(committed.messages.nonEmpty)
+      assertEquals(indexed, committed.messages.map(Some(_)))
+      assertEquals(detached, indexed)
+      assert(empty.messages.isEmpty)
+    }
+  }
+
   testZ("blob identity is generated securely and duplicate writes preserve existing bytes")(ZIO.suspendSucceed {
     val blob = Blob(BlobId.fresh(), Chunk[Byte](0, 1, -1))
     for {

@@ -23,8 +23,8 @@ final case class ResolvedAgent private[orchestration] (
   def systemPrompt: String = context.systemPrompt
 }
 
-/** Provider-free folder execution also denies direct tool invocations, which do not call next. */
-object FolderAgentProgram {
+/** One provider-free text turn; also denies direct tool invocations, which do not call next. */
+object ProviderFreeAgentProgram {
   def apply(
       adapter: Agent[Any],
       policy: fmgp.yallmo.orchestration.config.AgentCapabilities,
@@ -40,8 +40,17 @@ object FolderAgentProgram {
         )
         text = response.output.collect { case MessagePayload.Assistant(value) => value }.mkString
         _ <- ZIO
-          .fail(YallmoError.InvalidAgentDecision("FolderStructureAgent must return a non-blank text answer"))
+          .fail(YallmoError.InvalidAgentDecision(s"Agent '${AgentId.value(id)}' must return a non-blank text answer"))
           .unless(text.trim.nonEmpty && response.output.forall(_.isInstanceOf[MessagePayload.Assistant]))
       } yield AgentTurn(Some(MessagePayload.Assistant(text)), AgentDecision.FinalAnswer(text))
   }
+}
+
+/** Compatibility entry point for callers that bind provider-free folder agents directly. */
+object FolderAgentProgram {
+  def apply(
+      adapter: Agent[Any],
+      policy: fmgp.yallmo.orchestration.config.AgentCapabilities,
+      readBlob: BlobId => IO[YallmoError, Blob]
+  ): AgentInstance[Any] = ProviderFreeAgentProgram(adapter, policy, readBlob)
 }

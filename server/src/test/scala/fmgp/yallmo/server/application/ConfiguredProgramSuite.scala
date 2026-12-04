@@ -203,7 +203,7 @@ final class ConfiguredProgramSuite extends ZSuite {
         .map(result =>
           assertEquals(
             result,
-            Left(YallmoError.InvalidAgentDecision("FolderStructureAgent must return a non-blank text answer"))
+            Left(YallmoError.InvalidAgentDecision("Agent 'configured' must return a non-blank text answer"))
           )
         )
     }

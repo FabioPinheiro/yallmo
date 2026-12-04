@@ -1,7 +1,7 @@
 package fmgp.yallmo.orchestration
 
 import fmgp.yallmo.model.{Agent, AgentId, AudioAgent, StreamingAudioAgent, Blob, BlobId, YallmoError}
-import fmgp.yallmo.agents.{CoachAgent, FolderStructureAgent, StreamingTranscriberAgent}
+import fmgp.yallmo.agents.{CoachAgent, EchoAgent, FolderStructureAgent, StreamingTranscriberAgent}
 import fmgp.yallmo.fs.{FileSystem, FsRead, FsWrite}
 import fmgp.yallmo.model.llm.{LlmProvider, LlmProviderAudioStreaming, ProviderGenerateOptions}
 import fmgp.yallmo.model.som.SOMProvider
@@ -264,7 +264,7 @@ final class AgentCatalog[-R] private (
               filesystem = entry._2
               base = functionsFor(filesystem)
               settings <-
-                if definition.agentType == "FolderStructureAgent" then ZIO.none
+                if Set("EchoAgent", "FolderStructureAgent").contains(definition.agentType) then ZIO.none
                 else
                   for {
                     defaultModel <-
@@ -299,7 +299,7 @@ final class AgentCatalog[-R] private (
                     ProviderGenerateOptions(responseMimeType = None, thinkingLevel = value.thinkingLevel),
                     value.parallelToolCalls
                   ).bind[Any](adapter, readBlob)
-                case None => FolderAgentProgram(adapter, definition.capabilities, readBlob)
+                case None => ProviderFreeAgentProgram(adapter, definition.capabilities, readBlob)
               }
               adapterPolicies = adapter match {
                 case configured: HasAgentCapabilities => Chunk(configured.capabilities)
@@ -499,6 +499,7 @@ final class AgentCatalog[-R] private (
           fs <- ZIO.fromOption(filesystem).orElseFail(YallmoError.InvalidConfig("CoachAgent requires filesystem.root"))
           agent <- CoachAgent.make(delegate, fs)
         } yield agent
+      case "EchoAgent"            => ZIO.succeed(new EchoAgent(id))
       case "FolderStructureAgent" =>
         ZIO
           .fromOption(filesystem)
@@ -507,7 +508,7 @@ final class AgentCatalog[-R] private (
       case name =>
         ZIO.fail(
           YallmoError.InvalidConfig(
-            s"Unsupported agentType ($name); expected OAIAgent, ChatGPTAgent, CoachAgent, FolderStructureAgent or StreamingTranscriberAgent"
+            s"Unsupported agentType ($name); expected OAIAgent, ChatGPTAgent, CoachAgent, EchoAgent, FolderStructureAgent or StreamingTranscriberAgent"
           )
         )
     }

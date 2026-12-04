@@ -2,17 +2,25 @@ package fmgp.yallmo.orchestration
 
 import fmgp.yallmo.orchestration.config.ConfigService
 
-import fmgp.yallmo.tool.FunctionKey
+import fmgp.yallmo.tool.{FunctionCall, FunctionCallId, FunctionKey, FunctionToolDefinition, ToolDefinition, ToolKey}
 import fmgp.yallmo.model.MessagePayload.AudioAttachment
 import fmgp.yallmo.model.{Agent, AgentId, AudioAgent, MessagePayload, YallmoError}
 import fmgp.yallmo.model.llm.{AgentTurnRequest, AgentTurnResponse, LlmStopReason, ProviderGenerateOptions}
-import fmgp.yallmo.orchestration.config.{AgentConfig, Config, OAuthCredentialsConfig, ProviderConfig, ProviderId}
+import fmgp.yallmo.orchestration.config.{
+  AgentConfig,
+  Config,
+  ConfigDocument,
+  OAuthCredentialsConfig,
+  ProviderConfig,
+  ProviderId
+}
 import fmgp.yallmo.provider.oai.{OAIAgent, OAILlmProvider}
 import fmgp.yallmo.provider.openai.{ChatGPTAgent, OpenAiCodexAuth, OpenAiCodexClient}
 import munit.FunSuite
 import zio.{Config as _, *}
 import zio.http.*
 
+import java.nio.file.Path
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 
@@ -59,6 +67,83 @@ final class AgentCatalogSuite extends FunSuite {
     })
 
   private val noNetwork = fakeClient(_ => ZIO.dieMessage("Initialization must not send HTTP requests"))
+
+  test("Echo YAML resolves and invokes a cached provider-free agent without model settings or a filesystem") {
+    val id = AgentId("Echo")
+    val yaml = """agents:
+                 |  Echo:
+                 |    agentType: EchoAgent
+                 |    capabilities:
+                 |      tools: []
+                 |      functions: []
+                 |      skills: []
+                 |""".stripMargin
+    val result = run(for {
+      document <- ZIO.fromEither(ConfigDocument.parse(Path.of("yallmo.yaml"), yaml, Map.empty))
+      registry <- AgentCatalog.make(ConfigService.fixed(document.config)).provideEnvironment(ZEnvironment(noNetwork))
+      adapter <- registry.getAgent(id)
+      cachedAdapter <- registry.getAgent(id)
+      direct <- adapter.turn(request)
+      resolved <- registry.resolve(id)
+      cached <- registry.resolve(id)
+      answer <- AgentRunner.invocation(resolved).invoke(MessagePayload.User("  Olá 👋\n "))
+      turn <- resolved.program.next(
+        AgentTask("latest"),
+        resolved.context,
+        RunContext(
+          Seq(MessagePayload.User("old"), MessagePayload.Assistant("old answer"), MessagePayload.User("latest"))
+        )
+      )
+    } yield (adapter, cachedAdapter, direct, resolved, cached, answer, turn))
+    assert(result._1 eq result._2)
+    assert(result._4 eq result._5)
+    assertEquals(result._1.id, id)
+    assertEquals(result._3.output.to(Seq), Seq(MessagePayload.Assistant("ECHO: Hello")))
+    assertEquals(result._4.providerId, None)
+    assertEquals(result._4.settings, None)
+    assertEquals(result._4.filesystem, None)
+    assertEquals(result._4.context.functions.to(Seq), Seq.empty)
+    assertEquals(result._4.context.skills.to(Seq), Seq.empty)
+    assertEquals(result._6, MessagePayload.Assistant("ECHO:   Olá 👋\n "))
+    assertEquals(result._7.decision, AgentDecision.FinalAnswer("ECHO: latest"))
+  }
+
+  test("Echo denies direct function invocations even when capabilities inherit the application catalog") {
+    val id = AgentId("echo-with-default-policy")
+    val key = FunctionKey.unsafe("probe")
+    run {
+      for {
+        calls <- Ref.make(0)
+        function = new AgentFunction[Any] {
+          val definition = FunctionToolDefinition(key, "Must not execute")
+          def execute(call: ExternalFunctionCall): IO[YallmoError, ExternalFunctionResult] =
+            calls.update(_ + 1).as(ExternalFunctionResult("unexpected"))
+        }
+        registry <- AgentCatalog
+          .make(
+            ConfigService.fixed(Config(agents = Map(id -> AgentConfig("EchoAgent")))),
+            Chunk.empty[Agent[Any]],
+            context = StaticContext[Any](
+              "unused instructions",
+              functions = Chunk(function.definition),
+              tools = Chunk(ToolDefinition(ToolKey.unsafe("probe"), Set(function.definition)))
+            ),
+            functionsFor = _ => Chunk(function)
+          )
+          .provideEnvironment(ZEnvironment(noNetwork))
+        resolved <- registry.resolve(id)
+        result <- AgentRunner
+          .invocation(resolved)
+          .invoke(MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe("probe-call"), key, "{}")))
+        count <- calls.get
+      } yield {
+        assertEquals(resolved.context.functions.to(Seq), Seq.empty)
+        assertEquals(resolved.functions.to(Seq), Seq.empty)
+        assert(result.contentStr.contains("ToolUnavailableToAgent"))
+        assertEquals(count, 0)
+      }
+    }
+  }
 
   test("speech-only providers stay inert, are cached and cannot be selected as text agents") {
     val speech = ProviderId.unsafe("speech")

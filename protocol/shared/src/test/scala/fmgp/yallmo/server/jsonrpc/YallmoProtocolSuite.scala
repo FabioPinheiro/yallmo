@@ -39,6 +39,59 @@ final class YallmoProtocolSuite extends FunSuite {
   private val head = MessageId.unsafe("sha256:" + "a" * 64)
   private val blobId = BlobId.from("00000000-0000-0000-0000-000000000001").fold(fail(_), identity)
 
+  test("message headers expose loaded skill references without skill contents, including live events") {
+    import fmgp.yallmo.skill.{SkillContent, SkillRef}
+    import fmgp.yallmo.tool.{FunctionCallId, SkillLoaded}
+    val refs = Map(
+      SkillRef("guide") -> SkillContent("private instructions"),
+      SkillRef("guide", Some("details.md")) -> SkillContent("section contents")
+    )
+    val message = Message(
+      MessageData(agentId, None, Instant.EPOCH, Message.ToolOutput(SkillLoaded(FunctionCallId.unsafe("load"), refs)))
+    )
+    val header = MessageSnapshot.from(message)
+    assertEquals(header.loadedSkills.toList, refs.keys.toList.sortBy(_.value))
+    assertEquals(header.content, None)
+    assert(!header.toJson.contains("private instructions"))
+    assert(!header.toJson.contains("section contents"))
+    assertEquals(MessageSnapshot.from(EventMessage.from(message)), header)
+    assertEquals(MessageSnapshot.complete(message).loadedSkills, header.loadedSkills)
+    assertEquals(header.toJson.fromJson[MessageSnapshot], Right(header))
+    val legacy = header.copy(loadedSkills = Chunk.empty).toJson.replace(",\"loadedSkills\":[]", "")
+    assertEquals(legacy.fromJson[MessageSnapshot], Right(header.copy(loadedSkills = Chunk.empty)))
+  }
+
+  test("session head moves carry an explicit compare-and-set guard and reject extra fields") {
+    val params = SessionsMoveHead.Params(sessionId, None, head)
+    assertWire(params, s"""{"sessionId":${sessionId.toJson},"expectedHead":null,"head":${head.toJson}}""")
+    assertEquals(
+      params.copy(expectedHead = Some(head)).toJson.fromJson[SessionsMoveHead.Params],
+      Right(params.copy(expectedHead = Some(head)))
+    )
+    assert(
+      s"""{"sessionId":${sessionId.toJson},"expectedHead":null,"head":${head.toJson},"force":true}"""
+        .fromJson[SessionsMoveHead.Params]
+        .isLeft
+    )
+    assert(
+      s"""{"sessionId":${sessionId.toJson},"expectedHead":null,"head":"invalid"}"""
+        .fromJson[SessionsMoveHead.Params]
+        .isLeft
+    )
+    assertEquals(SessionsMoveHead.method, "sessions.moveHead")
+  }
+
+  test("session creation carries a stable name and exact message reference, rejecting malformed or extra fields") {
+    val params = SessionsCreate.Params(sessionId, head)
+    assertWire(params, s"""{"name":${sessionId.toJson},"head":${head.toJson}}""")
+    assert(s"""{"name":"../unsafe","head":${head.toJson}}""".fromJson[SessionsCreate.Params].isLeft)
+    assert(s"""{"name":${sessionId.toJson},"head":"invalid"}""".fromJson[SessionsCreate.Params].isLeft)
+    assert(
+      s"""{"name":${sessionId.toJson},"head":${head.toJson},"force":true}""".fromJson[SessionsCreate.Params].isLeft
+    )
+    assertEquals(SessionsCreate.method, "sessions.create")
+  }
+
   test("turn recovery is an additive status-only contract with bounded canonical identities") {
     val id = "00000000-0000-0000-0000-000000000001"
     val params = TurnSubmit.Params(TurnSubmit.Target.New(Some(sessionId)), agentId, AgentTask("hello"), agentId)

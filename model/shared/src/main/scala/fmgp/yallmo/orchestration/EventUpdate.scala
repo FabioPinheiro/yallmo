@@ -54,7 +54,8 @@ final case class EventMessage(
     content: Option[String],
     blobIds: Chunk[BlobId],
     toolName: Option[FunctionKey],
-    executionEnvironment: Option[ScalaExecutionEnvironment] = None
+    executionEnvironment: Option[ScalaExecutionEnvironment] = None,
+    loadedSkills: Chunk[fmgp.yallmo.skill.SkillRef] = Chunk.empty
 )
 
 object EventMessage {
@@ -74,6 +75,11 @@ object EventMessage {
     message.payload match {
       case MessagePayload.ToolOutput(output: fmgp.yallmo.tool.ScalaModeOutput) => output.executionEnvironment
       case _                                                                   => None
+    },
+    message.payload match {
+      case MessagePayload.ToolOutput(loaded: fmgp.yallmo.tool.SkillLoaded) =>
+        Chunk.fromIterable(loaded.skills.keys.toVector.sortBy(_.value))
+      case _ => Chunk.empty
     }
   )
 }

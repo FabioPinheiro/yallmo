@@ -95,6 +95,8 @@ final class OrchestratorRpcSuite extends ZSuite {
             "sessions.get",
             "sessions.state",
             "sessions.rename",
+            "sessions.moveHead",
+            "sessions.create",
             "messages.read",
             "events.read",
             "messages.list",
@@ -123,7 +125,7 @@ final class OrchestratorRpcSuite extends ZSuite {
             "providers.login.cancel"
           )
         )
-        assertEquals(result.methods.size, 31)
+        assertEquals(result.methods.size, 33)
         assertEquals(result.notifications, List(EventsUpdate.method))
         assertEquals(error(changed).code, ErrorCode.Conflict)
         assertEquals(error(removed).code, ErrorCode.Conflict)
@@ -900,6 +902,136 @@ final class OrchestratorRpcSuite extends ZSuite {
       assertEquals(error(before).code, ErrorCode.Unauthorized)
       assert(!success[Initialize.Result](initialized).methods.contains(TurnRecover.method))
       assertEquals(error(denied).code, ErrorCode.Forbidden)
+    })
+  }
+
+  testZ(
+    "session head moves require an operator and a captured head, preserve objects and reject stale/invalid targets"
+  ) {
+    ZIO.scoped(for {
+      configured <- backend
+      master = configured.application.master
+      main = SessionId.unsafe("main")
+      other = SessionId.unsafe("other")
+      _ <- master.createSession(
+        main,
+        Chunk(executable),
+        Some(fmgp.yallmo.orchestration.SessionInfo(title = Some("Keep title")))
+      )
+      original <- master.append(main, executable, Chunk(MessagePayload.Assistant("original")))
+      _ <- master.createSession(other, Chunk(executable))
+      alternate <- master.append(other, executable, Chunk(MessagePayload.Assistant("alternate")))
+      before <- master.listMessages
+      rpc = new OrchestratorRpc(configured)
+      operator <- rpc.openConnection
+      viewer <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(operator) *> rpc.disconnect(viewer))
+      request = SessionsMoveHead.Params(main, original.messages.lastOption.map(_.id), alternate.messages.last.id)
+      wire = JsonRpc.Request(Json.Str("move"), SessionsMoveHead.method, request).toJson
+      unauthorized <- rpc.handle(wire, operator).map(_.get)
+      initialized <- init(rpc, operator, Some(alice))
+      viewerInfo <- init(rpc, viewer, None)
+      denied <- rpc.handle(wire, viewer).map(_.get)
+      missingGuard <- rpc
+        .handle(wire.replace(s"\"expectedHead\":${request.expectedHead.get.toJson},", ""), operator)
+        .map(_.get)
+      invalid <- rpc
+        .handle(
+          JsonRpc
+            .Request(Json.Str("invalid"), SessionsMoveHead.method, request.copy(head = MessageId.sha256("missing")))
+            .toJson,
+          operator
+        )
+        .map(_.get)
+      moved <- rpc.handle(wire, operator).map(_.get)
+      stale <- rpc.handle(wire, operator).map(_.get)
+      saved <- master.loadSession(main)
+      retained <- master.loadSession(other)
+      after <- master.listMessages
+      empty = SessionId.unsafe("empty")
+      _ <- master.createSession(empty, Chunk(executable))
+      fromEmpty <- rpc
+        .handle(
+          JsonRpc
+            .Request(
+              Json.Str("empty"),
+              SessionsMoveHead.method,
+              SessionsMoveHead.Params(empty, None, alternate.messages.last.id)
+            )
+            .toJson,
+          operator
+        )
+        .map(_.get)
+    } yield {
+      assertEquals(error(unauthorized).code, ErrorCode.Unauthorized)
+      assert(success[Initialize.Result](initialized).methods.contains(SessionsMoveHead.method))
+      assert(!success[Initialize.Result](viewerInfo).methods.contains(SessionsMoveHead.method))
+      assertEquals(error(denied).code, ErrorCode.Forbidden)
+      assertEquals(error(missingGuard), JsonRpc.Error.InvalidParams)
+      assertEquals(error(invalid).code, ErrorCode.Rejected)
+      assertEquals(success[SessionState](moved).head, Some(request.head))
+      assertEquals(error(stale).code, ErrorCode.Conflict)
+      assertEquals(saved.messages, alternate.messages)
+      assertEquals(saved.agentIds, original.agentIds)
+      assertEquals(saved.info, original.info)
+      assertEquals(saved.meta, original.meta)
+      assertEquals(retained, alternate)
+      assertEquals(after.toSet, before.toSet)
+      assertEquals(success[SessionState](fromEmpty).head, Some(request.head))
+    })
+  }
+
+  testZ("creating a session at a stored message preserves its source and messages and never runs inference") {
+    ZIO.scoped(for {
+      configured <- backend
+      master = configured.application.master
+      source = SessionId.unsafe("source")
+      target = SessionId.unsafe("from-message")
+      _ <- master.createSession(source, Chunk(executable))
+      original <- master.append(
+        source,
+        executable,
+        Chunk(MessagePayload.Assistant("first"), MessagePayload.Assistant("second"))
+      )
+      head = original.messages.head.id
+      before <- master.listMessages
+      rpc = new OrchestratorRpc(configured)
+      operator <- rpc.openConnection
+      viewer <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(operator) *> rpc.disconnect(viewer))
+      operatorInfo <- init(rpc, operator, Some(alice))
+      viewerInfo <- init(rpc, viewer, None)
+      wire = JsonRpc.Request(Json.Str("create"), SessionsCreate.method, SessionsCreate.Params(target, head)).toJson
+      denied <- rpc.handle(wire, viewer).map(_.get)
+      missing <- rpc
+        .handle(
+          JsonRpc
+            .Request(
+              Json.Str("missing"),
+              SessionsCreate.method,
+              SessionsCreate.Params(SessionId.unsafe("missing"), MessageId.sha256("missing"))
+            )
+            .toJson,
+          operator
+        )
+        .map(_.get)
+      created <- rpc.handle(wire, operator).map(_.get)
+      duplicate <- rpc.handle(wire, operator).map(_.get)
+      saved <- master.loadSession(target)
+      retained <- master.loadSession(source)
+      after <- master.listMessages
+      summaries <- master.listSessions
+    } yield {
+      assert(success[Initialize.Result](operatorInfo).methods.contains(SessionsCreate.method))
+      assert(!success[Initialize.Result](viewerInfo).methods.contains(SessionsCreate.method))
+      assertEquals(error(denied).code, ErrorCode.Forbidden)
+      assertEquals(error(missing).code, ErrorCode.NotFound)
+      assertEquals(success[SessionState](created).head, Some(head))
+      assertEquals(error(duplicate).code, ErrorCode.Conflict)
+      assertEquals(saved.messages, original.messages.take(1))
+      assertEquals(retained, original)
+      assertEquals(after.toSet, before.toSet)
+      assert(!summaries.exists(_.id.value == "missing"))
     })
   }
 

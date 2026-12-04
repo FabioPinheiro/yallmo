@@ -1,4 +1,4 @@
-import { element } from "./conversation-graph-inspector.js";
+import { element } from "./conversation-graph-dom.js";
 import { sessionDisplayName } from "./conversation-graph-model.js";
 
 // Query-only results: no permanent node inventory or pagination UI.
@@ -67,7 +67,7 @@ export class GraphFilter {
     this.root = element(document, "label", "graph-filter");
     this.root.append(element(document, "span", "", "Branches"));
     this.select = element(document, "select");
-    for (const [value, label] of [["all", "All"], ["current", "Current"], ["siblings", "Current + siblings"]]) {
+    for (const [value, label] of [["all", "All"], ["current", "Current"], ["siblings", "Current + fork"]]) {
       const option = element(document, "option", "", label);
       option.value = value;
       this.select.append(option);

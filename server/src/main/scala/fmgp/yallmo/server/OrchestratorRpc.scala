@@ -207,6 +207,8 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
                     TurnSubmit.method,
                     TurnRecover.method,
                     SessionsRename.method,
+                    SessionsMoveHead.method,
+                    SessionsCreate.method,
                     BranchesSubmit.method,
                     DiagnosticsRequest.method,
                     BlobsUpload.method,
@@ -321,6 +323,26 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
               info = session.info.getOrElse(SessionInfo()).copy(title = title)
               updated <- domain(master.updateSessionInfo(request.sessionId, request.expectedRevision, Some(info)))
               result <- encode(SessionState.from(updated))
+            } yield result
+          case SessionsCreate.method =>
+            for {
+              owner <- operator(state)
+              request <- decode[SessionsCreate.Params](params)
+              found <- domain(master.getMessage(request.head))
+              _ <- ZIO.fromOption(found).orElseFail(JsonRpc.Error(ErrorCode.NotFound, "Message not found"))
+              author = UserId.websiteAgent(owner)
+              _ <- domain(configured.application.registerUser(author))
+              _ <- domain(master.createSession(request.name, Chunk(author)))
+              session <- domain(master.moveSessionHead(request.name, None, request.head))
+              result <- encode(SessionState.from(session))
+            } yield result
+          case SessionsMoveHead.method =>
+            for {
+              _ <- operator(state)
+              _ <- ZIO.fail(JsonRpc.Error.InvalidParams).unless(params.fields.exists(_._1 == "expectedHead"))
+              request <- decode[SessionsMoveHead.Params](params)
+              session <- domain(master.moveSessionHead(request.sessionId, request.expectedHead, request.head))
+              result <- encode(SessionState.from(session))
             } yield result
           case MessagesAncestors.method =>
             decode[MessagesAncestors.Params](params).flatMap(messageAncestors).flatMap(encode(_))
@@ -814,6 +836,11 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
     case YallmoError.StorageFailed(error)                            => storageError(error)
     case _: YallmoError.SessionNotFound | _: YallmoError.BlobMissing =>
       JsonRpc.Error(ErrorCode.NotFound, "Not found")
+    case _: YallmoError.SessionAlreadyExists => JsonRpc.Error(ErrorCode.Conflict, "Session already exists")
+    case _: YallmoError.SessionHeadConflict  =>
+      JsonRpc.Error(ErrorCode.Conflict, "Session head changed. Reload the current head before updating again.")
+    case _: YallmoError.InvalidMessage =>
+      JsonRpc.Error(ErrorCode.Rejected, "Target message ancestry is unavailable or invalid")
     case _: YallmoError.SessionMetadataConflict =>
       JsonRpc.Error(ErrorCode.Conflict, "Conversation details changed. Reload the latest title before saving again.")
     case _: YallmoError.InvalidSessionInfo    => JsonRpc.Error(ErrorCode.Rejected, "Invalid conversation details")

@@ -179,6 +179,35 @@ final class ChatModelSuite extends FunSuite {
     def close(): Unit = { owner.killSubscriptions(); model.leave(); socket.client.close(); flush() }
   }
 
+  test("graph session replies reuse Existing submissions and a session feed without another inventory feed") {
+    val h = new Harness
+    h.model.leave()
+    h.flush()
+    val inventoryBefore = h.socket.sent.count(r =>
+      r.method == EventsSubscribe.method &&
+        h.params[EventsSubscribe.Params](r).scope == SubscriptionScope.Sessions()
+    )
+    h.model.resume("main")
+    h.model.enter(refreshSessions = false)
+    h.baseline(List(first))
+    val turn = h.send()
+    val params = h.params[TurnSubmit.Params](turn)
+    assertEquals(params.target, TurnSubmit.Target.Existing(SessionId.unsafe("main")))
+    assertEquals(params.expectedHead, Some(first.id))
+    assertEquals(
+      h.socket.sent.count(r =>
+        r.method == EventsSubscribe.method &&
+          h.params[EventsSubscribe.Params](r).scope == SubscriptionScope.Sessions()
+      ),
+      inventoryBefore
+    )
+    assertEquals(h.socket.sent.count(_.method == BranchesSubmit.method), 0)
+    h.model.resume("elsewhere")
+    assertEquals(h.model.state.now().pending.map(_.conversation), Some("main"))
+    assertEquals(h.params[TurnSubmit.Params](turn), params)
+    h.close()
+  }
+
   test("completed replies come only from successful local turns, not history, pending messages or the last record") {
     val h = new Harness
     h.model.resume(h.target.value)

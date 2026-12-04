@@ -13,7 +13,7 @@ import scala.scalajs.js
 import scala.scalajs.js.annotation.JSGlobal
 import scala.util.control.NonFatal
 
-/** The JS bridge owns its empty host; each inspector body has a separate, explicitly unmounted Laminar root. */
+/** The JS bridge owns its empty host; sidebar details and the retained reply footer have separate Laminar roots. */
 private[webharness] object ConversationGraphView {
   @js.native
   private trait MessageNode extends js.Object {
@@ -37,6 +37,7 @@ private[webharness] object ConversationGraphView {
   private trait GraphHandle extends js.Object {
     def update(messages: js.Array[MessageNode], sessions: js.Array[SessionNode]): Unit = js.native
     def navigateSession(id: String): Unit = js.native
+    def navigateMessage(id: String): Unit = js.native
     def appendMessages(messages: js.Array[MessageNode], head: js.UndefOr[String]): Unit = js.native
     def destroy(): Unit = js.native
   }
@@ -50,7 +51,8 @@ private[webharness] object ConversationGraphView {
         selected: js.Function1[js.UndefOr[String], Unit],
         liveChanged: js.Function1[Boolean, Unit],
         messageSelected: js.Function1[js.UndefOr[String], Unit],
-        inspectSession: js.Function2[String, dom.Element, js.Function0[Unit]]
+        inspectSession: js.Function2[String, dom.Element, js.Function0[Unit]],
+        mountReply: js.Function1[dom.Element, js.Function0[Unit]]
     ): GraphHandle = js.native
   }
 
@@ -67,11 +69,15 @@ private[webharness] object ConversationGraphView {
       navigation: EventStream[String],
       selected: Option[String] => Unit,
       branch: GraphBranchModel,
+      chat: ChatModel,
+      creations: GraphSessionCreateModel,
       agent: Signal[Option[AgentId]],
       connected: Signal[Boolean],
       updateSummaries: List[SessionSummary] => Unit,
       busy: Signal[Boolean],
       titles: ConversationTitleModel,
+      heads: GraphSessionHeadModel,
+      headUpdates: EventStream[SessionState],
       titleUpdates: EventStream[SessionState],
       editTitle: EventStream[Unit],
       getMessage: MessageId => Future[MessageSnapshot]
@@ -88,62 +94,117 @@ private[webharness] object ConversationGraphView {
     val visibilityChanged: js.Function1[dom.Event, Unit] = _ => {
       visible = !dom.document.hidden
       model.eligibilityChanged()
+      chat.visibilityChanged(visible)
     }
     var graph = Option.empty[GraphHandle]
     val selectedSession = Var(Option.empty[String])
+    def selectSession(id: Option[String]): Unit = {
+      val changed = selectedSession.now() != id
+      selectedSession.set(id)
+      selected(id)
+      if changed then
+        id match {
+          case Some(value) =>
+            val previousAgent = chat.state.now().current.agent
+            chat.resume(value)
+            if chat.state.now().current.agent.isEmpty then
+              previousAgent.foreach(agent => chat.selectAgent(AgentId.value(agent)))
+            chat.enter(visible, refreshSessions = false)
+          case None => chat.leave()
+        }
+    }
+    val sessions = model.state.signal.map(_.snapshot.toList.flatMap(_.sessions))
     def sessionTarget(session: GraphSessionNode): ConversationTitleTarget =
       ConversationTitleTarget(
         SessionId.unsafe(session.id),
         session.info.flatMap(_.title),
         session.meta.fold(0L)(_.revision)
       )
+    def navigateMessage(id: MessageId): Unit = graph.foreach(_.navigateMessage(MessageId.value(id)))
+    var artifacts = Map.empty[String, MessageSnapshot]
+    val bridgeError = Var(Option.empty[String])
+    val messageInventory = model.state.signal
+      .combineWith(branch.state.signal)
+      .map { (state, branchState) =>
+        (state.snapshot.toList.flatMap(_.messages) ++ branchState.messages).map(message => message.id -> message).toMap
+      }
+      .distinct
+    val confirmedInventory = model.state.signal
+      .combineWith(branch.state.signal)
+      .map { (state, branchState) =>
+        (state.snapshot.toList.flatMap(snapshot =>
+          snapshot.messages.filter(m => snapshot.confirmedMessageIds(m.id))
+        ) ++ branchState.messages)
+          .map(message => message.id -> message)
+          .toMap
+      }
+      .distinct
     def inspectSession(id: String, body: dom.Element): js.Function0[Unit] = {
       val session = model.state.signal.map(_.snapshot.flatMap(_.sessions.find(_.id == id)))
+      val head = session.map(_.filter(_.error.isEmpty).flatMap(_.head).flatMap(MessageId.from(_).toOption)).distinct
       val root = render(
         body,
         div(
-          cls := "graph-session-details",
-          ConversationTitleEditor(
+          GraphSessionInfoView(
+            id,
+            session,
+            confirmedInventory,
             titles,
-            session.map(_.map(sessionTarget)),
-            session.map(_.forall(_.error.nonEmpty)),
-            headingPrefix = "Session: ",
-            emptyTitle = s"Session: $id"
+            heads,
+            busy.combineWith(branch.state.signal).map((busy, state) => busy || state.pending.nonEmpty),
+            navigateMessage,
+            session => graph.foreach(_.navigateSession(session))
           ),
-          p(cls := "muted", "Session ID: ", code(id)),
-          p(
-            child.text <-- session.map(
-              _.fold("Session unavailable")(s =>
-                s"Current published head: ${s.head.getOrElse(if s.error.nonEmpty then "unknown" else "(empty)")}"
+          child <-- head.map {
+            case None            => emptyNode
+            case Some(messageId) =>
+              div(
+                cls := "graph-session-message-card",
+                child <-- EventStream
+                  .fromFuture(
+                    getMessage(messageId)
+                      .map(value => App.messageCard(value, Val(value), client, speech, showIdentity = false))
+                      .recover { case NonFatal(error) => p(cls := "error", role := "alert", error.getMessage) }
+                  )
+                  .startWith(p(role := "status", "Loading message…"))
               )
-            )
-          ),
-          p(
-            cls := "error",
-            hidden <-- session.map(_.flatMap(_.error).isEmpty),
-            child.text <-- session.map(_.flatMap(_.error).getOrElse(""))
-          )
+          }
         )
       )
       () => root.unmount()
     }
-    var artifacts = Map.empty[String, MessageSnapshot]
-    val bridgeError = Var(Option.empty[String])
     def inspect(id: String, host: dom.Element): js.Function0[Unit] = artifacts.get(id) match {
-      case Some(message) if model.isConfirmed(message.id) || branch.state.now().messages.exists(_.id == message.id) =>
-        val content = Var[HtmlElement](p(role := "status", "Loading message…"))
-        var active = true
-        val root = render(host, div(child <-- content.signal))
-        getMessage(message.id).onComplete {
-          case Success(value) if active => content.set(App.messageCard(value, Val(value), client, speech))
-          case Failure(error) if active => content.set(p(cls := "error", role := "alert", error.getMessage))
-          case _                        => ()
-        }
-        () => { active = false; root.unmount() }
       case Some(message) =>
-        // Pending observations remain local presentation, never proof that an RPC lookup can retrieve the object.
-        val root = render(host, App.messageCard(message, Val(message), client, speech))
-        () => root.unmount()
+        val confirmed = model.isConfirmed(message.id) || branch.state.now().messages.exists(_.id == message.id)
+        val content = Var[HtmlElement](
+          if confirmed then p(role := "status", "Loading message…")
+          else App.messageCard(message, Val(message), client, speech, showIdentity = false)
+        )
+        var active = true
+        val root = render(
+          host,
+          div(
+            GraphMessageInfoView(
+              message,
+              messageInventory,
+              navigateMessage,
+              sessions,
+              id => navigateSession(branch, id, session => graph.foreach(_.navigateSession(session))),
+              creations,
+              busy.combineWith(branch.state.signal).map((busy, state) => busy || state.pending.nonEmpty),
+              confirmedInventory.map(_.contains(message.id))
+            ),
+            div(child <-- content.signal)
+          )
+        )
+        if confirmed then
+          getMessage(message.id).onComplete {
+            case Success(value) if active =>
+              content.set(App.messageCard(value, Val(value), client, speech, showIdentity = false))
+            case Failure(error) if active => content.set(p(cls := "error", role := "alert", error.getMessage))
+            case _                        => ()
+          }
+        () => { active = false; root.unmount() }
       case None =>
         host.textContent = s"Message unavailable: $id"
         () => ()
@@ -168,13 +229,25 @@ private[webharness] object ConversationGraphView {
             Browser.create(
               context.thisNode.ref,
               (id, body) => inspect(id, body),
-              id => { selectedSession.set(id.toOption); selected(id.toOption) },
+              id => selectSession(id.toOption),
               live => model.setLive(live),
               id =>
                 branch.select(id.toOption.flatMap(value => MessageId.from(value).toOption).filter { messageId =>
                   model.isConfirmed(messageId) || branch.state.now().messages.exists(_.id == messageId)
                 }),
-              (id, body) => inspectSession(id, body)
+              (id, body) => inspectSession(id, body),
+              body => {
+                val root = render(
+                  body,
+                  div(
+                    child <-- selectedSession.signal.map(_.nonEmpty).distinct.map { session =>
+                      if session then GraphSessionReplyView(chat, busy)
+                      else GraphBranchView(branch, agent, busy)
+                    }
+                  )
+                )
+                () => root.unmount()
+              }
             )
           )
           bridgeError.set(None)
@@ -191,7 +264,8 @@ private[webharness] object ConversationGraphView {
         dom.document.removeEventListener("visibilitychange", visibilityChanged)
         graph.foreach(_.destroy())
         graph = None
-        selected(None)
+        selectSession(None)
+        chat.leave()
         branch.select(None)
       },
       // Eligibility owns the subscription; reconnect never replays authoring requests.
@@ -199,6 +273,12 @@ private[webharness] object ConversationGraphView {
       branch.state.signal.map(_.messages).distinct --> (_ => mergeBranches()),
       branch.state.signal.map(_.reviewRequired).distinct.changes.filter(identity) --> (_ => model.refresh()),
       titleUpdates --> model.acceptTitleInfo,
+      headUpdates --> { snapshot =>
+        model.acceptSessionHead(snapshot)
+        if selectedSession.now().contains(snapshot.id.value) && chat.state.now().pending.isEmpty then chat.reload()
+      },
+      creations.created.events --> model.acceptCreatedSession,
+      chat.sessionSnapshots.events --> { case (snapshot, revision) => model.acceptSessionSnapshot(snapshot, revision) },
       editTitle --> { _ =>
         selectedSession.now().foreach { id =>
           graph.foreach(_.navigateSession(id))
@@ -238,8 +318,7 @@ private[webharness] object ConversationGraphView {
       child <-- model.state.signal.map(_.error).combineWith(bridgeError.signal).map { case (loadError, startupError) =>
         loadError.orElse(startupError).fold[HtmlElement](span())(message => p(cls := "error", role := "alert", message))
       },
-      host,
-      GraphBranchView(branch, agent, busy)
+      host
     )
   }
 

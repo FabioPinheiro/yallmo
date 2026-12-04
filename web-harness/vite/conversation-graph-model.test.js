@@ -214,12 +214,12 @@ test("bounded seeded dense DAG routing terminates, keeps nodes apart and never m
   assert(fallbacks > 0, "exercise the finite routing fallback, independently of timestamp anomalies");
 });
 
-test("nearest-fork family includes local siblings but excludes remote cousins and unrelated roots", () => {
+test("sibling mode includes alternatives at every ancestral fork but excludes unrelated roots", () => {
   const model = new ConversationGraphModel();
   model.reconcile([message("root"), message("a", "root"), message("remote", "root"), message("fork", "a"),
     message("leaf", "fork"), message("sibling", "fork"), message("sibling-child", "sibling"), message("unrelated")],
     [{ id: "work", head: "leaf" }, { id: "shared", head: "leaf" }, { id: "remote", head: "remote" }, { id: "empty", head: null }]);
-  assert.deepEqual(model.visible("siblings", m("leaf")), new Set([m("leaf"), m("fork"), m("a"), m("root"), m("sibling"), m("sibling-child"), s("work"), s("shared")]));
+  assert.deepEqual(model.visible("siblings", m("leaf")), new Set([m("leaf"), m("fork"), m("a"), m("root"), m("sibling"), m("sibling-child"), m("remote"), s("work"), s("shared"), s("remote")]));
   assert.deepEqual(model.visible("current", m("leaf")), new Set([m("leaf"), m("fork"), m("a"), m("root"), s("work"), s("shared")]));
   assert.deepEqual(model.visible("siblings", m("fork")), model.visible("siblings", m("leaf")));
   assert.deepEqual(model.visible("siblings", null), new Set(model.nodes.keys()));
@@ -239,7 +239,7 @@ test("both focused filters include every descendant, including nested forks and 
   const current = new Set(["root", "ancestor", "fork", "selected", "child", "left", "right", "grandchild"].map(m));
   current.add(s("work"));
   assert.deepEqual(model.visible("current", m("selected")), current);
-  const family = new Set([...current, m("sibling"), m("sibling-child"), s("alternative")]);
+  const family = new Set([...current, m("sibling"), m("sibling-child"), m("remote"), s("alternative")]);
   assert.deepEqual(model.visible("siblings", m("selected")), family);
   const fixed = new Map(model.positions);
   model.reconcile([message("newest", "grandchild")], [{ id: "work", head: "newest" }]);
@@ -247,10 +247,34 @@ test("both focused filters include every descendant, including nested forks and 
     const visible = model.visible(mode, m("selected"));
     for (const id of ["child", "left", "right", "grandchild", "newest"]) assert(visible.has(m(id)));
     assert(visible.has(s("work")));
-    assert(!visible.has(m("remote")));
+    assert.equal(visible.has(m("remote")), mode === "siblings");
     assert(!visible.has(m("unrelated")));
   }
   for (const [id, position] of fixed) if (id.startsWith("message:")) assert.deepEqual(model.positions.get(id), position);
+});
+
+test("selecting successive forks and descendants never hides earlier alternatives in sibling mode", () => {
+  const model = new ConversationGraphModel();
+  model.reconcile([
+    message("root"), message("first", "root"), message("early-alternative", "root"),
+    message("early-tip", "early-alternative"), message("second", "first"),
+    message("middle-alternative", "first"), message("middle-tip", "middle-alternative"),
+    message("latest", "second"), message("recent-alternative", "second"), message("tip", "latest"),
+    message("unrelated"), message("unrelated-tip", "unrelated")
+  ], [{ id: "early-session", head: "early-tip" }, { id: "active-session", head: "tip" }, { id: "unrelated-session", head: "unrelated-tip" }]);
+  const expected = new Set([
+    "root", "first", "early-alternative", "early-tip", "second", "middle-alternative",
+    "middle-tip", "latest", "recent-alternative", "tip"
+  ].map(m));
+  expected.add(s("early-session")); expected.add(s("active-session"));
+  const positions = new Map(model.positions);
+  for (const anchor of [m("root"), m("first"), m("second"), m("latest"), m("tip"), s("active-session")]) {
+    assert.deepEqual(model.visible("siblings", anchor), expected, `earlier forks must remain visible when selecting ${anchor}`);
+  }
+  assert.deepEqual(model.positions, positions, "filtering must not move any nodes");
+  model.reconcile([message("late-alternative", "first"), message("new-tip", "late-alternative")], [...model.sessions.values()]);
+  expected.add(m("late-alternative")); expected.add(m("new-tip"));
+  assert.deepEqual(model.visible("siblings", m("tip")), expected, "new branches at earlier forks also become visible");
 });
 
 test("both focused filters show a linear branch below its selected node without requiring a fork", () => {

@@ -1,7 +1,8 @@
 import cytoscape from "cytoscape";
 import { ConversationGraphModel, messageKey, sessionKey } from "./conversation-graph-model.js";
-import { GraphInspector, element } from "./conversation-graph-inspector.js";
+import { element } from "./conversation-graph-dom.js";
 import { GraphFilter, GraphSearch } from "./conversation-graph-search.js";
+import { GraphSidebar } from "./conversation-graph-sidebar.js";
 
 // Only patches changed elements. Never rerun layout/fit on ordinary snapshot refreshes.
 export function patchGraph(cy, snapshot) {
@@ -90,34 +91,49 @@ function graphStyle(window, host) {
   ];
 }
 
-export function createConversationGraph(host, inspect, selected = () => {}, liveChanged = () => {}, messageSelected = () => {}, inspectSession = null) {
+export function createConversationGraph(host, inspect, selected = () => {}, liveChanged = () => {}, messageSelected = () => {}, inspectSession = null, mountReply = () => () => {}) {
   const document = host.ownerDocument, window = document.defaultView;
   const model = new ConversationGraphModel();
   const root = element(document, "div", "conversation-graph");
+  const stage = element(document, "div", "graph-stage");
   const viewport = element(document, "div", "graph-viewport");
   const canvas = element(document, "div", "graph-canvas");
   canvas.setAttribute("aria-hidden", "true");
-  const layer = element(document, "div", "graph-card-layer");
-  viewport.append(canvas, layer);
+  viewport.append(canvas);
+  stage.append(viewport);
   const empty = element(document, "p", "graph-empty muted");
   empty.setAttribute("role", "status");
   empty.hidden = true;
   const search = new GraphSearch(document, query => model.search(query), id => {
-    open(id);
-    cy.center(cy.getElementById(id));
-    inspector.recover();
+    navigateMessageNode(id);
   }, liveChanged);
-  root.append(search.root, empty, viewport);
+  root.append(search.root, empty, stage);
   host.append(root);
   const cy = cytoscape({ container: canvas, elements: [], layout: { name: "preset" }, style: graphStyle(window, host),
     minZoom: .08, maxZoom: 3, wheelSensitivity: .2, autoungrabify: true });
   let destroyed = false, fitted = false, focusAnchor = null;
+  const sidebar = new GraphSidebar(stage, (node, body) => {
+    if (node.kind === "message") return inspect(node.rawId, body);
+    if (node.kind === "session" && inspectSession) return inspectSession(node.rawId, body);
+    body.append(element(document, "h3", "", node.kind === "session" ? "Session unavailable" : "Missing referenced message"),
+      element(document, "code", "", node.rawId));
+    return () => {};
+  }, () => search.input.focus(), mountReply, node => {
+    if (node.kind === "session") highlight(node.rawId);
+    else {
+      cy.resize();
+      cy.center(cy.getElementById(node.id));
+    }
+  });
   const filter = new GraphFilter(document, () => applyVisibility());
   search.root.insertBefore(filter.root, search.root.lastChild);
   const applyVisibility = () => {
     const visible = model.visible(filter.select.value, focusAnchor);
     applyGraphVisibility(cy, visible);
-    if (inspector.card && !visible.has(inspector.card.id)) inspector.close();
+    if (sidebar.node && !visible.has(sidebar.node.id)) {
+      sidebar.clear();
+      messageSelected(undefined);
+    }
   };
   const highlight = (id, focus = true) => {
     const path = model.history(id);
@@ -126,18 +142,18 @@ export function createConversationGraph(host, inspect, selected = () => {}, live
     cy.edges().forEach(edge => {
       if (path.has(edge.target().id()) && (path.has(edge.source().id()) || edge.source().id() === sessionKey(id))) edge.addClass("history");
     });
-    if (focus) cy.fit(cy.elements(".history").not(".filtered"), 60);
+    if (focus) {
+      cy.resize(); // Read the canvas dimensions after the sidebar has taken its own layout space.
+      cy.fit(cy.elements(".history").not(".filtered"), 60);
+    }
   };
-  const inspector = new GraphInspector(layer, id => {
-    const node = cy.getElementById(id);
-    return node.empty() ? { x: 16, y: 16 } : node.renderedPosition();
-  }, inspect, id => { sessionNavigation.request(id); }, () => search.input.focus(), inspectSession);
   const open = id => {
     const node = model.nodes.get(id);
     if (!node) return;
     focusAnchor = id;
     if (node.kind !== "session") sessionNavigation.select(null);
     applyVisibility();
+    // A session reply advances that session through Chat; only explicit messages start unnamed branches.
     messageSelected(node.kind === "message" ? node.rawId : undefined);
     cy.elements().unselect();
     cy.getElementById(id).select();
@@ -145,31 +161,29 @@ export function createConversationGraph(host, inspect, selected = () => {}, live
       sessionNavigation.select(node.rawId);
       highlight(node.rawId, false);
     }
-    inspector.open(node);
+    sidebar.open(node);
+    cy.resize();
   };
   const sessionNavigation = new GraphSessionNavigation(
     id => model.sessions.has(id),
-    id => { open(sessionKey(id)); highlight(id); inspector.recover(); },
+    id => { open(sessionKey(id)); highlight(id); },
     selected
   );
-  let lastTouch = 0;
-  cy.on("tapstart", event => {
-    const original = event.originalEvent;
-    if (original?.pointerType === "touch" || original?.type?.startsWith("touch")) lastTouch = Date.now();
-  });
-  cy.on("mouseover mousemove", "node", event => {
-    const original = event.originalEvent;
-    if (original?.pointerType === "touch" || original?.type?.startsWith("touch") || original?.sourceCapabilities?.firesTouchEvents || Date.now() - lastTouch < 800) return;
-    const node = model.nodes.get(event.target.id());
-    if (node && !event.target.hasClass("filtered")) inspector.preview(node);
-  });
-  cy.on("mouseout", "node", event => inspector.leaveNode(event.target.id()));
-  const leaveCanvas = () => inspector.leaveNode(inspector.hoveredNode);
-  canvas.addEventListener("pointerleave", leaveCanvas);
+  const navigateMessageNode = id => {
+    if (destroyed || !model.nodes.has(id)) return;
+    open(id);
+    cy.center(cy.getElementById(id));
+  };
   cy.on("tap", "node", event => open(event.target.id()));
-  cy.on("tap", event => { if (event.target === cy) { inspector.close(); messageSelected(undefined); cy.elements().unselect(); } });
-  cy.on("pan zoom resize", () => { inspector.dismissPreview(); inspector.updatePosition(); });
-  const resize = new window.ResizeObserver(() => { cy.resize(); inspector.recover(); });
+  cy.on("tap", event => {
+    if (event.target === cy) {
+      sidebar.clear();
+      messageSelected(undefined);
+      sessionNavigation.select(null);
+      cy.elements().unselect();
+    }
+  });
+  const resize = new window.ResizeObserver(() => cy.resize());
   resize.observe(viewport);
   const theme = new window.MutationObserver(() => cy.style(graphStyle(window, host)));
   theme.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
@@ -181,15 +195,14 @@ export function createConversationGraph(host, inspect, selected = () => {}, live
     if (sessionNavigation.selected !== null) highlight(sessionNavigation.selected, false);
     else cy.elements().removeClass("history");
     search.update();
-    if (inspector.card) {
-      const node = model.nodes.get(inspector.card.id);
-      if (node) inspector.update(node);
-      else inspector.close();
+    if (sidebar.node) {
+      const node = model.nodes.get(sidebar.node.id);
+      if (node) sidebar.update(node);
+      else { sidebar.clear(); messageSelected(undefined); }
     }
     empty.hidden = snapshot.nodes.size > 0;
     empty.textContent = snapshot.nodes.size ? "" : "No stored messages or sessions.";
     if (!fitted && snapshot.nodes.size) { cy.resize(); cy.fit(undefined, 60); fitted = true; }
-    inspector.updatePosition();
     sessionNavigation.reconcile();
   };
   return {
@@ -198,13 +211,10 @@ export function createConversationGraph(host, inspect, selected = () => {}, live
       update(messages, [...model.sessions.values()]);
       const id = messageKey(head);
       if (!destroyed && head && model.nodes.get(id)?.kind === "message") {
-        focusAnchor = id;
-        sessionNavigation.select(null);
-        applyVisibility();
-        cy.elements().removeClass("history").unselect();
-        cy.getElementById(id).select();
+        navigateMessageNode(id);
       }
     },
+    navigateMessage(id) { navigateMessageNode(messageKey(id)); },
     navigateSession(id) {
       if (!destroyed) {
         cy.elements().removeClass("history").unselect();
@@ -217,8 +227,7 @@ export function createConversationGraph(host, inspect, selected = () => {}, live
       sessionNavigation.select(null);
       resize.disconnect();
       theme.disconnect();
-      canvas.removeEventListener("pointerleave", leaveCanvas);
-      inspector.destroy();
+      sidebar.destroy();
       cy.destroy();
       root.remove();
     }

@@ -528,6 +528,13 @@ final class OrchestratorLive[-R] private[orchestration] (
   override def setSessionArchived(id: SessionId, expectedRevision: Long, archived: Boolean): IO[YallmoError, Session] =
     storage.setSessionArchived(id, expectedRevision, archived).mapError(YallmoError.StorageFailed.apply)
 
+  override def moveSessionHead(
+      id: SessionId,
+      expectedHead: Option[MessageId],
+      head: MessageId
+  ): IO[YallmoError, Session] =
+    storage.compareAndSetSessionHead(id, expectedHead, Some(head)).mapError(YallmoError.StorageFailed.apply)
+
   override def loadSession(id: SessionId): IO[YallmoError, Session] =
     storage.loadSession(id).mapError(YallmoError.StorageFailed.apply)
 

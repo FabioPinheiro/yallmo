@@ -81,6 +81,40 @@ final class ConversationGraphModelSuite extends FunSuite {
     def ids: Set[MessageId] = model.state.now().snapshot.get.messages.map(_.id).toSet
   }
 
+  test("an acknowledged head move updates the graph and summaries even while Live is paused") {
+    val h = new Harness
+    h.start().baseline(messages = List(first, last), sessions = List(session("main", first, 1)))
+    h.flush()
+    h.model.setLive(false)
+    h.model.acceptSessionHead(SessionState(SessionId.unsafe("main"), Nil, 2, Some(last.id)))
+    assertEquals(h.model.state.now().snapshot.get.sessions.head.head, Some(MessageId.value(last.id)))
+    assertEquals(h.summaries.head.messageCount, 2L)
+    assertEquals(h.ids, Set(first.id, last.id))
+  }
+
+  test("local creation and Chat session snapshots update paused graphs without overwriting newer revisions") {
+    val h = new Harness
+    h.start().baseline(sessions = List(session("main", first, 2)))
+    h.flush()
+    h.model.setLive(false)
+    val newSession = SessionState(SessionId.unsafe("created"), Nil, 1, Some(first.id))
+    h.model.acceptCreatedSession(newSession)
+    assertEquals(h.model.state.now().snapshot.get.sessions.map(_.id).toSet, Set("main", "created"))
+    h.model.acceptSessionSnapshot(SessionSnapshot(SessionId.unsafe("main"), Nil, List(first, last)), 3)
+    assertEquals(
+      h.model.state.now().snapshot.get.sessions.find(_.id == "main").flatMap(_.head),
+      Some(MessageId.value(last.id))
+    )
+    h.model.acceptSessionSnapshot(SessionSnapshot(SessionId.unsafe("main"), Nil, List(first)), 2)
+    h.model.acceptCreatedSession(SessionState(SessionId.unsafe("main"), Nil, 1, Some(first.id)))
+    assertEquals(
+      h.model.state.now().snapshot.get.sessions.find(_.id == "main").flatMap(_.head),
+      Some(MessageId.value(last.id))
+    )
+    assertEquals(h.ids, Set(first.id, last.id))
+    assertEquals(h.feeds.size, 1)
+  }
+
   for complete <- List(false, true) do
     test(s"progressive refresh retains canonical sessions through message-only previews: complete=$complete") {
       val h = new Harness

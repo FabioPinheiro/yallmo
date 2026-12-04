@@ -83,7 +83,9 @@ private[webharness] final case class ChatState(
 /** A terminal reply from a successful local submission, not a transcript or history-loading event. */
 private[webharness] final case class CompletedChatReply(conversation: String, text: String)
 
-/** App-owned drafts and terminal bookkeeping; mounted Chat alone owns the scoped event feed. No authoring replay. */
+/** App-owned drafts and terminal bookkeeping; the mounted Chat or graph session composer owns the scoped event feed. No
+  * authoring replay.
+  */
 private[webharness] final class ChatModel(
     client: OrchestratorWSClient,
     notify: UiNotice => Unit = _ => (),
@@ -92,6 +94,9 @@ private[webharness] final class ChatModel(
   val state = Var(ChatState())
   val voiceInsertions = new EventBus[VoiceInsertion]
   val completedReplies = new EventBus[CompletedChatReply]
+
+  /** Canonical session-feed snapshots, including their process-local publication revision. */
+  val sessionSnapshots = new EventBus[(SessionSnapshot, Long)]
   private var initializedIdentity = Option.empty[AgentId]
   private var inventory = Option.empty[SessionInventoryFeed]
   private var summaryRevisions = Map.empty[SessionId, Long]
@@ -140,10 +145,11 @@ private[webharness] final class ChatModel(
     )
   }
 
-  def enter(visibleNow: Boolean = true): Unit = {
+  def enter(visibleNow: Boolean = true, refreshSessions: Boolean = true): Unit = {
     mounted = true
     visible = visibleNow
-    inventoryEnabled = true
+    inventoryEnabled = refreshSessions
+    if !refreshSessions then stopInventory()
     if connected then { refreshList(); attach() }
   }
   def leave(): Unit = { mounted = false; inventoryEnabled = false; stopInventory(); retire() }
@@ -196,6 +202,7 @@ private[webharness] final class ChatModel(
         }
         if !state.now().conversations(feedOwner).publicationPending then stopPublicationRead()
         value.snapshot.foreach { snapshot =>
+          sessionSnapshots.emit((snapshot, value.revision))
           mergeSummaries(
             List(
               EventSession(
@@ -219,7 +226,8 @@ private[webharness] final class ChatModel(
   private def edit(id: String)(f: ChatConversation => ChatConversation): Unit =
     state.update(s => s.copy(conversations = s.conversations.updated(id, f(s.conversations(id)))))
 
-  // Graph owns inventory while mounted, including when Live is paused. Defer Chat reads until it returns.
+  // Graph owns inventory while mounted, including when Live is paused. Its session composer may still own a scoped
+  // Chat feed, but must not start a second inventory feed.
   def configure(info: Initialize.Result, refreshSessions: Boolean = true): Unit = {
     val wasConnected = connected
     stopRecoveryRead()

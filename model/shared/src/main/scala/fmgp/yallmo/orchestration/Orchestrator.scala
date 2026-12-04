@@ -128,6 +128,14 @@ trait Orchestrator[-R] extends BlobOps {
     */
   def setSessionArchived(id: SessionId, expectedRevision: Long, archived: Boolean): IO[YallmoError, Session]
 
+  /** Moves a session to validated, already stored ancestry only if its current head still matches. Never retries or
+    * changes immutable messages, participants or descriptive info.
+    */
+  def moveSessionHead(id: SessionId, expectedHead: Option[MessageId], head: MessageId): IO[YallmoError, Session] = {
+    val _ = (id, expectedHead, head)
+    ZIO.fail(YallmoError.InvalidConfig("Session head updates unsupported"))
+  }
+
   def loadSession(id: SessionId): IO[YallmoError, Session]
 
   /** Adds a registered message author without changing the session ID or transcript. Idempotent. Fixed-membership

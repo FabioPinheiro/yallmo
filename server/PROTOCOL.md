@@ -23,7 +23,7 @@ one another, and turn/rename replies return metadata instead of transcripts. Reb
 `OrchestratorWSClient.connect` initializes once before returning; `capabilities` reads that cached result without another request.
 
 Viewer methods: `initialize`, `sessions.list`, `sessions.state`, `sessions.get`, `messages.list`, `messages.ancestors`, `agents.list`, `tools.list`, `skills.list`, `skills.read`, `agents.skills`, `skills.availability`, `blobs.list`, `blobs.read`, `events.subscribe`, `events.subscriptions`, `events.unsubscribe`.
-Operator additionally advertises `turn.submit`, the read-only `turn.recover`, `sessions.rename`, `branches.submit`, `agents.invoke`, `blobs.upload` and the read-only `diagnostics.request`, plus `providers.list`, `providers.login.start`, `providers.login.complete` and
+Operator additionally advertises `turn.submit`, the read-only `turn.recover`, `sessions.rename`, `sessions.moveHead`, `sessions.create`, `branches.submit`, `agents.invoke`, `blobs.upload` and the read-only `diagnostics.request`, plus `providers.list`, `providers.login.start`, `providers.login.complete` and
 `providers.login.cancel`. The implemented notification is `events.update` (only after subscribing).
 The server requires a configured backend; standalone startup requires `--config`. There is no viewer-only server mode.
 
@@ -71,6 +71,34 @@ appends a message, or resets provider continuation. It preserves goals, descript
 - A lost reply is uncertain. Read `sessions.state` before an explicit retry; clients never automatically replay the rename.
 
 General whole-info replacement and archive controls remain in-process Orchestrator APIs, not additional RPC methods.
+
+## Session head updates
+
+`sessions.moveHead` is Operator-only and moves an existing session to an already stored message’s complete ancestry.
+Named parameters are `{sessionId, expectedHead, head}`. `expectedHead` must be explicitly present: a message ID for a
+nonempty session, or `null` for an empty session. `head` is the target message ID, never a partial transcript.
+
+- Storage atomically compares the current head and validates the target ancestry before replacing the pointer.
+- A stale head returns Conflict. Missing, invalid or cyclic target ancestry returns Rejected; the session is unchanged.
+- The operation never executes an agent or rewrites messages. Participants, metadata, titles, other sessions and original
+  branches are retained. The metadata revision is independent of head changes.
+- Result is `SessionState`; existing event feeds also publish the changed pointer.
+- There is no automatic retry. On a conflict or lost response, read `sessions.state`, retain the target draft, and ask
+  the user to review before another explicit update. It uses the same trusted-Operator policy as other session edits.
+
+## Create a session at a message
+
+`sessions.create` is Operator-only. Parameters are `{name: SessionId, head: MessageId}`. The client captures a fresh,
+explicit session ID before sending so a lost response can be investigated with `sessions.state` using that same ID.
+
+- The head must already exist. Creation does not run inference, copy messages, or move any existing session.
+- The new session points to the selected message's complete ancestry; its initial participant is the authenticated
+  creator's website actor. Normal Chat submission adds its author and contributing agents as needed.
+- Existing names return Conflict without changing their sessions; an unknown message returns NotFound before creation.
+- The result is `SessionState`. Existing event feeds publish the new session.
+- Creating the empty session and assigning its head are separate storage operations. A storage failure can leave an
+  empty session at the captured name. On an uncertain failure or lost response, inspect that name before any new
+  explicit creation; never automatically replay the mutation.
 
 ## Framing and bounds
 
@@ -324,6 +352,8 @@ watch, or persistence-format migration. Direct external-process writes are outsi
 | `sessions.get` | `{sessionId: SessionId}` | `SessionSnapshot` (may defer large history) |
 | `sessions.state` | `{sessionId: SessionId}` | `SessionState` (metadata/head only) |
 | `sessions.rename` | `{sessionId, expectedRevision, title: String or null}` | `SessionState` |
+| `sessions.moveHead` | `{sessionId, expectedHead: MessageId or null, head: MessageId}` | `SessionState` |
+| `sessions.create` | `{name: SessionId, head: MessageId}` | `SessionState` |
 | `messages.ancestors` | `{head, stopBefore?, maxMessages?, maxBytes?}` | `{messages, next?}` (bounded immutable page) |
 | `messages.list` | `{}` | `[MessageSnapshot]` (headers; legacy unpaged) |
 | `messages.read` | `{id: MessageId, offset?: Int}` | `{header: MessageSnapshot, offset, text, total, eof}` |
@@ -367,7 +397,11 @@ Collections encode as arrays. Protocol-local codecs do not alter storage formats
 - `SessionInfo = {title?: String, parentSessionId?: SessionId, goals?: String, status?: String}`.
   Status is descriptive text, not an execution state or archive flag; parent lineage is fixed at creation.
 - `MessageSnapshot = {id: MessageId, agentId: AgentId, parentId?: MessageId, timestamp: String, role: String,
-  content?: String, blobIds: [BlobId], toolName?: String, executionEnvironment?: String}`.
+  content?: String, blobIds: [BlobId], toolName?: String, executionEnvironment?: String, loadedSkills?: [String]}`.
+  `loadedSkills` contains the sorted canonical skill/section references introduced by a successful skill-load result
+  in this message (empty for other payloads). Headers and live events include references, never skill contents.
+  Clients can deduplicate these references along a selected message's ancestry to display its loaded-skills list;
+  this is not the server catalog or a guarantee about skills retained after context compaction.
 - `ApplicationError = {code: String, message: String}` with safe display text, never provider errors, credentials,
   filesystem paths or stacks. Transcript/tool text may itself contain sensitive material.
 
@@ -616,7 +650,7 @@ exactly-once tool execution. Inspect `messages.list` after uncertain outcomes; n
 
 ## Submission, continuation and failure semantics
 
-`turn.submit` is the session-authoring operation; `branches.submit` authors an unnamed, sessionless branch. There is no `sessions.create` endpoint.
+`turn.submit` appends to a session (or creates a new one with its first prompt); `branches.submit` authors an unnamed, sessionless branch. `sessions.create` creates only a new session pointer at an existing message, without authoring messages or executing an agent.
 The caller explicitly selects `{kind: "new", name?: SessionId}` or `{kind: "existing", sessionId: SessionId}`.
 New validates ownership, recipient configuration/capabilities and parameters before allocating a session, then submits
 its first prompt in that same application-owned operation. Generated IDs use `main-<UUID>`; names are safe IDs, not

@@ -219,7 +219,7 @@ export class ConversationGraphModel {
     }
   }
 
-  // Current = ancestry plus all descendants. Siblings also includes the closest split's alternative subtrees.
+  // Current = ancestry plus all descendants. Siblings retains alternatives at every ancestral split.
   visible(mode, anchor) {
     if (mode === "all" || !anchor || !this.nodes.has(anchor)) return new Set(this.nodes.keys());
     const selected = this.nodes.get(anchor);
@@ -238,9 +238,8 @@ export class ConversationGraphModel {
       if (!children.has(parent)) children.set(parent, []);
       children.get(parent).push(node.id);
     }
-    const fork = mode === "siblings" ? [...path].find(key => (children.get(key)?.length ?? 0) > 1) : null;
-    const start = fork ?? head;
-    const pending = start ? [start] : [];
+    // Traverse from every ancestor so a newer fork never hides alternatives from an earlier one.
+    const pending = mode === "siblings" ? [...path] : head ? [head] : [];
     const visited = new Set();
     while (pending.length) {
       const key = pending.pop();

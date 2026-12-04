@@ -61,12 +61,17 @@ fills the remaining space between its controls and composer; typing stays visibl
 Graph reuses columns after short forks finish, reserving node/label space and ancestry-edge intervals. Existing message
 coordinates never move on append, refresh or filtering; session markers remain distinct below their heads. A bounded
 elbow router allows crossings/dotted fallback edges on pathological dense fixed layouts, rather than moving old nodes.
-Mouse hover opens a passive safe inspector without changing selection/composer/focus. It stays over node/card or while
-focused inside; leaving both dismisses it. Click/tap makes the single draggable inspector persistent; unrelated hover
-cannot replace it. Outside click or Escape dismisses it. Touch uses tap, not hover.
-The quiet toolbar has search, **Branches** (All / Current / Current + siblings) and a default-on **Live** checkbox.
-Current shows focused ancestry and every descendant of the selected node; Current + siblings also adds the subtree of
-its nearest ancestral split (including self), excluding remote cousins/unrelated roots. Before selection everything is visible. Search always finds global
+Click/tap opens details and replies in a resizable sidebar beside the graph viewport, not over the canvas. Resizing
+changes the available graph width without moving message coordinates or automatically refitting the graph. Explicit
+history focus and message navigation use the actual canvas dimensions. Narrow layouts stack details below the graph
+so neither pane covers the other.
+Both message and session details show **Loaded skills**, derived from the selected message or session head’s ancestry.
+The list is sorted and deduplicated, preserves section references, and updates when the head or available ancestry
+changes. It uses message-header metadata, not the available-skills catalog or extra message-body downloads.
+The quiet toolbar has search, **Branches** (All / Current / Current + fork) and a default-on **Live** checkbox.
+Current shows focused ancestry and every descendant of the selected node; Current + fork keeps alternative branches at
+all ancestral splits, including their descendants and session markers. Selecting a newer fork never hides earlier forks;
+unrelated conversation roots remain excluded. Before selection everything is visible. Search always finds global
 inventory and reveals hidden results; All restores all nodes at their original coordinates. Filters never change drafts,
 submit parents or storage. There is no permanent node list or extra refresh/fit/zoom/pin/close toolbar.
 Graph uses `events.subscribe` / `events.update` on the shared WebSocket while Live is on, mounted, connected and visible,

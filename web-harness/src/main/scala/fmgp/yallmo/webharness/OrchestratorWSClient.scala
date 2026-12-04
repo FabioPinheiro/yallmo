@@ -157,6 +157,8 @@ final class OrchestratorWSClient private[webharness] (
 
   def sessionState(id: SessionId): Future[SessionState] = request(SessionsState.method, SessionsState.Params(id))
   def renameSession(params: SessionsRename.Params): Future[SessionState] = request(SessionsRename.method, params)
+  def moveSessionHead(params: SessionsMoveHead.Params): Future[SessionState] = request(SessionsMoveHead.method, params)
+  def createSession(params: SessionsCreate.Params): Future[SessionState] = request(SessionsCreate.method, params)
 
   /** Read immutable pages from one captured head; later session pointer changes cannot mix snapshots. */
   private def history(head: MessageId, cancelled: () => Boolean = () => false): Future[Seq[MessageSnapshot]] = {

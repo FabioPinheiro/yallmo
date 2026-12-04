@@ -558,8 +558,14 @@ final class ServerApplicationSuite extends FunSuite {
           connection
         )
         result = response.get.fromJson[JsonRpc.Success[Initialize.Result]].toOption.get.result
-        failures <- ZIO.foreach(List("sessions.create", "runs.cancel", "commands.get")) { method =>
-          rpc.handle(JsonRpc.Request(Json.Str(method), method, Empty()).toJson, connection)
+        failures <- ZIO.foreach(
+          List(
+            "sessions.create" -> ErrorCode.Forbidden,
+            "runs.cancel" -> JsonRpc.Error.MethodNotFound.code,
+            "commands.get" -> JsonRpc.Error.MethodNotFound.code
+          )
+        ) { case (method, expected) =>
+          rpc.handle(JsonRpc.Request(Json.Str(method), method, Empty()).toJson, connection).map(_ -> expected)
         }
         sessions <- application.application.master.listSessions
         messages <- application.application.master.listMessages
@@ -592,9 +598,9 @@ final class ServerApplicationSuite extends FunSuite {
         assertEquals(result.methods.size, 19)
         assertEquals(result.notifications, List(EventsUpdate.method))
         assertEquals(result.identity.role, Role.Viewer)
-        failures.foreach(reply =>
-          assertEquals(reply.get.fromJson[JsonRpc.Failure].toOption.get.error, JsonRpc.Error.MethodNotFound)
-        )
+        failures.foreach { case (reply, expected) =>
+          assertEquals(reply.get.fromJson[JsonRpc.Failure].toOption.get.error.code, expected)
+        }
         assertEquals(sessions, Chunk.empty)
         assertEquals(messages, Chunk.empty)
         assert(!calls.exists(_.contains("execute")))

@@ -29,6 +29,18 @@ trait OrchestratorClient {
     ZIO.fail(OrchestratorClient.Error.Remote(JsonRpc.Error.MethodNotFound))
   }
 
+  /** Optional checked move to an existing message, without executing an agent or rewriting history. */
+  def moveSessionHead(params: SessionsMoveHead.Params): IO[OrchestratorClient.Error, SessionState] = {
+    val _ = params
+    ZIO.fail(OrchestratorClient.Error.Remote(JsonRpc.Error.MethodNotFound))
+  }
+
+  /** Creates a session pointer at an existing message, without inference or transcript changes. */
+  def createSession(params: SessionsCreate.Params): IO[OrchestratorClient.Error, SessionState] = {
+    val _ = params
+    ZIO.fail(OrchestratorClient.Error.Remote(JsonRpc.Error.MethodNotFound))
+  }
+
   def submitBranch(params: BranchesSubmit.Params): IO[OrchestratorClient.Error, BranchOutcome] = {
     val _ = params
     ZIO.fail(OrchestratorClient.Error.Remote(JsonRpc.Error.MethodNotFound))

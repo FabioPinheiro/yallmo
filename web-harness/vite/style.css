@@ -418,7 +418,7 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
 .provider-login label { display: grid; gap: .4rem; margin: 1rem 0; }
 .provider-callback { width: 100%; box-sizing: border-box; }
 
-/* Canvas and inspector shells share one viewport coordinate system. */
+/* Shared graph viewport and resizable information sidebar. */
 .graph-host, .conversation-graph { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 .graph-toolbar { gap: .5rem; flex-wrap: wrap; }
 .graph-empty { margin: .6rem 1.2rem; flex-shrink: 0; }
@@ -426,16 +426,45 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
 .graph-filter, .graph-live { display: flex; align-items: center; gap: .35rem; font-size: .85rem; }
 .graph-filter select { min-width: 0; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--control-border); border-radius: 6px; padding: .5rem; }
 .graph-live { white-space: nowrap; cursor: pointer; }
-.graph-viewport { position: relative; flex: 1; min-height: 0; overflow: clip; background: var(--background); }
-.graph-canvas, .graph-card-layer { position: absolute; inset: 0; }
-/* Unlike hidden, clip forbids focus/scrollIntoView from scrolling the card coordinate plane. */
-.graph-card-layer { pointer-events: none; overflow: clip; }
-.graph-inspector { position: absolute; pointer-events: auto; width: min(440px, calc(100% - 16px)); max-height: calc(100% - 24px); display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--control-border); border-radius: 10px; box-shadow: 0 8px 30px var(--modal-shadow); overflow: hidden; }
-.graph-drag-handle { cursor: move; touch-action: none; height: .6rem; flex-shrink: 0; background: var(--surface-sidebar); }
-.graph-inspector-body { overflow: auto; padding: .75rem; overflow-wrap: anywhere; }
-.graph-inspector-body .message { margin: 0; padding: .5rem; }
-.graph-inspector-body .message-meta { flex-wrap: wrap; }
-.graph-inspector-body code { overflow-wrap: anywhere; }
+.graph-stage { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: clip; }
+.graph-stage.is-stacked { flex-direction: column; }
+.graph-viewport { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: clip; background: var(--background); }
+.graph-canvas { position: absolute; inset: 0; }
+/* Details own layout space beside the canvas; narrow stages stack the panes instead of overlapping them. */
+.graph-message-sidebar { position: relative; flex: 0 0 auto; min-width: 0; min-height: 0; width: min(var(--graph-info-width, 560px), 100%); box-sizing: border-box; padding-left: 16px; display: none; flex-direction: column; background: var(--surface); border-left: 1px solid var(--control-border); }
+.graph-message-sidebar.is-open { display: flex; animation: graph-sidebar-enter .16s ease-out; }
+.graph-stage.is-stacked .graph-message-sidebar { align-self: flex-end; height: 60%; max-height: 60%; border-top: 1px solid var(--control-border); }
+@keyframes graph-sidebar-enter {
+  from { opacity: 0; transform: translateX(24px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.graph-info-resize { position: absolute; inset: 0 auto 0 0; width: 24px; cursor: ew-resize; touch-action: pan-y; }
+.graph-info-resize::after { content: ""; position: absolute; left: 9px; top: calc(50% - 24px); width: 3px; height: 48px; border-radius: 2px; background: var(--control-border); }
+.graph-info-resize:hover::after, .graph-info-resize:focus-visible::after, .is-resizing .graph-info-resize::after { background: var(--accent); }
+.graph-info-resize:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.graph-message-sidebar.is-resizing { user-select: none; }
+.graph-info-heading { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .75rem; border-bottom: 1px solid var(--border); }
+.graph-info-heading h2 { flex: 1; min-width: 0; margin: 0; font-size: 1rem; }
+.graph-info-actions { display: flex; flex-shrink: 0; align-items: center; gap: .5rem; }
+.graph-info-actions button { min-height: 24px; padding: .35rem .6rem; font-size: .85rem; }
+.graph-info-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: .75rem; overflow-wrap: anywhere; }
+.graph-info-body .message { margin: .75rem 0 0; padding: .5rem; }
+.graph-info-body .message-meta { flex-wrap: wrap; }
+.graph-message-info dl, .graph-session-metadata { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: .55rem .75rem; margin: 0; font-size: .85rem; }
+.graph-message-info dt, .graph-session-metadata dt { font-weight: 600; }
+.graph-message-info code, .graph-session-metadata code { display: inline; margin: 0; }
+.graph-message-info dd, .graph-session-metadata dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.graph-message-info h3 { margin-bottom: .4rem; }
+.graph-relations-heading { display: flex; align-items: center; gap: .65rem; margin: 1rem 0 .4rem; }
+.graph-relations-heading h3 { min-width: 0; margin: 0; }
+.graph-relations-heading button { flex-shrink: 0; padding: .35rem .6rem; font-size: .85rem; }
+.graph-message-info .muted { font-size: .85rem; }
+.graph-message-info ul, .graph-loaded-skills ul { padding-left: 1.25rem; }
+.graph-loaded-skills h3 { margin-bottom: .4rem; }
+.graph-loaded-skills code { display: inline; margin: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .graph-message-sidebar.is-open { animation: none; }
+}
 .graph-session-details .conversation-title-display { align-items: flex-start; }
 .graph-session-details .conversation-title-display h2 { flex: 1; margin: 0; font-size: 1rem; }
 .graph-session-details .conversation-title-form { margin-bottom: .75rem; }
@@ -450,7 +479,6 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
   .graph-filter select { flex: 1; }
 }
 
-.graph-composer-parent { font-weight: 600; margin-bottom: .5rem; overflow-wrap: anywhere; }
 .graph-composer p { margin: .4rem 0 0; }
 
 /* Public login screen; credentials never enter the authenticated application model. */
@@ -458,3 +486,12 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
 .login label { display: grid; gap: .4rem; }
 .login input { width: 100%; font: inherit; padding: .7rem; color: var(--text); background: var(--background); border: 1px solid var(--control-border); border-radius: 7px; }
 .login-error { margin: 1rem; color: var(--error-text); }
+
+.graph-message-link { padding: 0; min-height: 24px; border: 0; background: transparent; color: var(--accent); text-align: left; text-decoration: underline; overflow-wrap: anywhere; max-width: 100%; }
+.graph-message-sessions a { display: inline-block; min-height: 24px; overflow-wrap: anywhere; }
+.graph-session-head-editor { display: grid; gap: .6rem; margin-top: 1rem; }
+.graph-session-head-editor select { width: 100%; min-width: 0; padding: .5rem; color: var(--text); background: var(--surface); border: 1px solid var(--control-border); border-radius: 6px; }
+.graph-session-head-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+.graph-sidebar-reply { flex-shrink: 0; max-height: 45%; overflow-y: auto; }
+.graph-sidebar-reply .graph-composer { max-height: none; padding: .75rem; }
+.graph-sidebar-reply h3 { margin: 0 0 .5rem; font-size: 1rem; }

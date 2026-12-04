@@ -1,23 +1,19 @@
 package fmgp.yallmo.webharness
 
 import com.raquo.laminar.api.L.*
-import fmgp.yallmo.model.{AgentId, MessageId}
+import fmgp.yallmo.model.AgentId
 
 private[webharness] object GraphBranchView {
   def apply(model: GraphBranchModel, agent: Signal[Option[AgentId]], busy: Signal[Boolean]): HtmlElement = {
     val blocked = model.state.signal.combineWith(agent, busy).map(_ => model.blockedReason)
     div(
       cls := "composer graph-composer",
-      div(
-        cls := "graph-composer-parent",
-        hidden <-- model.state.signal.map(_.parent.isEmpty),
-        child.text <-- model.state.signal
-          .map(_.parent.fold("")(id => s"Reply from ${MessageId.value(id).takeRight(12)}")),
-        title <-- model.state.signal.map(_.parent.fold("")(MessageId.value))
+      hidden <-- model.state.signal.map(s =>
+        s.parent.isEmpty && s.pending.isEmpty && !s.reviewRequired && s.notice.isEmpty
       ),
       textArea(
         idAttr := "graph-composer",
-        aria.label := "Unnamed branch message",
+        aria.label := "Reply message",
         placeholder := "Message…",
         rows := 3,
         value <-- model.state.signal.map(_.draft),
@@ -43,7 +39,7 @@ private[webharness] object GraphBranchView {
           cls := "composer-buttons",
           button(
             typ := "button",
-            "Send",
+            "Send reply",
             title <-- blocked.map(_.getOrElse("")),
             disabled <-- blocked.map(_.nonEmpty),
             onClick --> (_ => model.send())

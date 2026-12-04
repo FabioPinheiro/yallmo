@@ -96,6 +96,26 @@ object App {
       () => client.connectionVersion
     )
     val branchBusy = branch.state.signal.map(_.pending.nonEmpty).distinct
+    val headUpdates = new EventBus[SessionState]
+    val heads = new GraphSessionHeadModel(
+      client.moveSessionHead,
+      client.sessionState,
+      () => client.connectionVersion,
+      () =>
+        chat.state.now().pending.nonEmpty || chat.state.now().voiceBusy || scalamode.state
+          .now()
+          .pending || branch.state.now().pending.nonEmpty,
+      headUpdates.emit
+    )
+    val sessionCreations = new GraphSessionCreateModel(
+      client.createSession,
+      () => client.connectionVersion,
+      () =>
+        chat.state.now().pending.nonEmpty || chat.state.now().voiceBusy ||
+          scalamode.state
+            .now()
+            .pending || branch.state.now().pending.nonEmpty || heads.drafts.now().values.exists(_.saving)
+    )
     val voice = new VoiceModel(
       chat,
       VoiceRecorder.browser,
@@ -131,6 +151,8 @@ object App {
         val graphOwnsInventory = route.now() == ViewRoute.Graph
         chat.configure(info, refreshSessions = !graphOwnsInventory)
         titles.configure(info)
+        heads.configure(info)
+        sessionCreations.configure(info)
         scalamode.configure(info)
         branch.configure(info)
         voice.configure(info)
@@ -164,6 +186,8 @@ object App {
       connected.set(false)
       speech.stop()
       titles.disable()
+      heads.disable()
+      sessionCreations.disable()
       chat.disable()
       voice.disable()
       liveVoice.disable()
@@ -297,6 +321,8 @@ object App {
           liveVoice.disable()
           chat.disable()
           titles.disable()
+          heads.disable()
+          sessionCreations.disable()
           providers.disable()
           skills.suspend(clear = true)
           scalamode.disable()
@@ -416,6 +442,8 @@ object App {
                   graphNavigation.events,
                   graphSession.set,
                   branch,
+                  chat,
+                  sessionCreations,
                   selectedAgent,
                   connected.signal,
                   chat.updateSummaries,
@@ -424,6 +452,8 @@ object App {
                     .combineWith(scalamode.state.signal.map(_.pending))
                     .map(_ || _),
                   titles,
+                  heads,
+                  headUpdates.events,
                   titleUpdates.events,
                   graphTitleEditing.events,
                   getMessage
@@ -538,7 +568,8 @@ object App {
       client: OrchestratorWSClient,
       speech: MessageSpeech,
       pending: Signal[Boolean] = Val(false),
-      getMessage: Option[MessageId => Future[MessageSnapshot]] = None
+      getMessage: Option[MessageId => Future[MessageSnapshot]] = None,
+      showIdentity: Boolean = true
   ): HtmlElement = {
     val loaded = Var(Option.empty[MessageSnapshot])
     val message = updates.combineWith(loaded.signal).map { (header, full) => full.getOrElse(header) }
@@ -585,15 +616,17 @@ object App {
           title := "UTC",
           child.text <-- message.map(value => MessageText.formatTimestamp(value.timestamp))
         ),
-        detailsTag(
-          cls := "message-identity",
-          summaryTag("Message identity"),
-          div(
-            cls := "message-identity-panel",
-            code(child.text <-- message.map(value => s"ID: ${value.id}")),
-            code(child.text <-- message.map(value => s"Parent: ${value.parentId.getOrElse("(root)")}"))
+        if showIdentity then
+          detailsTag(
+            cls := "message-identity",
+            summaryTag("Message identity"),
+            div(
+              cls := "message-identity-panel",
+              code(child.text <-- message.map(value => s"ID: ${value.id}")),
+              code(child.text <-- message.map(value => s"Parent: ${value.parentId.getOrElse("(root)")}"))
+            )
           )
-        ),
+        else emptyNode,
         span(role := "status", hidden <-- pending.map(!_), "Pending publication"),
         speech.buttonFor(message.map(_.content.getOrElse("")))
       ),

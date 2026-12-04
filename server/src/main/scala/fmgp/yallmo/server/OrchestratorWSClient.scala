@@ -62,6 +62,12 @@ final class OrchestratorWSClient private (
   override def renameSession(params: SessionsRename.Params): IO[Error, SessionState] =
     request(SessionsRename.method, params)
 
+  override def moveSessionHead(params: SessionsMoveHead.Params): IO[Error, SessionState] =
+    request(SessionsMoveHead.method, params)
+
+  override def createSession(params: SessionsCreate.Params): IO[Error, SessionState] =
+    request(SessionsCreate.method, params)
+
   override def submitBranch(params: BranchesSubmit.Params): IO[Error, BranchOutcome] =
     request(BranchesSubmit.method, params)
 

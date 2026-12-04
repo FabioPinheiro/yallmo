@@ -60,6 +60,52 @@ private[webharness] final class ConversationGraphModel(
       )
     if state.now().snapshot.nonEmpty then publish()
   }
+
+  /** Apply our acknowledged pointer edit even while Live is paused. Stream revisions remain stream-owned. */
+  def acceptSessionHead(snapshot: SessionState): Unit = if enabled then {
+    sessions.get(snapshot.id.value).foreach { session =>
+      sessions += snapshot.id.value -> session.copy(
+        head = snapshot.head,
+        messageCount = snapshot.messageCount,
+        agentIds = snapshot.agentIds,
+        error = None
+      )
+      acceptTitleInfo(snapshot)
+    }
+  }
+
+  /** A locally acknowledged creation can appear while Live is paused. Never overwrite a newer stream observation. */
+  def acceptCreatedSession(snapshot: SessionState): Unit = if enabled then {
+    if !sessions.contains(snapshot.id.value) then {
+      sessions += snapshot.id.value -> PublishedSession(
+        snapshot.id,
+        snapshot.agentIds,
+        snapshot.messageCount,
+        snapshot.head,
+        0L,
+        meta = snapshot.meta,
+        info = snapshot.info
+      )
+      publish()
+    }
+  }
+
+  /** Reuse Chat's canonical feed for local session replies, even while the all-session graph feed is paused. */
+  def acceptSessionSnapshot(snapshot: SessionSnapshot, revision: Long): Unit = if enabled then {
+    confirmed ++= snapshot.messages.map(message => message.id -> message)
+    if sessions.get(snapshot.id.value).forall(_.revision <= revision) then
+      sessions += snapshot.id.value -> PublishedSession(
+        snapshot.id,
+        snapshot.agentIds,
+        snapshot.messages.size.toLong,
+        snapshot.messages.lastOption.map(_.id),
+        revision,
+        meta = snapshot.meta,
+        info = snapshot.info
+      )
+    publish()
+  }
+
   private def eligible: Boolean = enabled && live && connected() && visible()
 
   def isConfirmed(id: MessageId): Boolean = confirmed.contains(id)

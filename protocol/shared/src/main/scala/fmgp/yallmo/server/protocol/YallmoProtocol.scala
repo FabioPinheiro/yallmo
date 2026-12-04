@@ -50,7 +50,8 @@ object YallmoProtocol {
       content: Option[String],
       blobIds: Chunk[BlobId],
       toolName: Option[FunctionKey] = None,
-      executionEnvironment: Option[ScalaExecutionEnvironment] = None
+      executionEnvironment: Option[ScalaExecutionEnvironment] = None,
+      loadedSkills: Chunk[fmgp.yallmo.skill.SkillRef] = Chunk.empty
   ) derives JsonCodec
 
   object MessageSnapshot {
@@ -63,7 +64,8 @@ object YallmoProtocol {
       message.content,
       message.blobIds,
       message.toolName,
-      message.executionEnvironment
+      message.executionEnvironment,
+      message.loadedSkills
     )
 
     def from(message: Message): MessageSnapshot = from(EventMessage.from(message))
@@ -474,6 +476,26 @@ object YallmoProtocol {
         expectedRevision: Long,
         @jsonExplicitNull title: Option[String]
     ) derives JsonCodec
+    type Result = SessionState
+  }
+
+  /** Operator-only compare-and-set of a session pointer to an existing message. No messages are rewritten. */
+  object SessionsMoveHead {
+    val method: String = "sessions.moveHead"
+    @jsonNoExtraFields
+    final case class Params(
+        sessionId: SessionId,
+        @jsonExplicitNull expectedHead: Option[MessageId],
+        head: MessageId
+    ) derives JsonCodec
+    type Result = SessionState
+  }
+
+  /** Creates a new named session at an existing message, without executing an agent or copying messages. */
+  object SessionsCreate {
+    val method = "sessions.create"
+    @jsonNoExtraFields
+    final case class Params(name: SessionId, head: MessageId) derives JsonCodec
     type Result = SessionState
   }
 

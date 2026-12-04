@@ -238,7 +238,7 @@ final class ServerSubmissionSuite extends FunSuite {
             Chunk(human, UserId.websiteAgent(UserId(AgentId.value(human).stripPrefix("user-"))))
           )
         )
-        assertEquals(info.get.methods.size, 31)
+        assertEquals(info.get.methods.size, 33)
         assertEquals(info.get.configuredAgentIds, Some(Chunk(first, second)))
         assertEquals(count, 1)
         assertEquals(stored.messages.map(_.agentId), Chunk(human, first))
@@ -741,11 +741,13 @@ final class ServerSubmissionSuite extends FunSuite {
       } yield {
         val info = decode[JsonRpc.Success[Initialize.Result]](response.get).result
         assertEquals(
-          info.methods.takeRight(12),
+          info.methods.takeRight(14),
           List(
             TurnSubmit.method,
             TurnRecover.method,
             SessionsRename.method,
+            SessionsMoveHead.method,
+            SessionsCreate.method,
             BranchesSubmit.method,
             DiagnosticsRequest.method,
             BlobsUpload.method,
@@ -909,11 +911,13 @@ final class ServerSubmissionSuite extends FunSuite {
           )
         )
         assertEquals(
-          info.methods.takeRight(12),
+          info.methods.takeRight(14),
           List(
             TurnSubmit.method,
             TurnRecover.method,
             SessionsRename.method,
+            SessionsMoveHead.method,
+            SessionsCreate.method,
             BranchesSubmit.method,
             DiagnosticsRequest.method,
             BlobsUpload.method,
@@ -2017,7 +2021,7 @@ final class ServerSubmissionSuite extends FunSuite {
     })
   }
 
-  test("generated New submissions each execute once and sessions.create is no longer advertised or handled") {
+  test("generated New submissions each execute once and standalone session creation requires an existing head") {
     run(ZIO.scoped {
       for {
         calls <- Ref.make(0)
@@ -2035,8 +2039,8 @@ final class ServerSubmissionSuite extends FunSuite {
         assertEquals(outcomes.map(_.asInstanceOf[TurnOutcome.Succeeded].session.id).toSet.size, 2)
         assertEquals(sessions.size, 2)
         assertEquals(count, 2)
-        assert(!decode[JsonRpc.Success[Initialize.Result]](initialized).result.methods.contains("sessions.create"))
-        assertEquals(decode[JsonRpc.Failure](removed.get).error, JsonRpc.Error.MethodNotFound)
+        assert(decode[JsonRpc.Success[Initialize.Result]](initialized).result.methods.contains(SessionsCreate.method))
+        assertEquals(decode[JsonRpc.Failure](removed.get).error, JsonRpc.Error.InvalidParams)
       }
     })
   }

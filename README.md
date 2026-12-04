@@ -26,7 +26,7 @@ The first version of Yallmo extracted the LLM and TTS logic from my ASAR applica
 
 Yallmo is now a personal laboratory for learning how to manage context and knowledge in AI-agent systems, and how to orchestrate agent loops.
 
-- Optimize for small context windows!
+- Optimize for short/small context windows!
 - Keep the codebase clean and maintainable. AI will be the dog saying everything is fine when the house is burning down in the background.
   - The goal is not to review all the code or even understand it exactly, but it should not be burning.
   - Don't overtest, and have a plan to review and delete tests. No point in spending tokens to keep useless and duplicate tests.
@@ -35,7 +35,7 @@ Yallmo is now a personal laboratory for learning how to manage context and knowl
 - Orchestrating across multiple providers, including local ones.
 - Defining code and architectural ownership between humans and agents.
   - as a developer, I want to be able to work on different levels of abstraction on different parts of the code.
-- Capturing intent, requirements, and assumptions.
+  - Capturing intent, requirements, and assumptions.
 - Reviewing, measuring, and inspecting agent flows.
   - Like spans between agents, iterations and tasks/flows.
   - Tasks fail in the first interaction many times because of the same reason. We should be able to analyze and detect those deficient. 
@@ -44,8 +44,6 @@ Yallmo is now a personal laboratory for learning how to manage context and knowl
 - Research
   - What is a Durable Agent harness
     - [Pi.dev Durable](https://earendil.com/posts/pi-durable/)
-  - UTCP vs MCP - what are the pros and cons?
-  - UCP
 
 The project aims to keep the important boundaries small and explicit: transcripts, providers, capabilities, approval, orchestration, and storage. It is exploratory software; APIs and experiments may change.
 

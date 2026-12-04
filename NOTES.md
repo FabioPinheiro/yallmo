@@ -57,3 +57,35 @@ YALLMO
     - Feature priorities
     - production code vs test code
     - ownership
+
+## Track knowledge
+
+- [x] Track the skills already injected in the context.
+- Track each user architecture knowledge/review/question.
+- Knowledge maybe be dynamic and change through time.
+  - Track user knowledge decrease if the architecture change and its not review by the user.
+
+## Usege & limit dashboard
+
+Create a dashboard on the provider page
+
+## !@#$
+- ! - Code execution
+- @ - place files ref ? URL?
+- # - PR? Sessions?
+- $ - Env ? SSH?
+- / - commands and skills
+How do I escape?
+Past should automatically escape
+what about 
+ - URLs; 
+ - SSH target destinations;
+ - Yalmo: 
+   - sessions
+   - plans/Tasks
+
+## AI flow Design patterns
+- /btw
+- steer message
+- fork (pi-tree)
+- compact

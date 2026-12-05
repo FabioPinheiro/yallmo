@@ -83,9 +83,3 @@ what about
  - Yalmo: 
    - sessions
    - plans/Tasks
-
-## AI flow Design patterns
-- /btw
-- steer message
-- fork (pi-tree)
-- compact

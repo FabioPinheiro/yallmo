@@ -16,6 +16,7 @@ Inspect project first: Scala/build versions, modules, dependencies, formatter/li
 - `references/08-build-tooling-formatting.md`
 - `references/09-scala-3-macros.md` — load for Scala 3 inline/quoted macros, reflection, `derives`, `Mirror`, or macro-backed DSLs.
 - `checklists/review-checklist.md`
+- `my-notes.md`
 
 Rules:
 - Make small, type-safe, readable changes.

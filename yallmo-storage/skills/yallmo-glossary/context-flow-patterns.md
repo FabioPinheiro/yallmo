@@ -7,25 +7,31 @@ AI context-flow patterns are reusable ways to decide what information reaches an
 ## List of Context flow patterns
 - [x] Single turn
 - [x] Multi-turn conversation
-  - [x] Agentic multi-turn
+  - [x] Agentic loop
 - [x] Fork
-  - [ ] By the way (Claude Code `/btw`)
+  - [x] By the way (Claude Code `/btw`)
   - [ ] Edit and resubmit
 - [ ] Regenerate
 - [ ] Steer message vs Follow-up queue
 - [ ] Context injection
+  - (Skill injection when JIT conditions are met)
+  - (Documents/documentation injection when JIT conditions are met)
+  - (AST Symbols injection when JIT conditions are met)
+- [ ] Progressive disclosure
 - [ ] Parallel tool calls
 - [ ] Compact
 - [x] Tree navigation (Pi `/tree`)
   - [ ] Rewind (Claude Code `/rewind`)
 - [ ] Subagent delegation
   - [ ] Fan-out / Fan-in
+- [ ] Isolated task with selective return
 - [ ] Context reset
 - [ ] Handoff
 - Experimental ideas
   - [ ] Failed-attempt pruning
   - [ ] Tool-trace pruning
-  - [ ] Context retrieval
+  - [x] Context retrieval
+  - [ ] Cached specialist
 
 # Glossary:
 - **Input / Prompt** - Everything supplied to the model for one call.
@@ -60,7 +66,7 @@ The basic flow uses one Prompt → Completion exchange per user turn, without to
 History + user message --> Model --> Completion
 ```
 
-### Agentic multi-turn
+### Agentic loop
 
 A specific multi-turn pattern where each user turn may contain multiple model calls. When the model requests a tool call, the harness executes it, appends the result to the conversation history, and calls the model again. This continuation gives control back to the model so it can examine the result and decide what to do next: request another tool or produce a final response.
 
@@ -81,24 +87,28 @@ History + user message --> Model --> Completion (user turn)
 
 | Name                | Description |
 | ---                 | ---         |
+| Agentic loop        | (See above) |
 | Fork                | Creates another session at a selected message, leaving two sessions that share history up to that point and can continue independently. |
-| Regenerate          | Runs again from the same starting context to obtain another result; Note that previous tool side effects are not automatically undone. |
+| Regenerate          | Runs again from the same starting context to obtain another result, using either the same model or a different one. |
 | By the way          | (Claude `/btw`) A fork-like side exchange using the current session's history, with one Prompt → Completion exchange and no tools or agentic continuation; it creates no new session, does not interrupt the main task, and leaves the original session's history and head unchanged. |
 | Steer Message       | User-provided context or instructions, incorporated as soon as possible before the next model call to redirect ongoing work without starting a new turn. |
 | Context injection   | System-provided information inserted between model calls to inform ongoing work; retrieval such as RAG supplies relevant data or while a System-1 decision component can decide whether, when, or what to inject. |
-| Parallel tool calls | A specific flow within Agentic multi-turn: the model requests several tools in one completion; the harness executes independent calls concurrently and returns their results to the model so it can decide what to do next. |
+| Progressive disclosure | Exposes information in stages, starting with a concise overview and loading further detail as needed; expansion can be triggered by the model, harness, or user. |
+| Parallel tool calls | A specific flow within the Agentic loop: the model requests several tools in one completion; the harness executes independent calls concurrently and returns their results to the model so it can decide what to do next. |
 | Compact             | Reduces conversation context by replacing older exchanges with a generated summary while retaining recent messages unchanged; subsequent model calls receive the summary plus those recent messages. |
 | Tree navigation     | (pi.dev `/tree`) Similar to fork but moves the existing session's head to a selected message, including one on another branch; optionally carries a summary of the path being left into the destination's context. |
 | Rewind              | (Claude`/rewind`) A specific case of **tree navigation** that moves back to an earlier ancestor on the current path, without creating another session. |
 | ---                 | ---         |
 | Subagent delegation | Gives another agent a task and selected context; its result returns to the parent conversation without necessarily importing its full history.|
+| Isolated task with selective return | Executes a task, potentially an Agentic loop, on a branch from the main branch, then carries back only relevant findings or a summary; if nothing is relevant, no findings are carried back. The task branch's intermediate exchanges remain outside the main branch's active context. |
 
 **Experimental IDEAS:**
 | Name                | Description |
 | ---                 | ---         |
-| Failed-attempt pruning | During Agentic multi-turn, removes failed attempts and low-value intermediate steps from subsequent model context as soon as they are no longer needed, retaining information useful for continuing the task. |
+| Failed-attempt pruning | During the Agentic loop, removes failed attempts and low-value intermediate steps from subsequent model context as soon as they are no longer needed, retaining information useful for continuing the task. |
 | Tool-trace pruning | Replaces a tool call and its result in subsequent model context with the useful returned content as standalone context, preserving the knowledge while omitting its execution trace; the original interaction remains in stored history. |
 | Context retrieval   | Fetches relevant information and adds it to the next model input without requiring the full source material in conversation history. |
+| Cached specialist | Answers delegated questions in fresh runs starting from the same preloaded specialist context (instructions, skills, and references), without retaining previous questions and answers. The stable prefix is eligible for provider prompt-cache reuse, but cache hits are not guaranteed. |
 
 **Feature?**
 | Name                | Description |
@@ -109,6 +119,14 @@ History + user message --> Model --> Completion (user turn)
 | Context reset       | Starts subsequent model calls without the previous conversation history; whether this creates another session is a separate design decision.|
 | Handoff             | Transfers responsibility for continuing the conversation to another agent, supplying history or a summary.|
 
+
+### Regenerate
+
+```text
+Same starting context ─┬─> Model A ─┬─> Completion A
+                       │            └─> Completion A′
+                       └─> Model B ───> Completion B
+```
 
 ### Steer Message
 
@@ -122,6 +140,44 @@ Active turn --> Next model input --> Model --> ... --> Completion (user turn)
 The harness incorporates the message at the next safe boundary; it does not necessarily interrupt an ongoing model call or tool execution.
 
 **Safe boundary:** Before the next model call, without changing an ongoing operation's input. After a model response or tool result, before the next model call.
+
+### Progressive disclosure & Context injection
+
+| Term | What it describes |
+| --- | --- |
+| Progressive disclosure | **How much:** expose information in stages instead of supplying everything upfront. The model, harness, or user can trigger the expansion. |
+| Just-in-time (JIT) context loading | **When:** load information when it becomes relevant or necessary. |
+| Context injection | **How it enters:** add information to the model's context. |
+| Model-directed retrieval | **Who decides:** the model requests more information, usually through a tool. |
+
+**Example — Skills:**
+
+1. **Initially:** the model sees skill names and short descriptions.
+2. **When relevant:** the model reads a selected skill's full instructions, or the harness injects them.
+3. **If needed:** the model reads supporting references linked from those instructions.
+
+```text
+Skill index ──> Selected skill instructions ──> Relevant supporting references
+```
+
+This is **progressive disclosure** because information is exposed in stages, and **JIT context loading** when the instructions and references are loaded only when needed. Loading can be model-directed through a tool or driven by the harness through context injection.
+
+### Isolated task with selective return
+
+Executes a task on a branch from the **main branch**, sharing its history up to the branching point, then carries back only relevant findings, possibly as a summary. The isolated task can itself be an **Agentic loop**, making multiple model calls and using tools before deciding what, if anything, is worth returning.
+
+```text
+Main branch ──┬────────────────────────────────────────> Continue
+              │                                              ^
+              └─> Task branch ──> Select findings            │
+                  (Agentic loop)      ├─ Relevant findings ──┘
+                                      │  or summary
+                                      └─ None ──> No findings returned
+```
+
+The defining behavior is branching from the main branch and selectively carrying findings back, rather than importing the task branch's full history. Intermediate exchanges and tool traces stay outside the main branch's active context; this does not imply undoing tool side effects.
+
+**Examples and related mechanisms:** Pi `/tree` — manual branch navigation with an optional summary; Claude Code research subagents (e.g. **Explore**) — isolated research returning findings rather than the full trace.
 
 ### Failed-attempt pruning
 

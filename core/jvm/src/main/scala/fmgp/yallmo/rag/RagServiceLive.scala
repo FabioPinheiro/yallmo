@@ -10,7 +10,7 @@ final class RagServiceLive private (
   override def rebuild(sources: Chunk[RagSource]): IO[RagError, IndexReport] =
     for
       _ <- validateSources(sources)
-      chunks = sources.flatMap(source => MarkdownChunker.chunk(source, config.chunking))
+      chunks <- prepareChunks(sources)
       embeddings <- embedChunks(chunks)
       entries = chunks.zipWith(embeddings)(IndexedChunk.apply)
       _ <- vectorIndex.replace(entries)
@@ -35,11 +35,30 @@ final class RagServiceLive private (
       ZIO.fail(RagError.InvalidConfiguration("RAG source ids must be unique"))
     else ZIO.unit
 
+  private def prepareChunks(sources: Chunk[RagSource]): IO[RagError, Chunk[RagChunk]] =
+    ZIO
+      .foreach(sources) { source =>
+        ZIO
+          .foreach(MarkdownChunker.chunk(source, config.chunking)) { chunk =>
+            embeddingService.preparePassages(chunk.text).map(_.map(text => chunk.copy(text = text)))
+          }
+          .map(_.flatten.zipWithIndex.map { case (chunk, index) => chunk.copy(id = s"${source.id}#${index + 1}") })
+      }
+      .map(_.flatten)
+
   private def embedChunks(chunks: Chunk[RagChunk]): IO[RagError, Chunk[Embedding]] =
     ZIO
-      .foreach(Chunk.fromIterable(chunks.grouped(config.embeddingBatchSize).toVector))(batch =>
-        embeddingService.embed(batch.map(_.text))
-      )
+      .foreach(Chunk.fromIterable(chunks.grouped(config.embeddingBatchSize).toVector)) { batch =>
+        for
+          embeddings <- embeddingService.embed(batch.map(_.text))
+          _ <- ZIO
+            .fail(
+              RagError
+                .InvalidModelOutput(s"Embedding batch expected ${batch.size} results, received ${embeddings.size}")
+            )
+            .when(embeddings.size != batch.size)
+        yield embeddings
+      }
       .map(_.flatten)
 
 object RagServiceLive:

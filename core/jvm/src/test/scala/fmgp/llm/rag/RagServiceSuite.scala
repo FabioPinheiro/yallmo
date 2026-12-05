@@ -50,6 +50,44 @@ final class RagServiceSuite extends ZSuite:
     }
   }
 
+  for unexpectedSize <- List(1, 3) do
+    testZ(s"RagServiceLive rejects a batch of $unexpectedSize instead of 2 before attribution can shift") {
+      for
+        index <- InMemoryVectorIndex.make
+        east <- embedding(1f, 0f)
+        north <- embedding(0f, 1f)
+        old = IndexedChunk(RagChunk("old#1", "old", "previous index", Map.empty), east)
+        _ <- index.replace(Chunk(old))
+        calls <- Ref.make(0)
+        backend = new EmbeddingService:
+          override def embed(texts: Chunk[String]): IO[RagError, Chunk[Embedding]] =
+            calls.updateAndGet(_ + 1).map {
+              case 1 => Chunk(east, north)
+              case 2 => Chunk.fill(unexpectedSize)(north)
+              // A compensating third batch would hide the mismatch if only total cardinality were checked.
+              case _ => Chunk.fill(4 - unexpectedSize)(east)
+            }
+        rag = RagServiceLive.make(backend, index, RagConfig(ChunkingConfig(100, 0), embeddingBatchSize = 2))
+        result <- rag.rebuild(Chunk.fromIterable((1 to 6).map(i => RagSource(s"source-$i", s"passage $i")))).either
+        count <- calls.get
+        found <- index.nearest(east, RetrievalOptions(minScore = -1d))
+      yield {
+        assert(result.left.exists(_.isInstanceOf[RagError.InvalidModelOutput]))
+        assertEquals(count, 2)
+        assertEquals(found.map(_.id), Chunk("old#1"))
+        assertEquals(found.map(_.text), Chunk("previous index"))
+      }
+    }
+
+  testZ("RagServiceLive keeps vector attribution across valid batches") {
+    for
+      index <- InMemoryVectorIndex.make
+      rag = RagServiceLive.make(new KeywordEmbeddingService, index, RagConfig(ChunkingConfig(100, 0), 2))
+      _ <- rag.rebuild(Chunk(RagSource("north", "odin"), RagSource("sea", "ocean"), RagSource("bird", "ravens")))
+      found <- rag.retrieve("ocean", RetrievalOptions(topK = 3, minScore = -1d))
+    yield assertEquals(found.map(_.source), Chunk("sea", "north", "bird"))
+  }
+
   private def embedding(values: Float*): IO[RagError, Embedding] =
     ZIO.fromEither(Embedding.normalized(Chunk.fromIterable(values)))
 

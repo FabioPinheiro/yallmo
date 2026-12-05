@@ -16,8 +16,9 @@ object MarkdownChunker:
       chunks.lastOption match
         case Some(previous) if previous.length + 2 + paragraph.length <= config.maxCharacters =>
           chunks.updated(chunks.length - 1, s"$previous\n\n$paragraph")
-        case Some(previous) => chunks :+ s"${overlap(previous, config.overlapCharacters)}$paragraph"
-        case None           => Vector(paragraph)
+        case Some(previous) =>
+          chunks :+ s"${overlap(previous, config.overlapCharacters, config.maxCharacters - paragraph.length)}$paragraph"
+        case None => Vector(paragraph)
     }
 
     Chunk.fromIterable(texts.zipWithIndex.map { case (text, index) =>
@@ -38,11 +39,13 @@ object MarkdownChunker:
         }
         .map(_.trim)
 
-  private def overlap(text: String, overlapCharacters: Int): String =
-    if overlapCharacters == 0 then ""
+  private def overlap(text: String, overlapCharacters: Int, availableCharacters: Int): String =
+    val separator = if availableCharacters >= 3 then "\n\n" else ""
+    val suffixBudget = math.min(overlapCharacters, availableCharacters - separator.length)
+    if suffixBudget <= 0 then ""
     else
-      val start = math.max(0, text.length - overlapCharacters)
+      val start = math.max(0, text.length - suffixBudget)
       val raw = text.substring(start)
       val boundary = raw.indexWhere(_.isWhitespace)
       val suffix = if boundary >= 0 then raw.substring(boundary + 1) else raw
-      if suffix.isEmpty then "" else s"$suffix\n\n"
+      if suffix.isEmpty then "" else s"$suffix$separator"

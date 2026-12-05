@@ -18,6 +18,9 @@ final class OnnxEmbeddingService private (
     session: OrtSession,
     permits: Semaphore
 ) extends EmbeddingService:
+  override def preparePassages(text: String): IO[RagError, Chunk[String]] =
+    tokenizer.split(text, config.maxTokens)
+
   override def embed(texts: Chunk[String]): IO[RagError, Chunk[Embedding]] =
     ZIO.foreachPar(texts)(embedOne).withParallelism(config.inferenceParallelism)
 

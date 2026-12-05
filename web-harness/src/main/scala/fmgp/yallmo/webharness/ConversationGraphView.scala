@@ -209,7 +209,7 @@ private[webharness] object ConversationGraphView {
         host.textContent = s"Message unavailable: $id"
         () => ()
     }
-    def mergeBranches(): Unit = {
+    def mergeBranches(): Unit = if model.state.now().displaySnapshot.nonEmpty && !model.state.now().loading then {
       val state = branch.state.now()
       artifacts ++= state.messages.map(message => MessageId.value(message.id) -> message)
       val adopt = if graph.nonEmpty then branch.consumeAdoptedHead() else None
@@ -292,7 +292,9 @@ private[webharness] object ConversationGraphView {
       },
       navigation --> (id => navigateSession(branch, id, session => graph.foreach(_.navigateSession(session)))),
       refreshes.changes --> (_ => model.refresh()),
-      model.state.signal.map(_.snapshot).distinct --> { snapshot =>
+      // Do not allocate/focus a partial graph while paginated bootstrap is still bringing in ancestors.
+      // A refresh retains the last rendered graph until the new baseline is complete.
+      model.state.signal.map(_.displaySnapshot).distinct --> { snapshot =>
         snapshot.foreach { value =>
           val messages = (value.messages ++ branch.state.now().messages).distinctBy(_.id)
           artifacts = messages.map(message => MessageId.value(message.id) -> message).toMap
@@ -310,6 +312,7 @@ private[webharness] object ConversationGraphView {
               js.Array(value.sessions.map(sessionNode)*)
             )
           )
+          mergeBranches()
         }
       }
     )

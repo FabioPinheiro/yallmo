@@ -82,7 +82,8 @@ function graphStyle(window, host) {
       "line-color": color("--control-border", "#61738c"), "target-arrow-color": color("--control-border", "#61738c") } },
     { selector: 'edge[kind = "ancestry"]', style: { "curve-style": "segments", "segment-weights": "data(segmentWeights)", "segment-distances": "data(segmentDistances)", "edge-distances": "node-position" } },
     { selector: ".filtered", style: { display: "none" } },
-    { selector: 'edge[kind = "head"]', style: { "line-style": "dashed", "line-color": "#c4a7ff", "target-arrow-color": "#c4a7ff" } },
+    // A session marker is an association with its head, not an upward parent-child arrow.
+    { selector: 'edge[kind = "head"]', style: { "line-style": "dashed", "line-color": "#c4a7ff", "target-arrow-shape": "none" } },
     { selector: "edge[?layoutWarning]", style: { "line-style": "dotted" } },
     { selector: "edge[?anomaly]", style: { "line-color": "#ffb4c0", "target-arrow-color": "#ffb4c0" } },
     { selector: "node.history", style: { "border-color": "#f0a8c7", "border-width": 4 } },
@@ -126,7 +127,12 @@ export function createConversationGraph(host, inspect, selected = () => {}, live
     }
   });
   const filter = new GraphFilter(document, () => applyVisibility());
+  const reorganize = element(document, "button", "graph-reorganize", "Reorganize");
+  reorganize.type = "button";
+  reorganize.title = "Arrange roots and sibling branches oldest to newest without changing saved messages or session heads";
+  reorganize.disabled = true;
   search.root.insertBefore(filter.root, search.root.lastChild);
+  search.root.insertBefore(reorganize, search.root.lastChild);
   const applyVisibility = () => {
     const visible = model.visible(filter.select.value, focusAnchor);
     applyGraphVisibility(cy, visible);
@@ -187,9 +193,7 @@ export function createConversationGraph(host, inspect, selected = () => {}, live
   resize.observe(viewport);
   const theme = new window.MutationObserver(() => cy.style(graphStyle(window, host)));
   theme.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
-  const update = (messages, sessions, replace = false) => {
-    if (destroyed) return;
-    const snapshot = replace ? model.replaceInventory(messages, sessions) : model.reconcile(messages, sessions);
+  const render = snapshot => {
     patchGraph(cy, snapshot);
     applyVisibility();
     if (sessionNavigation.selected !== null) highlight(sessionNavigation.selected, false);
@@ -202,9 +206,20 @@ export function createConversationGraph(host, inspect, selected = () => {}, live
     }
     empty.hidden = snapshot.nodes.size > 0;
     empty.textContent = snapshot.nodes.size ? "" : "No stored messages or sessions.";
+    reorganize.disabled = snapshot.nodes.size === 0;
     if (!fitted && snapshot.nodes.size) { cy.resize(); cy.fit(undefined, 60); fitted = true; }
     sessionNavigation.reconcile();
   };
+  const update = (messages, sessions, replace = false) => {
+    if (destroyed) return;
+    render(replace ? model.replaceInventory(messages, sessions) : model.reconcile(messages, sessions));
+  };
+  reorganize.addEventListener("click", () => {
+    if (destroyed) return;
+    render(model.reorganize());
+    cy.resize();
+    cy.fit(cy.elements().not(".filtered"), 60);
+  });
   return {
     update: (messages, sessions) => update(messages, sessions, true),
     appendMessages(messages, head) {

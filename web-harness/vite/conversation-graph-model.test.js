@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ConversationGraphModel, ancestrySegments, messageKey as m, sessionKey as s } from "./conversation-graph-model.js";
+import { ConversationGraphModel, ancestrySegments, ancestryBends, messageKey as m, sessionKey as s } from "./conversation-graph-model.js";
 
 const message = (id, parentId = null, seconds = 0, content = id) => ({ id, parentId,
   timestamp: new Date(Date.UTC(2026, 0, 1) + seconds * 1000).toISOString(), role: "user", author: "human", content });
@@ -27,7 +27,7 @@ test("equal/copy timestamps separate sibling lanes; ancestry overrides clocks an
   assert.equal(model.edges.get("parent:copy").anomaly, false);
 });
 
-test("long clock gaps are compressed and invalid timestamps remain inspectable", () => {
+test("clock gaps never stretch ancestry rows and invalid timestamps remain inspectable", () => {
   const model = new ConversationGraphModel();
   model.reconcile([message("old"), message("new", "old", 10 * 365 * 86400), { ...message("bad"), timestamp: "invalid" }], []);
   assert(point(model, "new").y > point(model, "old").y);
@@ -172,7 +172,7 @@ test("finished staggered forks reuse two columns, initially and on append, indep
   }
 });
 
-test("long branch spans reserve their lanes, and elbows do not pass through unrelated message labels", () => {
+test("branch routes avoid unrelated message labels and overlapping vertical segments", () => {
   const model = new ConversationGraphModel();
   model.reconcile([...staggeredForks(8), message("long", "spine-0", 1e9), message("peer", "spine-4", 5)], []);
   assertNodeClearance(model);
@@ -209,9 +209,10 @@ test("bounded seeded dense DAG routing terminates, keeps nodes apart and never m
     for (let i = 30; i < 40; i++) model.reconcile([{ ...message(`m${i}`, `m${random(i)}`), timestamp: new Date(1e12 + random(100000)).toISOString() }], []);
     for (const [id, position] of fixed) assert.deepEqual(model.positions.get(id), position);
     assertNodeClearance(model);
+    for (const edge of model.edges.values()) assert(model.positions.get(edge.target).y > model.positions.get(edge.source).y);
     fallbacks += [...model.edges.values()].filter(edge => edge.layoutWarning).length;
   }
-  assert(fallbacks > 0, "exercise the finite routing fallback, independently of timestamp anomalies");
+  assert.equal(fallbacks, 0, "topological rows should not need timestamp-driven routing escapes");
 });
 
 test("sibling mode includes alternatives at every ancestral fork but excludes unrelated roots", () => {
@@ -316,4 +317,126 @@ test("explicit inventory replacement removes optimistic ghosts but preserves sur
   assert(!model.routes.has("parent:ghost"));
   assert.deepEqual(model.positions.get("message:branch"), position);
   assert(model.messages.has("branch"));
+});
+
+
+test("ancestry bends never duplicate an endpoint or a straight-line elbow", () => {
+  const source = { x: 0, y: 0 }, target = { x: -210, y: 110 };
+  const bends = ancestryBends(source, target, 0);
+  const weights = bends.segmentWeights.split(" ").map(Number), distances = bends.segmentDistances.split(" ").map(Number);
+  assert.equal(weights.length, 1, "the parent-centred bend must be removed");
+  const dx = target.x - source.x, dy = target.y - source.y, length = Math.hypot(dx, dy);
+  const points = weights.map((weight, i) => ({
+    x: source.x + weight * dx - distances[i] * dy / length,
+    y: source.y + weight * dy + distances[i] * dx / length
+  }));
+  for (const point of points) {
+    assert(Math.hypot(point.x - source.x, point.y - source.y) > 1);
+    assert(Math.hypot(point.x - target.x, point.y - target.y) > 1);
+  }
+  assert.deepEqual(ancestryBends(source, { x: 0, y: 110 }, 55), { segmentWeights: "0.5", segmentDistances: "0" });
+});
+
+test("a live fork appends right of existing siblings without moving old lanes", () => {
+  const model = new ConversationGraphModel();
+  model.reconcile([message("root"), message("old-conversation", null, 20), message("existing-child", "root", 21)], []);
+  const fixed = new Map(model.positions);
+  model.reconcile([message("new-child", "root", 23)], []);
+  assert(point(model, "new-child").x > point(model, "existing-child").x);
+  assert.equal(point(model, "new-child").y, point(model, "existing-child").y);
+  assert(point(model, "new-child").y > point(model, "root").y);
+  assert.equal(model.edges.get("parent:new-child").layoutWarning, false);
+  for (const [id, position] of fixed) assert.deepEqual(model.positions.get(id), position);
+  assertNodeClearance(model);
+});
+
+test("lane reset keeps all roots at the top and preserves inventory, heads and subsequent geometry", () => {
+  const model = new ConversationGraphModel();
+  const messages = [message("a"), message("b", null, 20), message("a-child", "a", 23),
+    message("b-child", "b", 24), message("a-tip", "a-child", 25), message("b-tip", "b-child", 26)];
+  const sessions = [{ id: "a-session", head: "a-tip" }, { id: "b-session", head: "b-tip" }, { id: "empty", head: null }];
+  model.reconcile(messages, sessions);
+  const inventory = [...model.messages], heads = [...model.sessions];
+  const snapshot = model.reorganize();
+  assert.equal(snapshot.nodes, model.nodes);
+  assert.deepEqual([...model.messages], inventory);
+  assert.deepEqual([...model.sessions], heads);
+  assertNodeClearance(model);
+  assert.equal(point(model, "a").y, 0);
+  assert.equal(point(model, "b").y, 0);
+  for (const prefix of ["a", "b"]) {
+    assert.equal(point(model, prefix).x, point(model, `${prefix}-child`).x);
+    assert.equal(point(model, prefix).x, point(model, `${prefix}-tip`).x);
+  }
+  for (const edge of model.edges.values()) assert(!edge.layoutWarning);
+  const fixed = new Map(model.positions);
+  model.reconcile([], sessions);
+  assert.deepEqual(model.positions, fixed, "a live refresh must retain the explicitly reorganized geometry");
+  model.reorganize();
+  assert.deepEqual(model.positions, fixed, "reorganization must be idempotent");
+  const reordered = new ConversationGraphModel();
+  reordered.reconcile(messages.toReversed(), sessions.toReversed());
+  reordered.reorganize();
+  assert.deepEqual(reordered.positions, fixed, "packing must be independent of inventory order");
+});
+
+test("live replies advance one ancestry row regardless of extreme timestamps", () => {
+  const model = new ConversationGraphModel();
+  const sessions = [{ id: "old-session", head: "old" }, { id: "new-session", head: "new" }];
+  model.reconcile([message("old"), message("new", null, 1e8)], sessions);
+  model.reorganize();
+  const fixed = new Map(model.positions);
+  const parent = { ...point(model, "new") };
+  model.reconcile([message("reply", "new", 1e8 + 1)], [{ id: "old-session", head: "old" }, { id: "new-session", head: "reply" }]);
+  assert.equal(point(model, "reply").y - parent.y, 110, "clocks must not control vertical placement");
+  for (const [id, position] of fixed) if (id.startsWith("message:")) assert.deepEqual(model.positions.get(id), position);
+  assertNodeClearance(model);
+});
+
+test("reorganization handles empty inventories, missing ancestors, cycles and session-only components", () => {
+  const model = new ConversationGraphModel();
+  assert.equal(model.reorganize().positions.size, 0);
+  model.reconcile([message("child", "missing"), message("cycle", "cycle")], [
+    { id: "empty", head: null }, { id: "unreadable", head: null, error: "unavailable" }, { id: "unknown", head: "unknown" }
+  ]);
+  model.reorganize();
+  assert.equal(model.nodes.get(m("missing")).kind, "missing");
+  assert.equal(model.edges.get("parent:cycle").anomaly, true);
+  assert.equal(model.nodes.get(s("unreadable")).error, "unavailable");
+  assertNodeClearance(model);
+  const fixed = new Map(model.positions);
+  model.reconcile([], [...model.sessions.values()]);
+  assert.deepEqual(model.positions, fixed);
+});
+
+
+test("late ancestry joining two fragments never places a child above its known parent", () => {
+  const model = new ConversationGraphModel();
+  const chain = Array.from({ length: 7 }, (_, i) => message(`chain-${i}`, i ? `chain-${i - 1}` : null, i));
+  model.reconcile([...chain, message("orphan-child", "missing-bridge", 20)], []);
+  const child = { ...point(model, "orphan-child") };
+  model.reconcile([message("missing-bridge", "chain-6", 30)], []);
+  for (const edge of model.edges.values()) {
+    assert(model.positions.get(edge.target).y > model.positions.get(edge.source).y, `${edge.id} must point downward`);
+  }
+  assert.deepEqual(point(model, "orphan-child"), child, "extend the newly discovered ancestors upward when possible");
+  assertNodeClearance(model);
+  const fixed = new Map(model.positions);
+  model.reconcile([...model.messages.values()].toReversed(), []);
+  assert.deepEqual(model.positions, fixed, "the repaired layout must not keep moving");
+});
+
+test("timestamps, session metadata and inventory reorder cannot change existing message rows or lanes", () => {
+  const messages = [message("root"), message("first", "root", 1), message("second", "root", 2),
+    message("tip", "first", 3), message("other-root", null, 1e9)];
+  const sessions = [{ id: "work", head: "tip" }];
+  const model = new ConversationGraphModel();
+  model.reconcile(messages, sessions);
+  const fixed = new Map(model.positions);
+  model.reconcile(messages.toReversed().map((node, i) => ({ ...node, timestamp: new Date(i * 1e8).toISOString() })),
+    [{ ...sessions[0], title: "Renamed" }]);
+  assert.deepEqual(model.positions, fixed);
+  const reopened = new ConversationGraphModel();
+  reopened.reconcile(messages.toReversed(), sessions);
+  assert.deepEqual(reopened.positions, fixed, "the same complete baseline must reopen identically");
 });

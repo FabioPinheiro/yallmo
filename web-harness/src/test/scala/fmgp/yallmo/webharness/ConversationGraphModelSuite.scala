@@ -138,6 +138,57 @@ final class ConversationGraphModelSuite extends FunSuite {
       )
     }
 
+  test("initial pages never become a display snapshot before the complete baseline") {
+    val h = new Harness
+    val feed = h.start()
+    feed.onPage(
+      EventsSubscribe.Result("sub", "stream", "nonce", 10L, Seq(last), Nil, Chunk.empty, next = Some("more"))
+    )
+    assertEquals(h.ids, Set(last.id)) // Inventory previews remain available to non-layout consumers.
+    assert(h.model.state.now().loading)
+    assert(h.model.state.now().displaySnapshot.isEmpty)
+    feed.onPage(EventsSubscribe.Result("sub", "stream", "nonce", 10L, Seq(first, last), Nil, Chunk.empty))
+    assert(h.model.state.now().loading, "the final preview is not the validated baseline result")
+    assert(h.model.state.now().displaySnapshot.isEmpty)
+    feed.baseline(messages = List(first, last))
+    h.flush()
+    assert(!h.model.state.now().loading)
+    assertEquals(h.model.state.now().displaySnapshot.get.messages.map(_.id).toSet, Set(first.id, last.id))
+  }
+
+  for complete <- Seq(false, true) do
+    test(s"refresh pages retain the completed display snapshot until baseline validation: complete=$complete") {
+      val h = new Harness
+      h.start().baseline(sessions = List(session("main", first, 1)))
+      h.flush()
+      val displayed = h.model.state.now().displaySnapshot
+      val feed = h.start()
+      feed.onPage(
+        EventsSubscribe.Result("sub", "stream", "nonce", 10L, Seq(last), Nil, Chunk.empty, next = Some("more"))
+      )
+      assertEquals(h.model.state.now().displaySnapshot, displayed)
+      assert(h.model.state.now().loading)
+      if complete then feed.baseline(List(first, last), List(session("main", last, 2)))
+      else feed.result.failure(new RuntimeException("continuation failed"))
+      h.flush()
+      assert(!h.model.state.now().loading)
+      if complete then
+        assertEquals(h.model.state.now().displaySnapshot.get.messages.map(_.id).toSet, Set(first.id, last.id))
+      else assertEquals(h.model.state.now().displaySnapshot, displayed)
+    }
+
+  test("a failed first bootstrap does not paint its incomplete ancestor inventory") {
+    val h = new Harness
+    val feed = h.start()
+    feed.onPage(
+      EventsSubscribe.Result("sub", "stream", "nonce", 10L, Seq(last), Nil, Chunk.empty, next = Some("more"))
+    )
+    feed.result.failure(new RuntimeException("continuation failed"))
+    h.flush()
+    assert(h.model.state.now().error.nonEmpty)
+    assert(h.model.state.now().displaySnapshot.isEmpty)
+  }
+
   test("successful baseline completion, not a preview, authoritatively removes absent sessions") {
     val h = new Harness
     h.start().baseline(sessions = List(session("main", first, 1)))

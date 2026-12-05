@@ -22,10 +22,15 @@ private[webharness] final case class GraphSnapshot(
     sessions: List[GraphSessionNode],
     confirmedMessageIds: Set[MessageId] = Set.empty
 )
+
+/** Inventory previews may be incomplete. Only displaySnapshot is safe for allocating graph positions: it retains the
+  * previous completed baseline during pagination and follows accepted live updates after bootstrap.
+  */
 private[webharness] final case class GraphLoadState(
     snapshot: Option[GraphSnapshot] = None,
     loading: Boolean = false,
-    error: Option[String] = None
+    error: Option[String] = None,
+    displaySnapshot: Option[GraphSnapshot] = None
 )
 
 /** One generation owns bootstrap, bounded early notifications and live deltas. Recovery only repeats reads. */
@@ -126,7 +131,7 @@ private[webharness] final class ConversationGraphModel(
   } else stop()
   def refresh(): Unit = if eligible then start(recoveries = 1)
 
-  private def publish(): Unit = {
+  private def publish(loading: Boolean = state.now().loading, updateDisplay: Boolean = true): Unit = {
     val values = sessions.values.toList.sortBy(_.id.value).map { session =>
       titleOverrides.get(session.id.value) match {
         case Some(own) if own.meta.fold(0L)(_.revision) > session.meta.fold(0L)(_.revision) =>
@@ -137,17 +142,18 @@ private[webharness] final class ConversationGraphModel(
         case None => session
       }
     }
+    val snapshot = GraphSnapshot(
+      (confirmed.values.toList ++ pending.valuesIterator.flatten)
+        .distinctBy(_.id)
+        .sortBy(m => (m.timestamp.toString, MessageId.value(m.id))),
+      values.map(s => GraphSessionNode(s.id.value, s.head.map(MessageId.value), s.error, s.info, s.meta)),
+      confirmed.keySet
+    )
     state.set(
       GraphLoadState(
-        Some(
-          GraphSnapshot(
-            (confirmed.values.toList ++ pending.valuesIterator.flatten)
-              .distinctBy(_.id)
-              .sortBy(m => (m.timestamp.toString, MessageId.value(m.id))),
-            values.map(s => GraphSessionNode(s.id.value, s.head.map(MessageId.value), s.error, s.info, s.meta)),
-            confirmed.keySet
-          )
-        )
+        Some(snapshot),
+        loading = loading,
+        displaySnapshot = if loading || !updateDisplay then state.now().displaySnapshot else Some(snapshot)
       )
     )
     updateSummaries(values.map(s => SessionSummary(s.id, s.messageCount, s.agentIds, s.meta, s.info)))
@@ -166,7 +172,7 @@ private[webharness] final class ConversationGraphModel(
       stop()
       // Optimistic observations are not confirmed inventory. Remove ghosts even if recovery fails.
       pending = Map.empty
-      if state.now().snapshot.nonEmpty then publish()
+      if state.now().snapshot.nonEmpty then publish(updateDisplay = state.now().displaySnapshot.nonEmpty)
       state.update(_.copy(error = Some(reason)))
       if recoveries > 0 && eligible then start(recoveries - 1)
     }
@@ -221,8 +227,8 @@ private[webharness] final class ConversationGraphModel(
         confirmed ++= page.messages.map(m => m.id -> m)
         incomingSessions ++= page.sessions.map(s => s.id.value -> s)
         sessions = previousSessions ++ incomingSessions
-        publish()
-        state.update(_.copy(loading = page.next.nonEmpty))
+        // Progressive pages are inventory previews, not a complete graph layout baseline.
+        publish(loading = true)
       }
     }
     handle.result.onComplete {
@@ -237,7 +243,7 @@ private[webharness] final class ConversationGraphModel(
         pending =
           initial.pending.map(p => p.operationId -> p.messages.toList.filterNot(m => confirmed.contains(m.id))).toMap
         sessions = initial.sessions.map(s => s.id.value -> s).toMap
-        publish()
+        publish(loading = false)
         early.foreach(applyEvent)
         early = Vector.empty
       case Failure(error) if valid =>

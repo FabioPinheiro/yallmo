@@ -6,8 +6,17 @@ case "$name" in
   cs) executable=/usr/share/coursier/cs ;;
   scala|scala-cli)
     executable=/usr/share/coursier/bin/scala-cli
-    # Match build.sbt without overriding project directives or an explicit --scala version.
-    set -- --cli-default-scala-version 3.10.1 "$@"
+    # Match build.sbt unless the caller supplies a default; directives and --scala still take precedence.
+    use_default=true
+    for argument in "$@"; do
+      case "$argument" in
+        --) break ;;
+        --cli-default-scala-version|--cli-default-scala-version=*) use_default=false; break ;;
+      esac
+    done
+    if "$use_default"; then
+      set -- --cli-default-scala-version 3.10.1 "$@"
+    fi
     ;;
   metals|bloop) executable="/usr/share/coursier/bin/$name" ;;
   sbt) executable=/opt/sbt/bin/sbt ;;

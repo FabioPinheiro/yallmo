@@ -145,14 +145,27 @@ class CoursierCacheTests(unittest.TestCase):
                 executable.write_text('#!/bin/sh\nprintf "%s\\n" "$COURSIER_CACHE" "$@"\n')
                 executable.chmod(0o755)
                 (binaries / name).symlink_to(wrapper)
-                result = subprocess.run([str(binaries / name), "space argument", "literal;$VALUE"],
-                                        env={k: v for k, v in os.environ.items()
-                                             if not k.startswith(("COURSIER_", "SCALA_CLI_")) and k != "BASH_ENV"},
-                                        text=True, capture_output=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
                 defaults = ["--cli-default-scala-version", "3.10.1"] if name in ("scala", "scala-cli") else []
-                self.assertEqual(result.stdout.splitlines(), [str(users / str(os.getuid()) / "cache"),
-                                                             *defaults, "space argument", "literal;$VALUE"])
+                cases = [(["space argument", "literal;$VALUE"], defaults)]
+                if name in ("scala", "scala-cli"):
+                    cases += [
+                        ([], defaults),
+                        (["--cli-default-scala-version", "3.10.0", "--version"], []),
+                        (["--cli-default-scala-version=3.10.0", "--version"], []),
+                        (["run", "--cli-default-scala-version", "3.10.0", "space argument"], []),
+                        (["--scala", "3.10.0", "space argument"], defaults),
+                        (["--", "--cli-default-scala-version", "literal;$VALUE"], defaults),
+                        (["--", "--cli-default-scala-version=3.10.0"], defaults),
+                    ]
+                for arguments, expected_defaults in cases:
+                    with self.subTest(tool=name, arguments=arguments):
+                        result = subprocess.run([str(binaries / name), *arguments],
+                                                env={k: v for k, v in os.environ.items()
+                                                     if not k.startswith(("COURSIER_", "SCALA_CLI_")) and k != "BASH_ENV"},
+                                                text=True, capture_output=True)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(result.stdout.splitlines(), [str(users / str(os.getuid()) / "cache"),
+                                                                     *expected_defaults, *arguments])
 
 
 if __name__ == "__main__":

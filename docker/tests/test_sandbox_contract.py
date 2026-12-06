@@ -94,7 +94,7 @@ class SandboxDeclarationTests(unittest.TestCase):
 
     def test_server_config_contains_only_selected_agents_providers_and_environment_references(self):
         config = yaml.safe_load((WORKSPACE / "yallmo.yaml").read_text())
-        self.assertEqual(set(config["agents"]), {"Transcriber", "Gemma", "sol"})
+        self.assertEqual(set(config["agents"]), {"Transcriber-Gemma4", "Gemma", "sol"})
         self.assertEqual(set(config["providers"]), {"docker-mr", "chatgpt-1"})
         credentials = config["providers"]["chatgpt-1"]["credentials"]
         self.assertTrue(credentials == {"accessToken": "${YALLMO_SBX_OPENAI_ACCESS_TOKEN}",

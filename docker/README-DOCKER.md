@@ -46,6 +46,33 @@ Coursier, Scala CLI and its `scala` alias (default to Scala **3.10.1**). Metals,
 no SSH server is installed. The full Scala distribution/offline Maven repository is not bundled.
 Keep `docker/Dockerfile.dockerignore`: it excludes private runtime data from builds.
 
+## npm/tar security compatibility patch
+
+The image temporarily uses **npm 12.2.3 with tar 8.1.3**. Published npm 12.2.3 bundles
+vulnerable tar 7.5.22; `npm@latest` does not fix that. Installing tar globally or adding
+an override to the frontend project does not replace npm's private bundled dependency.
+Replacing that dependency alone breaks npm because tar 8 uses a different streaming API.
+
+`docker/image/npm-tar8.patch` vendors the compatibility changes for npm, `libnpmdiff`,
+`pacote`, and `node-gyp`, and updates their tar dependency declarations. Sources:
+
+- [npm migration tracking issue](https://github.com/npm/cli/issues/10404), with the npm/`libnpmdiff`
+  changes from `fabenejr/cli` commit `61792df64535787033e87ddc397ac378a20459a2`.
+- [pacote migration PR #549](https://github.com/npm/pacote/pull/549), production changes from
+  `fabenejr/pacote` commit `c8d6f938467e9ead64e68e58a0de114ee3a54219`.
+- [node-gyp migration PR #3396](https://github.com/nodejs/node-gyp/pull/3396), adapted to
+  keep the download stream open and drain it fully before checksum verification, as discussed there.
+
+These are **downstream patches, not an official patched npm release**. They are vendored
+rather than downloaded from moving branches during the build. npm is pinned deliberately;
+`git apply --check` fails the image build if the expected sources change. Remove this patch
+and resume normal npm upgrades once a supported release migrates all bundled consumers to
+patched tar. Do not run `npm install -g npm@latest` inside this image in the meantime:
+it can restore the vulnerable bundled version.
+
+Trivy's HIGH/CRITICAL publication policy remains unchanged. The sandbox separately
+installs npm/Pi: this patch does not remediate npm installations performed later by that kit.
+
 ## Image scan
 
 ```bash

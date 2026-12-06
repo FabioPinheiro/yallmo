@@ -35,12 +35,26 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
-# Security: node:latest can bundle an older npm. npm 11.20.0 contains brace-expansion 5.0.9 and undici 6.28.0,
-# responsible for the six reported HIGH findings. Current npm fixes its own bundled dependencies; do not force
-# unrelated Pi transitive versions or suppress Trivy. Root's install/cache must stay outside the agent's home.
-RUN export HOME=/root XDG_CACHE_HOME=/root/.cache \
-    && npm install --global --ignore-scripts npm@latest \
-    && npm cache clean --force
+# FIXME: Once an official npm release bundles patched tar 8 and migrates all its consumers, remove
+# npm-tar8.patch and the manual tar replacement below, restore npm@latest, and remove the patch allowlist/docs.
+# Track upstream: https://github.com/npm/cli/issues/10404
+# Temporary downstream migration: published npm still bundles vulnerable tar 7. A tar-only override breaks
+# package installation, so pin npm and adapt all its tar consumers before replacing tar. See README-DOCKER.md.
+# Vendored patches are checked against the exact release; do not fetch or apply moving upstream branches.
+COPY docker/image/npm-tar8.patch /tmp/npm-tar8.patch
+RUN set -eu; \
+    export HOME=/root XDG_CACHE_HOME=/root/.cache; \
+    npm install --global --ignore-scripts --registry=https://registry.npmjs.org/ npm@12.2.3; \
+    npm_dir="$(npm root --global)/npm"; \
+    temporary="$(mktemp -d)"; \
+    npm install --prefix "$temporary" --ignore-scripts --no-audit --no-fund \
+      --registry=https://registry.npmjs.org/ tar@8.1.3; \
+    git -C "$npm_dir" apply --check /tmp/npm-tar8.patch; \
+    git -C "$npm_dir" apply /tmp/npm-tar8.patch; \
+    rm -rf "$npm_dir/node_modules/tar"; \
+    cp -a "$temporary/node_modules/tar" "$npm_dir/node_modules/tar"; \
+    npm cache clean --force; \
+    rm -rf "$temporary" /tmp/npm-tar8.patch
 COPY docker/image/install-sbt.py docker/image/install-coursier.py /tmp/
 # Keep all image-built launchers and the public artifacts they reference outside /root.
 RUN HOME=/root XDG_CACHE_HOME=/root/.cache python3 /tmp/install-sbt.py \

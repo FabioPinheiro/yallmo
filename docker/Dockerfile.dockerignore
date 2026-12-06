@@ -43,6 +43,7 @@
 !docker/Dockerfile
 !docker/image/install-sbt.py
 !docker/image/install-coursier.py
+!docker/image/npm-tar8.patch
 !docker/image/coursier-env.sh
 !docker/image/coursier-tool.sh
 !docker/image/entrypoint.sh

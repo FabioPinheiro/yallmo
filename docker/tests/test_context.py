@@ -25,6 +25,7 @@ class ContextTests(unittest.TestCase):
             "web-harness/vite/vite.config.js", "browser-STT-TTS/index.html",
             "docker/image/install-sbt.py", "docker/image/install-coursier.py", "docker/image/entrypoint.sh",
             "docker/image/coursier-env.sh", "docker/image/coursier-tool.sh",
+            "docker/image/npm-tar8.patch",
             "repl/src/main/scala/fmgp/yallmo/repl/debug/Example.scala",
             "linker-worker/src/main/scala/fmgp/yallmo/linker/IncrementalLinkerWorker.scala",
             "rpc/js/src/main/scala/fmgp/rpc/RpcWebSocketClientPlatform.scala",

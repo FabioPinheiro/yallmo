@@ -59,6 +59,37 @@ final class ServerCompositionSuite extends FunSuite {
     providers = Map(provider -> ProviderConfig.OAI("http://127.0.0.1:1/v1"))
   )
 
+  test("workspace captures a changing configuration source once for runtime choice and owned configuration") {
+    run(ZIO.scoped {
+      for {
+        root <- temporaryRoot
+        events <- Ref.make(Vector.empty[String])
+        alive <- Ref.make(false)
+        reads <- Ref.make(0)
+        initial = config.copy(browserAudioPort = 6190)
+        changed = Config(
+          browserAudioPort = 7190,
+          skillSearch = Config.SkillSearchSettings(enabled = true)
+        )
+        source = new ConfigService {
+          def snapshot = reads.updateAndGet(_ + 1).map(count => if count == 1 then initial else changed)
+        }
+        runtime <- ServerApplication.workspace(source, Chunk.empty, None, root, toolServices(events, alive))
+        owned <- runtime.configuration.snapshot
+        repeated <- runtime.configuration.snapshot
+        resolved <- runtime.resolve(first)
+        count <- reads.get
+      } yield {
+        assertEquals(count, 1)
+        assertEquals(owned, initial)
+        assertEquals(repeated, initial)
+        assertEquals(runtime.browserAudioPort, initial.browserAudioPort)
+        assertEquals(resolved.id, first)
+        assert(!runtime.availability.availableFunctions.contains(SkillsToolDefinition.SearchSkills))
+      }
+    })
+  }
+
   test("workspace composition registers the restricted Scala tool without executing snippets") {
     run {
       ZIO.scoped {
@@ -236,9 +267,11 @@ final class ServerCompositionSuite extends FunSuite {
       values <- ZIO.foreach(bindings) { binding =>
         val function = binding.functions.find(_.definition.name == ScalamodeToolDefinition.Execute).get
         assertEquals(function.definition.scalamode.get.services.map(_.parameter), List("fs", "hello"))
-        function.execute(
-          ExternalFunctionCall(ScalamodeToolDefinition.Execute, """{"code":"fs.readUtf8(\"note.txt\")"}""")
-        )
+        function
+          .execute(
+            ExternalFunctionCall(ScalamodeToolDefinition.Execute, """{"code":"fs.readUtf8(\"note.txt\")"}""")
+          )
+          .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext()))
       }
       narrowed <- runtime.resolve(partial)
       noScala <- runtime.resolve(disabled)

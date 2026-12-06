@@ -82,7 +82,7 @@ they do not grant or execute retrieval. The standalone local [RAG library](RAG.m
 
 `StaticContext[R].functions` contains model-facing schemas; `.tools` contains `ToolDefinition`s exposing the complete function definitions. Selection retains declared function names with available implementations and uses the schemas selected at binding. No callable definition stores reverse ownership metadata. Skill instructions remain separate from executable tools.
 
-The runner holds a map of executable `AgentFunction[R]` implementations. `AgentTool[R]` binds implementations for the functions exposed by its `ToolDefinition`. `ResolvedAgent.functions` carries bound implementations, while `.tools` is their grouped view. The same `FunctionToolDefinition` is used by registration, orchestration and providers; there is no intermediate function-definition DTO. Provider requests remain flat `FunctionToolDefinition`s. `AgentTurnRequest.toolGroups` carries the host-only membership catalog for direct-request filtering; provider mappers never send this catalog.
+The runner holds a map of executable `AgentFunction[R & RunContext]` implementations. `AgentTool[R]` binds implementations for the functions exposed by its `ToolDefinition`. `ResolvedAgent.functions` carries `AgentFunction[RunContext]` implementations, while `.tools` is their grouped view. The same `FunctionToolDefinition` is used by registration, orchestration and providers; there is no intermediate function-definition DTO. Provider requests remain flat `FunctionToolDefinition`s. `AgentTurnRequest.toolGroups` carries the host-only membership catalog for direct-request filtering; provider mappers never send this catalog.
 
 A tool must be both authorized in the effective context and backed by a registered implementation before it can run. Merely including it in configuration or a model response is insufficient.
 
@@ -136,13 +136,36 @@ Loading/lookup does not perform inference or authenticate against an endpoint. S
 
 There are two capability-validation timings. `ServerApplication.make` asks `AgentCatalog.validateCapabilities` to check **every configured agent** before catalog construction and orchestration storage opening. The catalog owns the Coach-only supplement from canonical tool declarations, so explicit Coach-local IDs pass without initializing private tools or roots. Unknown IDs on unselected agents still fail construction. This declaration-only operation accepts an explicit candidate snapshot and reuses `AgentCapabilities.validateIds`; it does not read a configuration service implicitly. `ConfigFile.validate` alone cannot check tool/skill IDs because the file does not define those catalogs. The connected REPL does not compose tools.
 
-`Agent.toolWirings(tools: Seq[AgentTool[Any]]): IO[YallmoError, Seq[AgentTool[Any]]]` preserves its input by default. `ToolWiring` is an ordinary function alias with the same input/output types, used for utility factories. Wiring runs once per cached resolved generation, not per turn. Configured and filesystem-binding wrappers forward the method; Coach composes its delegate's method before adding its notebook. Resolution filters only before wiring and validates, but does not filter, the final output. Trusted wiring owns added capabilities and internal composition; existing lower-level request guards remain separate.
+`Agent.toolWirings(tools: Seq[AgentTool[RunContext]]): IO[YallmoError, Seq[AgentTool[RunContext]]]` preserves its input by default. `ToolWiring` is an ordinary function alias with the same input/output types, used for utility factories. Wiring runs once per cached resolved generation, not per turn. Configured and filesystem-binding wrappers forward the method; Coach composes its delegate's method before adding its notebook. Resolution filters ordinary capabilities only before wiring and validates final output; the protected readSkill/searchSkills pair is rechecked and content-narrowed both before and after wiring. Trusted wiring owns added capabilities and internal composition; existing lower-level request guards remain separate.
 
 Separately, `AgentCatalog.resolve` validates selected-agent policies against the **accumulated available IDs**, including those introduced by later wiring stages. The resolver therefore supports later-stage IDs, but eager validation remains an integration constraint: future consumers introducing explicit local IDs beyond Coach must also account for the catalog's declaration-only startup validation. Startup metadata is not added to the resolver's actual base/final catalogs. The eager check is not removed or deferred.
 
 `validateIds` rejects unknown IDs with `InvalidConfig`, naming the agent, capability field and unknown IDs, without filtering or constructing a restricted context. `resolve` reuses that validation before restricting contexts for its other callers. The input catalog is filtered before wiring; its output is structurally validated without further filtering. A separate available-ID catalog remembers base and final output IDs, avoiding confusion between denied and nonexistent capabilities. Internal intermediate outputs are not observed. An implementation unavailable in both the base and final output cannot be enabled by naming it in an allowlist.
 
 The server supplies available tools and discovers skills under `<storage>/skills` at startup. One application-owned `SkillService` snapshots complete skills (instructions and supporting Markdown sections) in memory until restart. The available `StaticContext.skills` retains the complete catalog for allowlist ID validation, including skills with `disableModelInvocation = true`; existing per-agent allowlists narrow that catalog. Native and decision-agent prompts advertise only XML-escaped names and descriptions in `<available_skills>`, omitting disabled-for-model entries and empty catalogs. Advertisement and activation guidance require the effective `readSkill` definition **and** an executable reader. Denying the `skills` tool group or `readSkill` function, or removing the reader through selected tool wiring, hides the catalog rather than widening policy. Available skill IDs remain independent for configuration validation and the transcription effective-empty guard. Instructions, sections and filesystem paths are not eagerly injected. Progressive disclosure concerns LLM context, not lazy filesystem reads.
+
+### Atomic skill permission and semantic search
+
+`readSkill` and `searchSkills` share one permission decision. Explicit `functions` allowlists must list both or
+neither; partial lists fail eagerly with migration instructions. Prefer `tools: [skills]` without a function
+allowlist. Listing neither denies both; disabled tools cannot be enabled by function names. A paired grant is
+valid when the search backend is disabled: availability is not read denial. Search guidance requires a concrete
+executable search implementation and reader, not merely a declaration. Both tools intersect complete immutable
+Skill values; matching names do not authorize substituted content.
+
+`SkillSearchTool` requires `RunContext` through ZIO R. The runner supplies a fresh active-history snapshot before
+each action, after appending the preceding result, retaining its existing history-head fences. Direct tool
+invocation supplies only its temporary input, never a previous session snapshot. Exact loaded main/section refs
+are excluded before topK. Search returns complete selected passages without excerpt or serialized-JSON caps,
+and produces ordinary correlated generic output, not SkillLoaded.
+Cached resolved functions and credential generations retain no session exclusions. See [RAG](RAG.md) for host
+settings, lazy bounded LRU index lifetime, real ONNX acquisition and native cancellation/shutdown limitations.
+
+Custom ToolWiring/Agent.toolWirings collections now carry AgentTool[RunContext]; ordinary AgentFunction[Any]
+implementations remain usable by contravariance. Scalamode DefaultBinding is now DefaultBinding[-R]; ordinary
+bindings use DefaultBinding[Any], and overrides forward the generic bindDefaultScalamode[R1 <: R] hook so
+provided infrastructure/approval guards cannot erase a newly bound runtime requirement. Captured-native-read
+RPC services are built per invocation with that call's immutable snapshot and retain exact native closures.
 
 ### Skill activation: `skills` / `readSkill`
 

@@ -89,6 +89,14 @@ Calling a skill a database is an analogy for a place to keep domain information,
 
 **Current implementation boundary:** Skills are read-only startup snapshots in the running application. Updating files does not refresh the loaded catalog until restart. An in-application write/refresh lifecycle remains to be designed; conceptual mutability does not imply that this lifecycle already exists.
 
+**Current retrieval:** Optional local semantic `searchSkills` shares the `skills` tool and its atomic permission
+with `readSkill`. Search excerpts are not loaded skills; only successful reads append exact main/section references
+through `SkillLoaded`. The runner supplies fresh per-action history via `RunContext`; loaded references are excluded
+before retrieval topK without mutating/reindexing the corpus. Cached agent generations never retain conversation
+exclusions. Authorized full immutable contents, not names alone, constrain both reads and search. Host settings,
+scoped ONNX ownership, bounded lazy index retirement and native shutdown limitations are documented in `docs/RAG.md`.
+No automatic injection, persistent vector database or remote retrieval endpoint is implemented.
+
 Tools can bring their own skills as intended composition, and planned profiles define skill availability. Exact layered selection rules remain open.
 
 This glossary is itself a skill: it records the meaning of project terms rather than providing an executable capability.

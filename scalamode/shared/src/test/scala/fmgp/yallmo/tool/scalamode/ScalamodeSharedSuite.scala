@@ -70,9 +70,11 @@ final class ScalamodeSharedSuite extends ZSuite {
         AgentTool.group(Chunk(ScalamodeToolDefinition), Chunk(provided))
       )
       function = ScalamodeFunction.from(tools.head.functions.head).get.withExecutor(executor).get
-      result <- function.execute(
-        ExternalFunctionCall(FunctionKey.scalamode, """{"code":"import java.nio.file.Path; Path.of(\".\")"}""")
-      )
+      result <- function
+        .execute(
+          ExternalFunctionCall(FunctionKey.scalamode, """{"code":"import java.nio.file.Path; Path.of(\".\")"}""")
+        )
+        .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext()))
     } yield {
       assertEquals(function.executionEnvironment, Some(selected))
       assert(function.definition.description.contains("not a sandbox"))
@@ -149,9 +151,12 @@ final class ScalamodeSharedSuite extends ZSuite {
         _ <- ZIO.succeed { assertEquals(alternate.definition, provided.definition); captured = None }
         tools <- AgentToolWirings.withDefaults(executor)(Seq(AgentTool(ScalamodeToolDefinition, Chunk(original))))
         bound = tools.head.functions.head
-        c <- bound.execute(call)
+        c <- bound.execute(call).provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext()))
         rebound = ScalamodeFunction.from(bound).get.withExecutor(executor).get
-        d <- rebound.execute(call)
+        d <- rebound
+          .execute(call)
+          .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext()))
+          .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext()))
       } yield {
         assertEquals(rebound.definition, bound.definition)
         assertEquals(List(a.text, b.text, c.text, d.text), List.fill(4)("42"))
@@ -208,7 +213,9 @@ final class ScalamodeSharedSuite extends ZSuite {
         tools <- AgentToolWirings.withHelloWorld(executor)(input)
         again <- AgentToolWirings.withHelloWorld(executor)(tools)
         function = tools.head.functions.head
-        result <- function.execute(ExternalFunctionCall(function.definition.name, """{"code":"hello.helloWorld"}"""))
+        result <- function
+          .execute(ExternalFunctionCall(function.definition.name, """{"code":"hello.helloWorld"}"""))
+          .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext()))
       } yield {
         assert(again eq tools)
         assertEquals(tools.map(_.name), Seq(ToolKey.Scalamode))

@@ -1,7 +1,13 @@
 package fmgp.yallmo.skill
 
 import fmgp.yallmo.model.YallmoError
-import fmgp.yallmo.orchestration.{AgentFunction, ExternalFunctionCall, ExternalFunctionResult, StaticContext}
+import fmgp.yallmo.orchestration.{
+  AgentFunction,
+  ExternalFunctionCall,
+  ExternalFunctionResult,
+  RunContext,
+  StaticContext
+}
 import fmgp.yallmo.tool.{FunctionToolDefinition, SkillsToolDefinition, ToolDefinition}
 import zio.*
 import zio.json.*
@@ -46,13 +52,22 @@ object ReadSkillTool {
   /** A definition alone is insufficient to advertise activation. Preserve skill IDs for separate policy validation. */
   private[yallmo] def executableContext[R](
       context: StaticContext[R],
-      functions: Iterable[AgentFunction[R]]
+      functions: Iterable[AgentFunction[R & RunContext]]
   ): StaticContext[R] = {
     val reader = functions.collectFirst { case reader: ReadSkillTool => reader }
     reader match {
-      case Some(value) => context.copy(skills = Chunk.fromIterable(value.readableSkills(context.skills)))
-      case None        =>
-        val permitted = context.functions.filterNot(_.name == SkillsToolDefinition.ReadSkill)
+      case Some(value) =>
+        val skills = value.readableSkills(context.skills)
+        val permitted = context.functions.filter(f =>
+          f.name != SkillsToolDefinition.SearchSkills || functions.exists(_.isInstanceOf[SkillSearchTool])
+        )
+        context.copy(
+          skills = Chunk.fromIterable(skills),
+          functions = permitted,
+          tools = ToolDefinition.available(context.tools, permitted)
+        )
+      case None =>
+        val permitted = context.functions.filterNot(f => SkillsToolDefinition.isProtected(f.name))
         context.copy(functions = permitted, tools = ToolDefinition.available(context.tools, permitted))
     }
   }

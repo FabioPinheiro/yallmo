@@ -28,8 +28,12 @@ import zio.json.ast.Json
 final class ScalamodeServiceSuite extends FunSuite {
   override val munitTimeout: scala.concurrent.duration.FiniteDuration =
     scala.concurrent.duration.DurationInt(10).minutes
-  private def run[E, A](effect: ZIO[Any, E, A]): A =
-    Unsafe.unsafe { unsafe ?=> Runtime.default.unsafe.run(effect).getOrThrowFiberFailure() }
+  private def run[E, A](effect: ZIO[fmgp.yallmo.orchestration.RunContext, E, A]): A =
+    Unsafe.unsafe { unsafe ?=>
+      Runtime.default.unsafe
+        .run(effect.provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext())))
+        .getOrThrowFiberFailure()
+    }
 
   // A custom subtype selecting a compiled pure helper/runner: no RPC, filesystem authority or application classpath.
   private object ArithmeticService extends ScalamodeService {
@@ -49,7 +53,7 @@ final class ScalamodeServiceSuite extends FunSuite {
     def execute(call: ExternalFunctionCall) =
       ZIO.succeed(ExternalFunctionResult(value + ":" + ujson.read(call.argumentsJson)("path").str))
   }
-  private def catalog(functions: Chunk[AgentFunction[Any]], executor: ScalaExecutor): Chunk[AgentTool[Any]] =
+  private def catalog(functions: Chunk[AgentFunction[Any]], executor: ScalaExecutor): Chunk[AgentTool[RunContext]] =
     AgentTool.group(
       Chunk(FilesystemToolDefinition, ScalamodeToolDefinition),
       functions :+ AgentFunction.provideEnvironment(new ScalamodeTool(), ZEnvironment(executor))
@@ -621,10 +625,14 @@ final class ScalamodeServiceSuite extends FunSuite {
       }
     }
 
-  private def withLive[A](body: ScalaExecutor => Task[A]): A = {
+  private def withLive[A](body: ScalaExecutor => ZIO[fmgp.yallmo.orchestration.RunContext, Throwable, A]): A = {
     val executable = sys.env.get("YALLMO_TEST_SCALA_CLI")
     assume(executable.nonEmpty, "Set YALLMO_TEST_SCALA_CLI for real pinned compiler / child RPC checks")
-    run(ZIO.serviceWithZIO[ScalaExecutor](body).provide(ScalaCodeExecutors.layer(executable.get)))
+    run(
+      ZIO
+        .serviceWithZIO[ScalaExecutor](body)
+        .provideSomeLayer[fmgp.yallmo.orchestration.RunContext](ScalaCodeExecutors.layer(executable.get))
+    )
   }
 
   test("real unrestricted child preserves RPC services with real ZIO and Console") {
@@ -820,4 +828,64 @@ final class ScalamodeServiceSuite extends FunSuite {
       }
     }
   }
+  test(
+    "dynamic native-read binding survives provided infrastructure, approval and backend substitutions without context leakage"
+  ) {
+    run(ZIO.scoped {
+      for {
+        route <- RpcWebSocket.route()
+        approvals <- Ref.make(0)
+        reads <- Ref.make(0)
+        executor: ScalaExecutor = new ScalaExecutor with ScalaCodeExecutorServices {
+          def isAvailable = ZIO.succeed(true)
+          def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =
+            ZIO.dieMessage("service lost")
+          def executeWithServices[R <: ScalamodeService](
+              code: String,
+              services: R,
+              timeout: Duration,
+              maxOutputBytes: Int,
+              dependencies: Seq[String]
+          ) =
+            proxy(services)
+              .readFile("allowed")
+              .mapError(error => new Exception(error.message))
+              .map(value => ExternalFunctionResult.ScalaMode(ScalaModeResult.Executed(value)))
+        }
+        approval = new FunctionApproval[ScalaExecutor] {
+          def approve(definition: FunctionToolDefinition, call: ExternalFunctionCall) =
+            ZIO.serviceWithZIO[ScalaExecutor](_ => approvals.update(_ + 1))
+        }
+        original = FunctionApproval.guard(new ScalamodeTool(), approval)
+        provided = AgentFunction.provideEnvironment(original, ZEnvironment[ScalaExecutor](executor))
+        native = new AgentFunction[RunContext] {
+          val definition = FilesystemToolDefinition.ReadFileDefinition
+          def execute(call: ExternalFunctionCall) =
+            if ujson.read(call.argumentsJson)("path").str != "allowed" then ZIO.dieMessage("root restriction lost")
+            else
+              reads.update(_ + 1) *> ZIO.serviceWith[RunContext](current =>
+                ExternalFunctionResult(current.messages.head.contentStr)
+              )
+        }
+        tools <- AgentToolWirings.withFilesystem(executor, route, "ws://localhost:1/rpc")(
+          AgentTool.group(Chunk(ScalamodeToolDefinition, FilesystemToolDefinition), Chunk(provided, native))
+        )
+        wired = ScalamodeFunction.from(tools.find(_.name == ToolKey.Scalamode).get.functions.head).get
+        rebound = wired.withExecutor(executor).get.withExecutionEnvironment(ScalaExecutionEnvironment.Jvm, executor).get
+        outputs <- ZIO.foreachPar(List("session-A", "session-B"))(label =>
+          rebound
+            .execute(call("reads.readFile(\"allowed\")"))
+            .provideEnvironment(ZEnvironment(RunContext(Chunk(fmgp.yallmo.model.MessagePayload.User(label)))))
+        )
+        count <- approvals.get
+        nativeCount <- reads.get
+      } yield {
+        assertEquals(outputs.map(_.text), List("session-A", "session-B"))
+        assertEquals(count, 2)
+        assertEquals(nativeCount, 2)
+        assertEquals(rebound.definition.scalamode.get.services.head.parameter, "reads")
+      }
+    })
+  }
+
 }

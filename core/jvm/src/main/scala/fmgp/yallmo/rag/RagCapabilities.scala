@@ -6,6 +6,18 @@ import zio.*
 trait EmbeddingService:
   /** Splits an indexed passage to fit this backend without dropping text. Generic backends keep character chunks. */
   def preparePassages(text: String): IO[RagError, Chunk[String]] = ZIO.succeed(Chunk(text))
+
+  /** Remaining ingestion budget. Expansion-capable backends should enforce it during preparation; the compatible
+    * default checks legacy/custom implementations after their own allocation contract has completed.
+    */
+  def preparePassages(text: String, maxPassages: Int): IO[RagError, Chunk[String]] =
+    if maxPassages <= 0 then ZIO.fail(RagError.InvalidConfiguration("Chunk budget exceeded"))
+    else
+      preparePassages(text).flatMap { passages =>
+        if passages.size <= maxPassages then ZIO.succeed(passages)
+        else ZIO.fail(RagError.InvalidConfiguration("Chunk budget exceeded"))
+      }
+
   def embed(texts: Chunk[String]): IO[RagError, Chunk[Embedding]]
 
 /** Tokenizes text for the embedding model. */
@@ -22,6 +34,17 @@ trait Tokenizer:
         s"This tokenizer cannot split a ${text.length}-character passage for token limit $maxTokens"
       )
     )
+
+  /** Expansion-aware tokenizers enforce this remaining budget while splitting, before collecting all passages. Custom
+    * tokenizers retain their existing allocation contract through this checked compatibility default.
+    */
+  def split(text: String, maxTokens: Int, maxPassages: Int): IO[RagError, Chunk[String]] =
+    if maxPassages <= 0 then ZIO.fail(RagError.InvalidConfiguration("Chunk budget exceeded"))
+    else
+      split(text, maxTokens).flatMap { passages =>
+        if passages.size <= maxPassages then ZIO.succeed(passages)
+        else ZIO.fail(RagError.InvalidConfiguration("Chunk budget exceeded"))
+      }
 
 /** Replaces and searches an index of already embedded chunks. */
 trait VectorIndex:

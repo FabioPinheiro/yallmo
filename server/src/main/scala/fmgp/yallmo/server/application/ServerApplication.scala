@@ -1,13 +1,21 @@
 package fmgp.yallmo.server.application
 
+import fmgp.yallmo.skill.{SkillSearchImp, SkillSearchTool}
+import fmgp.yallmo.orchestration.RunContext
+
 import fmgp.yallmo.model.{Agent, AgentId, AudioAgent, Message, MessageId, User, UserId, YallmoError}
-import fmgp.yallmo.tool.ToolDefinition
+import fmgp.yallmo.tool.{ToolDefinition, SkillsToolDefinition}
 import fmgp.yallmo.tool.utpc.{UTPCTool, UTPCHttpProviderImp}
 
 import fmgp.yallmo.provider.openai.OpenAiCodexAuth
 import fmgp.yallmo.tool.sdlc.SdlcService
 import fmgp.yallmo.orchestration.*
-import fmgp.yallmo.orchestration.config.{ConfiguredAgentSettings, ProviderId, StreamingTranscriberConfig}
+import fmgp.yallmo.orchestration.config.{
+  AgentCapabilities,
+  ConfiguredAgentSettings,
+  ProviderId,
+  StreamingTranscriberConfig
+}
 import fmgp.yallmo.fs.{FsRead, FsWrite}
 import fmgp.yallmo.skill.{FileSkillService, SkillService, ReadSkillTool}
 import fmgp.yallmo.model.llm.ProviderContinuation
@@ -179,39 +187,70 @@ object ServerApplication {
       configuration: ConfigService,
       registeredAgents: Chunk[Agent[Any]],
       storageRoot: Option[Path] = None,
-      availableFunctions: Chunk[AgentFunction[Any]] = Chunk.empty,
+      availableFunctions: Chunk[AgentFunction[RunContext]] = Chunk.empty,
       workspaceFilesystem: Option[FsRead] = None,
-      selectedFunctions: Option[FsRead] => Chunk[AgentFunction[Any]] = _ => Chunk.empty,
+      selectedFunctions: Option[FsRead] => Chunk[AgentFunction[RunContext]] = _ => Chunk.empty,
       toolDefinitions: Chunk[ToolDefinition] = ApplicationTools.ToolDefinitions,
       scalaCodeExecutor: ScalaExecutor = ScalaCodeExecutors.make(),
       workspaceFilesystemWrite: Option[FsWrite] = None,
       manualJs: ScalaJsRuntime = ScalaJsRuntime.disabled,
-      skillService: Option[SkillService] = None
+      skillService: Option[SkillService] = None,
+      skillSearch: Option[SkillSearchImp] = None
   ): ZIO[Client, YallmoError, ServerApplication] =
     for {
       snapshot <- configuration.snapshot
       _ <- ZIO.fromEither(StreamingTranscriberConfig.validate(snapshot))
+      // A prepared embedded capability owns its validated settings; never mix them with configured runtime settings.
+      _ <- ZIO.fromEither(if skillSearch.isDefined then Right(()) else snapshot.skillSearch.validate)
+      _ <- ZIO
+        .fail(
+          YallmoError.InvalidConfig(
+            "Enabled skillSearch requires a prepared scoped runtime; use ServerApplication.workspace or inject skillSearch"
+          )
+        )
+        .when(snapshot.skillSearch.enabled && skillSearch.isEmpty)
       ownedConfiguration = ConfigService.fixed(snapshot)
       browserAudioPort <- ownedConfiguration.browserAudioPort
       webUsers <- ownedConfiguration.users
       skills <- skillService.fold(FileSkillService.make(storageRoot))(ZIO.succeed(_))
       skillFunctions =
         if skills.catalog.exists(!_.disableModelInvocation) && toolDefinitions.exists(
-            _.functions.contains(fmgp.yallmo.tool.SkillsToolDefinition.ReadSkillDefinition)
+            _.functions.contains(SkillsToolDefinition.ReadSkillDefinition)
           )
         then Chunk(ReadSkillTool(skills.catalog))
         else Chunk.empty
-      functions =
-        if availableFunctions.exists(_.definition.name == fmgp.yallmo.tool.SkillsToolDefinition.ReadSkill) then
-          availableFunctions
+      readerFunctions =
+        if availableFunctions.exists(_.definition.name == SkillsToolDefinition.ReadSkill) then availableFunctions
         else availableFunctions ++ skillFunctions
+      candidates =
+        if readerFunctions.exists(_.definition.name == SkillsToolDefinition.SearchSkills) then readerFunctions
+        else
+          readerFunctions ++ Chunk.fromIterable(
+            skillSearch
+              .filter(_ =>
+                toolDefinitions
+                  .exists(_.functions.contains(SkillsToolDefinition.SearchSkillsDefinition))
+              )
+              .map(_.tool(skills.catalog))
+          )
+      functions = candidates.filter(f =>
+        f.definition.name != SkillsToolDefinition.SearchSkills ||
+          (readerFunctions.exists(_.isInstanceOf[ReadSkillTool]) && f.isInstanceOf[SkillSearchTool])
+      )
       context = StaticContext[Any](
         DefaultSystemPrompt,
         skills = Chunk.fromIterable(skills.catalog),
         functions = functions.map(_.definition),
-        tools = ToolDefinition
-          .available(toolDefinitions, functions.map(_.definition))
+        tools = {
+          val available = ToolDefinition.available(toolDefinitions, functions.map(_.definition))
+          // Declaration knowledge survives an empty/disabled execution catalog for atomic skills validation only.
+          if toolDefinitions.exists(_.name == SkillsToolDefinition.name) &&
+            !available.exists(_.name == SkillsToolDefinition.name)
+          then available :+ SkillsToolDefinition
+          else available
+        }
       )
+      _ <- ZIO.fromEither(AgentCapabilities().validateIds(AgentId("startup"), context))
       _ <- ZIO.fromEither(AgentCatalog.validateCapabilities(snapshot, context))
       reader <- Promise.make[Nothing, OrchestratorLive[Any]]
       catalog <- AgentCatalog.make(
@@ -221,7 +260,11 @@ object ServerApplication {
         fs => {
           val rebound = selectedFunctions(fs.orElse(workspaceFilesystem))
           if rebound.isEmpty then ApplicationTools.selected(functions, fs.orElse(workspaceFilesystem))
-          else rebound
+          else
+            rebound ++ functions.filter(f =>
+              SkillsToolDefinition.isProtected(f.definition.name) &&
+                !rebound.exists(_.definition.name == f.definition.name)
+            )
         },
         id => reader.await.flatMap(_.readBlob(id)),
         scalaCodeExecutor,
@@ -242,7 +285,18 @@ object ServerApplication {
       browserAudioPort,
       webUsers,
       context,
-      ToolAvailability.from(functions.map(_.definition), Chunk.empty, toolDefinitions),
+      ToolAvailability.from(
+        functions.map(_.definition),
+        if functions.exists(_.definition.name == SkillsToolDefinition.SearchSkills) then Chunk.empty
+        else
+          Chunk(
+            SkillsToolDefinition.SearchSkills -> Chunk(
+              "Skill search backend is disabled or not installed"
+            )
+          )
+        ,
+        toolDefinitions
+      ),
       manualJs,
       skills,
       liveAudio
@@ -270,44 +324,64 @@ object ServerApplication {
       sharedSdlc: Option[SdlcService] = None,
       manualJs: ScalaJsRuntime = ScalaJsRuntime.disabled
   ): ZIO[Scope & Client, YallmoError, ServerApplication] =
-    for {
-      environment <- services.build
-      skills <- FileSkillService.make(storageRoot)
-      client <- ZIO.service[Client]
-      utpc <- UTPCTool.load(storageRoot, new UTPCHttpProviderImp(client))
-      startup <- ApplicationTools
-        .evaluate(workspace, storageRoot, sharedSdlc, skills, utpc)
-        .provideEnvironment(environment)
-      tools = startup.functions.map { tool =>
-        tool match {
-          case reader: ReadSkillTool => reader
-          case other                 => AgentFunction.provideEnvironment(other, environment)
+    ZIO.uninterruptibleMask { restore =>
+      for {
+        parent <- ZIO.service[Scope]
+        ownership <- parent.fork
+        application <- restore {
+          for {
+            snapshot <- configuration.snapshot
+            search <- SkillSearchImp.open(snapshot.skillSearch)
+            environment <- services.build
+            skills <- FileSkillService.make(storageRoot)
+            client <- ZIO.service[Client]
+            utpc <- UTPCTool.load(storageRoot, new UTPCHttpProviderImp(client))
+            startup <- ApplicationTools
+              .evaluate(workspace, storageRoot, sharedSdlc, skills, utpc)
+              .provideEnvironment(environment)
+            tools: Chunk[AgentFunction[RunContext]] = startup.functions.map { tool =>
+              tool match {
+                case reader: ReadSkillTool => reader
+                case other                 => AgentFunction.provideEnvironment(other, environment)
+              }
+            }
+            application <- make(
+              ConfigService.fixed(snapshot),
+              registeredAgents,
+              storageRoot,
+              tools,
+              startup.filesystem,
+              fs => ApplicationTools.selected(tools, fs),
+              scalaCodeExecutor = environment.get[ScalaExecutor],
+              workspaceFilesystemWrite = startup.filesystemWrite,
+              manualJs = manualJs,
+              skillService = Some(skills),
+              skillSearch = search
+            )
+          } yield new ServerApplication(
+            application.master,
+            application.catalog,
+            application.configuration,
+            application.browserAudioPort,
+            application.webUsers,
+            application.context(None),
+            ToolAvailability.from(
+              application.context(None).functions,
+              (startup.availability.unavailableFunctions ++ application.availability.unavailableFunctions)
+                .filterNot { case (key, _) => application.availability.availableFunctions.contains(key) }
+                .distinctBy(_._1),
+              ApplicationTools.ToolDefinitions
+            ),
+            manualJs,
+            application.skillService,
+            application.liveAudio
+          )
+        }.provideSomeEnvironment[Scope & Client](_.add[Scope](ownership)).onExit {
+          case Exit.Success(_) => ZIO.unit
+          case failure         => ownership.close(failure)
         }
-      }
-      application <- make(
-        configuration,
-        registeredAgents,
-        storageRoot,
-        tools,
-        startup.filesystem,
-        fs => ApplicationTools.selected(tools, fs),
-        scalaCodeExecutor = environment.get[ScalaExecutor],
-        workspaceFilesystemWrite = startup.filesystemWrite,
-        manualJs = manualJs,
-        skillService = Some(skills)
-      )
-    } yield new ServerApplication(
-      application.master,
-      application.catalog,
-      application.configuration,
-      application.browserAudioPort,
-      application.webUsers,
-      application.context(None),
-      startup.availability,
-      manualJs,
-      application.skillService,
-      application.liveAudio
-    )
+      } yield application
+    }
 
   type ToolEnvironment = ApplicationTools.Environment
   type Environment = Client & ToolEnvironment

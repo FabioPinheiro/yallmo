@@ -141,6 +141,10 @@ object ConfigFile {
         (),
         YallmoError.InvalidConfig("Agent providerIds must reference configured providers")
       )
+      _ <- config.skillSearch.validate
+      _ <- config.agents.toList.foldLeft[Either[YallmoError, Unit]](Right(())) { case (result, (id, agent)) =>
+        result.flatMap(_ => agent.capabilities.validateSkillSelection(id))
+      }
       _ <- StreamingTranscriberConfig.validate(config)
     } yield ()
 }

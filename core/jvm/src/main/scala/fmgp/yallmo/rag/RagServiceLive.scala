@@ -36,15 +36,28 @@ final class RagServiceLive private (
     else ZIO.unit
 
   private def prepareChunks(sources: Chunk[RagSource]): IO[RagError, Chunk[RagChunk]] =
-    ZIO
-      .foreach(sources) { source =>
-        ZIO
-          .foreach(MarkdownChunker.chunk(source, config.chunking)) { chunk =>
-            embeddingService.preparePassages(chunk.text).map(_.map(text => chunk.copy(text = text)))
+    ZIO.foldLeft(sources)(Chunk.empty[RagChunk]) { (prepared, source) =>
+      ZIO.suspendSucceed {
+        val chunks = MarkdownChunker.iterator(source, config.chunking)
+        def loop(accumulated: Chunk[RagChunk], ordinal: Int): IO[RagError, Chunk[RagChunk]] =
+          ZIO.suspendSucceed {
+            val remaining = config.maxChunks - accumulated.size
+            if !chunks.hasNext then ZIO.succeed(accumulated)
+            else if remaining <= 0 then ZIO.fail(RagError.InvalidConfiguration("Chunk budget exceeded"))
+            else
+              val chunk = chunks.next()
+              embeddingService.preparePassages(chunk.text, remaining).flatMap { passages =>
+                if passages.size > remaining then ZIO.fail(RagError.InvalidConfiguration("Chunk budget exceeded"))
+                else
+                  val attributed = passages.zipWithIndex.map { case (text, index) =>
+                    chunk.copy(id = s"${source.id}#${ordinal + index}", text = text)
+                  }
+                  loop(accumulated ++ attributed, ordinal + passages.size)
+              }
           }
-          .map(_.flatten.zipWithIndex.map { case (chunk, index) => chunk.copy(id = s"${source.id}#${index + 1}") })
+        loop(prepared, 1)
       }
-      .map(_.flatten)
+    }
 
   private def embedChunks(chunks: Chunk[RagChunk]): IO[RagError, Chunk[Embedding]] =
     ZIO

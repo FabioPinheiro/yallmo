@@ -11,6 +11,7 @@ import RunnerTestSupport.*
 import fmgp.yallmo.model.*
 import fmgp.yallmo.model.llm.*
 import fmgp.yallmo.orchestration.config.{AgentCapabilities, AgentConfig, ConfiguredAgentSettings}
+import fmgp.yallmo.tool.SkillsToolDefinition
 import munit.FunSuite
 import zio.*
 import zio.json.*
@@ -377,6 +378,23 @@ final class AgentCapabilitiesSuite extends FunSuite {
       )
     assertEquals(validate("CoachAgent"), Right(()))
     assert(validate("OAIAgent").isLeft)
+  }
+
+  test("atomic skills function permission is validated independently of disabled search availability") {
+    val available = StaticContext[Any](
+      "system",
+      functions = Chunk(SkillsToolDefinition.ReadSkillDefinition),
+      tools = Chunk(SkillsToolDefinition)
+    )
+    for key <- SkillsToolDefinition.ProtectedFunctions do {
+      val result = AgentCapabilities(functions = Some(Set(key))).validateIds(id, available)
+      assert(result.left.exists(_.getMessage.contains("Migrate [readSkill, ...]")))
+    }
+    val both = AgentCapabilities(functions = Some(SkillsToolDefinition.ProtectedFunctions))
+    assertEquals(both.validateIds(id, available), Right(()))
+    assertEquals(both.copy(tools = Some(Set.empty)).resolve(id, available).toOption.get.functions, Chunk.empty)
+    assert(AgentCapabilities(functions = Some(Set(FunctionKey.unsafe("typo")))).validateIds(id, available).isLeft)
+    assertEquals(both.intersect(AgentCapabilities()).validateSkillSelection(id), Right(()))
   }
 
 }

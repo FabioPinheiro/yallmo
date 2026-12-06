@@ -1,6 +1,6 @@
 package fmgp.yallmo.orchestration
 
-import fmgp.yallmo.skill.ReadSkillTool
+import fmgp.yallmo.skill.{ReadSkillTool, SkillSearchTool}
 import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
 import fmgp.yallmo.tool.scalamode.{ScalamodeFunction, ScalaExecutionEnvironment}
 import fmgp.yallmo.tool.{
@@ -37,7 +37,7 @@ import fmgp.yallmo.orchestration.{
   *   - The orchestrator persists messages and session (pointer to messages); the runner itself does not.
   */
 final class AgentRunner[R](
-    functions: Map[FunctionKey, AgentFunction[R]],
+    functions: Map[FunctionKey, AgentFunction[R & RunContext]],
     val runnerId: UUID = UUID.randomUUID() //  Identifier added to logs
 ) {
 
@@ -98,7 +98,7 @@ final class AgentRunner[R](
                 _ <- ZIO.fromEither(call.validate.left.map(YallmoError.InvalidMessage.apply))
                 context <- if resolved then ZIO.succeed(staticContext) else agent.configuredContext(staticContext)
                 executable = ReadSkillTool.executableContext(context, functions.values)
-                result <- executeAction(agent, call, executable, scalamodeExecutor)
+                result <- executeAction(agent, call, executable, RunContext(Chunk(input)), scalamodeExecutor)
               } yield result
             case _: MessagePayload.Reasoning =>
               ZIO.fail(
@@ -239,7 +239,8 @@ final class AgentRunner[R](
           _ <- checkHead(history, head)
           count <- actionCount.updateAndGet(_ + 1)
           _ <- ZIO.fail(YallmoError.ActionLimitExceeded(budget.maxActions)).when(count > budget.maxActions)
-          message <- executeAction(agent, action, staticContext)
+          current <- history.snapshot
+          message <- executeAction(agent, action, staticContext, RunContext(current.map(_.payload)))
           // Advance only from our own atomic append; stale completed work keeps its original parent.
           next <- history.appendAt(Chunk(message), head)
         yield next
@@ -258,6 +259,7 @@ final class AgentRunner[R](
       agent: AgentInstance[R],
       functionCall: FunctionCall,
       staticContext: StaticContext[R],
+      current: RunContext,
       scalamodeExecutor: Option[ScalaExecutor] = None
   ): ZIO[R, YallmoError, MessagePayload] = {
     val call = ExternalFunctionCall(functionCall.name, functionCall.argumentsJson, Some(functionCall.id))
@@ -266,9 +268,14 @@ final class AgentRunner[R](
         .fromOption(staticContext.functions.find(_.name == call.functionKey))
         .orElseFail(YallmoError.ToolUnavailableToAgent(agent.id, call.functionKey))
         .flatMap { definition =>
-          ZIO
-            .fromEither(FunctionToolDefinition.validateArgument(call.argumentsJson, definition.inputSchema))
-            .mapError(YallmoError.InvalidToolArguments(call.functionKey, _))
+          val arguments =
+            if call.functionKey == SkillsToolDefinition.SearchSkills then
+              fmgp.yallmo.skill.SkillSearchArguments.decode(call.argumentsJson).map(_ => ())
+            else Right(())
+          ZIO.fromEither(arguments).mapError(YallmoError.InvalidToolArguments(call.functionKey, _)) *>
+            ZIO
+              .fromEither(FunctionToolDefinition.validateArgument(call.argumentsJson, definition.inputSchema))
+              .mapError(YallmoError.InvalidToolArguments(call.functionKey, _))
         }
         .zipRight(
           ZIO
@@ -278,8 +285,9 @@ final class AgentRunner[R](
               scalamodeExecutor match {
                 case None =>
                   function match {
-                    case reader: ReadSkillTool => reader.narrow(staticContext.skills).execute(call)
-                    case other                 => other.execute(call)
+                    case reader: ReadSkillTool   => reader.narrow(staticContext.skills).execute(call)
+                    case search: SkillSearchTool => search.narrow(staticContext.skills).execute(call)
+                    case other                   => other.execute(call)
                   }
                 case Some(executor) =>
                   ZIO
@@ -305,10 +313,12 @@ final class AgentRunner[R](
       .orElse(
         functions.get(call.functionKey).flatMap(ScalamodeFunction.from).flatMap(_.executionEnvironment)
       )
-    execute.fold(
-      error => toolMessage(functionCall, ExternalFunctionResult(toolErrorOutput(error)), selected),
-      output => toolMessage(functionCall, output, selected)
-    )
+    execute
+      .provideSomeEnvironment[R](_.add[RunContext](current))
+      .fold(
+        error => toolMessage(functionCall, ExternalFunctionResult(toolErrorOutput(error)), selected),
+        output => toolMessage(functionCall, output, selected)
+      )
   }
 
   private def toolMessage(

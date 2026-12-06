@@ -1,5 +1,8 @@
 package fmgp.yallmo.orchestration
 
+import fmgp.yallmo.skill.{ReadSkillTool, SkillSearchTool, SkillSearchResult, SkillRef}
+import fmgp.yallmo.tool.SkillsToolDefinition
+
 import fmgp.yallmo.orchestration.config.ConfigService
 
 import fmgp.yallmo.tool.{FunctionCall, FunctionCallId, FunctionKey, FunctionToolDefinition, ToolDefinition, ToolKey}
@@ -995,6 +998,64 @@ final class AgentCatalogSuite extends FunSuite {
     val outcome = run(runtime(c, client).getAgent(bob).flatMap(_.turn(r)).either)
     assert(outcome.isLeft)
     assert(outcome.swap.toOption.get.getMessage.contains("capability policy"))
+  }
+
+  test("credential invalidation rebuilds immutable search bindings without retaining session exclusions") {
+    val skill = fmgp.yallmo.skill.Skill("guide", "Guide", fmgp.yallmo.skill.SkillContent("MAIN"))
+    val definition = config.copy(agents =
+      config.agents.view
+        .mapValues(_.copy(config = zio.json.ast.Json.Obj("model" -> zio.json.ast.Json.Str("test"))))
+        .toMap
+    )
+    run(for {
+      observed <- Ref.make(Vector.empty[Set[SkillRef]])
+      search = SkillSearchTool(
+        Seq(skill),
+        (_, excluded, _) => observed.update(_ :+ excluded).as(SkillSearchResult.empty)
+      )
+      reader = ReadSkillTool(Seq(skill))
+      catalog <- AgentCatalog
+        .make(
+          ConfigService.fixed(definition),
+          Chunk.empty[Agent[Any]],
+          StaticContext[Any](
+            "system",
+            functions = Chunk(reader.definition, search.definition),
+            skills = Chunk(skill),
+            tools = Chunk(SkillsToolDefinition)
+          ),
+          _ => Chunk(reader, search)
+        )
+        .provideEnvironment(ZEnvironment(noNetwork))
+      old <- catalog.resolve(eve)
+      cached <- catalog.resolve(eve)
+      context = RunContext(
+        Chunk(
+          MessagePayload.ToolOutput(
+            fmgp.yallmo.tool
+              .SkillLoaded(fmgp.yallmo.tool.FunctionCallId.unsafe("loaded"), Map(skill.ref -> skill.instructions))
+          )
+        )
+      )
+      call = ExternalFunctionCall(SkillsToolDefinition.SearchSkills, """{"query":"guidance"}""")
+      _ <- old.functions
+        .find(_.definition.name == SkillsToolDefinition.SearchSkills)
+        .get
+        .execute(call)
+        .provideEnvironment(ZEnvironment(context))
+      _ <- catalog.updateChatGptCredentials(chatId, credentials("new-login"))
+      fresh <- catalog.resolve(eve)
+      _ <- fresh.functions
+        .find(_.definition.name == SkillsToolDefinition.SearchSkills)
+        .get
+        .execute(call)
+        .provideEnvironment(ZEnvironment(RunContext()))
+      seen <- observed.get
+    } yield {
+      assert(cached eq old)
+      assert(!(fresh eq old))
+      assertEquals(seen, Vector(Set(skill.ref), Set.empty[SkillRef]))
+    })
   }
 
 }

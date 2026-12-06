@@ -1,5 +1,6 @@
 package fmgp.yallmo.agents
 
+import fmgp.yallmo.orchestration.RunContext
 import fmgp.yallmo.model.{Agent, AgentId, MessagePayload, YallmoError}
 import fmgp.yallmo.tool.{CoachToolDefinition, ToolKey}
 
@@ -21,7 +22,7 @@ import zio.stream.ZPipeline
 final class CoachAgent private (delegate: Agent[Any], fs: FsRead, notebook: Chunk[AgentFunction[Any]])
     extends Agent[Any]
     with HasAgentCapabilities {
-  override def toolWirings(tools: Seq[AgentTool[Any]]): IO[YallmoError, Seq[AgentTool[Any]]] =
+  override def toolWirings(tools: Seq[AgentTool[RunContext]]): IO[YallmoError, Seq[AgentTool[RunContext]]] =
     for {
       delegated <- delegate.toolWirings(tools)
       wired <- CoachAgent.notebookWiring(notebook)(delegated)

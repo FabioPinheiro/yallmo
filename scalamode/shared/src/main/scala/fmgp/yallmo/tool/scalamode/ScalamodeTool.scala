@@ -32,7 +32,9 @@ final class ScalamodeTool(
   override def withExecutionEnvironment(selected: ScalaExecutionEnvironment, executor: ScalaExecutor) =
     Some(plan.copy(settings = plan.settings.copy(executionEnvironment = selected)).function(executor))
 
-  override def bindDefaultScalamode(binding: ScalamodeFunction.DefaultBinding) = Some(binding.bind(plan.settings))
+  override def bindDefaultScalamode[R1 <: ScalaExecutor](binding: ScalamodeFunction.DefaultBinding[R1]) = Some(
+    binding.bind(plan.settings)
+  )
 
   override def withExecutor(executor: ScalaExecutor) = Some(plan.function(executor))
 

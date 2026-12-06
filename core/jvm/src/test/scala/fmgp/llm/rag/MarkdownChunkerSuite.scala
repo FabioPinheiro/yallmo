@@ -3,6 +3,21 @@ package fmgp.yallmo.rag
 import munit.FunSuite
 
 final class MarkdownChunkerSuite extends FunSuite:
+  test("incremental chunking can stop within a source with near-total overlap and long-word expansion") {
+    for (large, prefix) <- List(
+        ("a" * 1000000, "a" * 1000),
+        (("a\n\n" * 100000) + "a", ("a\n\n" * 1000) + "a")
+      )
+    do {
+      val config = ChunkingConfig(8, 7)
+      val source = RagSource("bounded", large, Map("file" -> "guide.md"))
+      val chunks = MarkdownChunker.iterator(source, config).take(4).toVector
+      assertEquals(chunks, MarkdownChunker.chunk(source.copy(text = prefix), config).take(4).toVector)
+      assertEquals(chunks.map(_.id), Vector("bounded#1", "bounded#2", "bounded#3", "bounded#4"))
+      assert(chunks.forall(chunk => chunk.text.length <= 8 && chunk.attributes == source.attributes))
+    }
+  }
+
   test("MarkdownChunker includes separators in its overlap budget") {
     val chunks = MarkdownChunker.chunk(RagSource("paragraphs", "a" * 15 + "\n\n" + "b" * 15), ChunkingConfig(20, 5))
     assertEquals(chunks.map(_.text.length).toList, List(15, 20))

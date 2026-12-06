@@ -1,7 +1,7 @@
 package fmgp.yallmo.orchestration.config
 
 import fmgp.yallmo.model.{AgentId, YallmoError}
-import fmgp.yallmo.tool.{ToolDefinition, FunctionKey, ToolKey}
+import fmgp.yallmo.tool.{ToolDefinition, FunctionKey, ToolKey, SkillsToolDefinition}
 
 import fmgp.yallmo.model.llm.AgentTurnRequest
 import fmgp.yallmo.orchestration.{StaticContext}
@@ -22,9 +22,10 @@ final case class AgentCapabilities(
   def allowsTool(key: ToolKey): Boolean = tools.forall(_.contains(key))
 
   def allowsFunction(functionKey: FunctionKey, catalog: Chunk[ToolDefinition]): Boolean =
-    functions.forall(_.contains(functionKey)) && tools.forall { allowed =>
-      catalog.exists(tool => allowed.contains(tool.name) && tool.functions.exists(_.name == functionKey))
-    }
+    (!SkillsToolDefinition.isProtected(functionKey) || allowsTool(SkillsToolDefinition.name)) &&
+      functions.forall(_.contains(functionKey)) && tools.forall { allowed =>
+        catalog.exists(tool => allowed.contains(tool.name) && tool.functions.exists(_.name == functionKey))
+      }
 
   /** Resolve against the application's available context, rejecting typos before removing capabilities. */
   def resolve[R](id: AgentId, available: StaticContext[R]): Either[YallmoError, StaticContext[R]] =
@@ -53,10 +54,24 @@ final case class AgentCapabilities(
         )
       )
       _ <- check("tools", tools, available.tools.map(_.name).toSet)
-      _ <- check("functions", functions, available.functions.map(_.name).toSet)
+      _ <- validateSkillSelection(id)
+      knownFunctions = available.functions.map(_.name).toSet ++
+        (if available.tools.exists(_.name == SkillsToolDefinition.name) then SkillsToolDefinition.ProtectedFunctions
+         else Set.empty)
+      _ <- check("functions", functions, knownFunctions)
       _ <- check("skills", skills, available.skills.map(_.name).toSet)
     } yield ()
   }
+
+  /** Availability of search is independent of the atomic permission decision for skill operations. */
+  def validateSkillSelection(id: AgentId): Either[YallmoError, Unit] =
+    Either.cond(
+      functions.forall(selected => (selected intersect SkillsToolDefinition.ProtectedFunctions).size != 1),
+      (),
+      YallmoError.InvalidConfig(
+        s"Agent '${AgentId.value(id)}' capabilities.functions must select both readSkill and searchSkills, or neither. Migrate [readSkill, ...] to [readSkill, searchSkills, ...], or prefer tools: [skills, ...] without a function allowlist."
+      )
+    )
 
   /** Filter without ID validation, before trusted wiring or for already narrowed contexts. Validate explicit IDs with
     * validateIds against the complete available catalog, not an intermediate stage's execution catalog.

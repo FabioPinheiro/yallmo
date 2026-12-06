@@ -1,5 +1,6 @@
 package fmgp.yallmo.provider.openai
 
+import fmgp.yallmo.orchestration.RunContext
 import fmgp.yallmo.LlmProviderPayloadDebug
 import fmgp.yallmo.fs.{FsRead, FsWrite}
 import fmgp.yallmo.model.{Agent, AgentId, MessagePayload, YallmoError}
@@ -24,7 +25,7 @@ final class ChatGPTAgent(
     filesystem: Option[FsRead] = None,
     filesystemWrite: Option[FsWrite] = None
 ) extends Agent[Any] {
-  override def toolWirings(tools: Seq[AgentTool[Any]]): IO[YallmoError, Seq[AgentTool[Any]]] =
+  override def toolWirings(tools: Seq[AgentTool[RunContext]]): IO[YallmoError, Seq[AgentTool[RunContext]]] =
     for {
       customized <- toolWiring(tools)
       wired <- AgentToolWirings.withDefaults(scalaCodeExecutor, filesystem, filesystemWrite)(customized)

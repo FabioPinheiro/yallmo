@@ -88,6 +88,84 @@ final class RagServiceSuite extends ZSuite:
     yield assertEquals(found.map(_.source), Chunk("sea", "north", "bird"))
   }
 
+  testZ(
+    "source exclusions happen before ranking/topK and context budgets; empty exclusions preserve stable eligible ties"
+  ) {
+    for {
+      vector <- InMemoryVectorIndex.make
+      east <- embedding(1f, 0f)
+      north <- embedding(0f, 1f)
+      _ <- vector.replace(
+        Chunk(
+          IndexedChunk(RagChunk("loaded#1", "loaded", "already loaded", Map.empty), east),
+          IndexedChunk(RagChunk("eligible#1", "eligible", "eligible passage", Map.empty), north),
+          IndexedChunk(RagChunk("later#1", "later", "later passage", Map.empty), north)
+        )
+      )
+      all <- vector.nearest(east, RetrievalOptions(3, -1, 100))
+      excluded <- vector.nearest(east, RetrievalOptions(1, -1, 3, Set("loaded")))
+      repeated <- vector.nearest(east, RetrievalOptions(3, -1, 100, Set.empty))
+    } yield {
+      assertEquals(all, repeated)
+      assertEquals(all.map(_.source), Chunk("loaded", "eligible", "later"))
+      assertEquals(excluded.map(_.source), Chunk("eligible"))
+      assertEquals(excluded.head.text, "eli")
+      assert(excluded.head.truncated)
+      assert(!excluded.head.selectionTruncated) // topK itself is not output truncation
+    }
+  }
+
+  testZ("single-source character expansion stops preparing at the chunk budget without publishing or embedding") {
+    for {
+      index <- InMemoryVectorIndex.make
+      east <- embedding(1f, 0f)
+      old = IndexedChunk(RagChunk("old#1", "old", "previous index", Map.empty), east)
+      _ <- index.replace(Chunk(old))
+      prepared <- Ref.make(Vector.empty[Int])
+      embedded <- Ref.make(0)
+      backend = new EmbeddingService {
+        override def preparePassages(text: String, maxPassages: Int) =
+          prepared.update(_ :+ maxPassages).as(Chunk(text))
+        def embed(texts: Chunk[String]) = embedded.update(_ + 1).as(Chunk.fill(texts.size)(east))
+      }
+      rag = RagServiceLive.make(backend, index, RagConfig(ChunkingConfig(8, 7), maxChunks = 3))
+      failed <- rag.rebuild(Chunk(RagSource("expanded", "a" * 1000000))).either
+      budgets <- prepared.get
+      calls <- embedded.get
+      preserved <- index.nearest(east, RetrievalOptions(minScore = -1d))
+    } yield {
+      assert(failed.left.exists(_.isInstanceOf[RagError.InvalidConfiguration]))
+      assertEquals(budgets, Vector(3, 2, 1))
+      assertEquals(calls, 0)
+      assertEquals(preserved.map(_.id), Chunk("old#1"))
+      assertEquals(preserved.map(_.text), Chunk("previous index"))
+    }
+  }
+
+  testZ("legacy preparation hooks remain compatible and oversized custom expansion cannot publish a partial corpus") {
+    for {
+      index <- InMemoryVectorIndex.make
+      east <- embedding(1f, 0f)
+      _ <- index.replace(Chunk(IndexedChunk(RagChunk("old#1", "old", "previous index", Map.empty), east)))
+      prepared <- Ref.make(Vector.empty[String])
+      embedded <- Ref.make(0)
+      backend = new EmbeddingService {
+        override def preparePassages(text: String) = prepared.update(_ :+ text).as(Chunk(text, text))
+        def embed(texts: Chunk[String]) = embedded.update(_ + 1).as(Chunk.fill(texts.size)(east))
+      }
+      rag = RagServiceLive.make(backend, index, RagConfig(ChunkingConfig(100, 0), maxChunks = 3))
+      failed <- rag.rebuild(Chunk(RagSource("one", "one"), RagSource("two", "two"), RagSource("three", "three"))).either
+      preparation <- prepared.get
+      calls <- embedded.get
+      preserved <- index.nearest(east, RetrievalOptions(minScore = -1d))
+    } yield {
+      assert(failed.isLeft)
+      assertEquals(preparation, Vector("one", "two"))
+      assertEquals(calls, 0)
+      assertEquals(preserved.map(_.id), Chunk("old#1"))
+    }
+  }
+
   private def embedding(values: Float*): IO[RagError, Embedding] =
     ZIO.fromEither(Embedding.normalized(Chunk.fromIterable(values)))
 

@@ -41,6 +41,8 @@ final class WordPieceTokenizerSuite extends ZSuite:
         vector <- ZIO.fromEither(Embedding.normalized(Chunk(1f, 0f)))
         backend = new EmbeddingService:
           override def preparePassages(text: String): IO[RagError, Chunk[String]] = tokenizer.split(text, maxTokens)
+          override def preparePassages(text: String, maxPassages: Int): IO[RagError, Chunk[String]] =
+            tokenizer.split(text, maxTokens, maxPassages)
           override def embed(texts: Chunk[String]): IO[RagError, Chunk[Embedding]] =
             ZIO.foreach(texts) { passage =>
               tokenizer.encode(passage, maxTokens).flatMap(input => seen.update(_ :+ (passage -> input))).as(vector)
@@ -60,11 +62,13 @@ final class WordPieceTokenizerSuite extends ZSuite:
         inputs <- seen.get
         unbounded <- ZIO.foreach(inputs) { case (passage, _) => tokenizer.encode(passage, 1000) }
         repeated <- tokenizer.split(text, maxTokens)
+        bounded <- tokenizer.split(text, maxTokens, maxPassages = report.chunkCount)
       yield {
         val passages = entries.map(_.chunk.text)
         assert(report.chunkCount > 3)
         assertEquals(passages.mkString, text)
         assertEquals(passages, repeated)
+        assertEquals(bounded, repeated)
         assertEquals(inputs.map(_._1), passages)
         assert(
           entries.forall(entry => entry.chunk.sourceId == source.id && entry.chunk.attributes == source.attributes)
@@ -78,6 +82,41 @@ final class WordPieceTokenizerSuite extends ZSuite:
           inputs.map(_._2.inputIds.takeWhile(_ != 0L)),
           unbounded.map(_.inputIds.takeWhile(_ != 0L))
         )
+      }
+    }
+  }
+
+  testZ("WordPieceTokenizer stops token expansion within a single source before visiting the remaining split tree") {
+    withTokenizer { tokenizer =>
+      val text = "a " * 100000 + "\u0130"
+      for {
+        index <- InMemoryVectorIndex.make
+        vector <- ZIO.fromEither(Embedding.normalized(Chunk(1f, 0f)))
+        _ <- index.replace(Chunk(IndexedChunk(RagChunk("old#1", "old", "previous index", Map.empty), vector)))
+        prepared <- Ref.make(Vector.empty[Int])
+        embedded <- Ref.make(0)
+        backend = new EmbeddingService {
+          override def preparePassages(text: String) = ZIO.dieMessage("Ingestion must pass its remaining budget")
+          override def preparePassages(text: String, maxPassages: Int) =
+            prepared.update(_ :+ maxPassages) *> tokenizer.split(text, 3, maxPassages)
+          def embed(texts: Chunk[String]) = embedded.update(_ + 1).as(Chunk.fill(texts.size)(vector))
+        }
+        rag = RagServiceLive.make(backend, index, RagConfig(ChunkingConfig(text.length + 1, 0), maxChunks = 3))
+        failed <- rag.rebuild(Chunk(RagSource("expanded", text))).either
+        budgets <- prepared.get
+        calls <- embedded.get
+        preserved <- index.nearest(vector, RetrievalOptions(minScore = -1d))
+        // An eager traversal reaches this unsplittable tail and reports Tokenization, not the early budget error.
+        unbounded <- tokenizer.split("a " * 8 + "\u0130", 3).either
+        bounded <- tokenizer.split("a " * 8 + "\u0130", 3, 2).either
+      } yield {
+        assert(failed.left.exists(_.isInstanceOf[RagError.InvalidConfiguration]))
+        assertEquals(budgets, Vector(3))
+        assertEquals(calls, 0)
+        assertEquals(preserved.map(_.id), Chunk("old#1"))
+        assertEquals(preserved.map(_.text), Chunk("previous index"))
+        assert(unbounded.left.exists(_.isInstanceOf[RagError.Tokenization]))
+        assert(bounded.left.exists(_.isInstanceOf[RagError.InvalidConfiguration]))
       }
     }
   }

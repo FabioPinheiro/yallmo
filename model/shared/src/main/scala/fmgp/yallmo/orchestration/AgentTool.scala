@@ -24,7 +24,7 @@ final case class AgentTool[-R](definition: ToolDefinition, functions: Chunk[Agen
 }
 
 /** A resolution-time transformation of the permitted tool catalog, composable inside Agent.toolWirings. */
-type ToolWiring = Seq[AgentTool[Any]] => IO[YallmoError, Seq[AgentTool[Any]]]
+type ToolWiring = Seq[AgentTool[RunContext]] => IO[YallmoError, Seq[AgentTool[RunContext]]]
 
 object AgentTool {
 

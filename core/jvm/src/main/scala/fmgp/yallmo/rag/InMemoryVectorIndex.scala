@@ -16,23 +16,35 @@ final class InMemoryVectorIndex private (state: Ref.Synchronized[Chunk[IndexedCh
       if compatible.size != entries.size then
         ZIO.fail(RagError.Index("The index contains embeddings with incompatible dimensions"))
       else
-        ZIO.succeed(
-          compatible
+        ZIO.succeed {
+          val selected = compatible
+            .filterNot(entry => options.excludedSourceIds.contains(entry.chunk.sourceId))
             .map(entry => entry -> similarity(query, entry.embedding))
             .filter(_._2 >= options.minScore)
             .sortBy { case (_, score) => -score }
             .take(options.topK)
+          val documents = selected
             .foldLeft(Chunk.empty[RetrievedDocument] -> 0) { case ((documents, usedCharacters), (entry, score)) =>
               val remaining = options.maxContextCharacters - usedCharacters
               if remaining <= 0 then documents -> usedCharacters
               else
                 val text = entry.chunk.text.take(remaining)
-                (documents :+ RetrievedDocument(entry.chunk.id, entry.chunk.sourceId, text, score)) ->
+                (documents :+ RetrievedDocument(
+                  entry.chunk.id,
+                  entry.chunk.sourceId,
+                  text,
+                  score,
+                  text.length < entry.chunk.text.length
+                )) ->
                   (usedCharacters + text.length)
             }
             ._1
-        )
+          documents.map(_.copy(selectionTruncated = documents.size < selected.size))
+        }
     }
+
+  private[yallmo] def chunk(id: String): UIO[Option[RagChunk]] =
+    state.get.map(_.find(_.chunk.id == id).map(_.chunk))
 
   private def validateDimensions(entries: Chunk[IndexedChunk]): IO[RagError, Unit] =
     entries.headOption match

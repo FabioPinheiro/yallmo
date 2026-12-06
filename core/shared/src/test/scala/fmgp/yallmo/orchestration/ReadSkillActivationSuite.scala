@@ -114,12 +114,16 @@ final class ReadSkillActivationSuite extends ZSuite {
         AgentCapabilities(skills = Some(Set("b"))),
         Chunk.empty
       )
-      permitted <- wiredA.functions.head.execute(ExternalFunctionCall(reader.definition.name, call("a").argumentsJson))
+      permitted <- wiredA.functions.head
+        .execute(ExternalFunctionCall(reader.definition.name, call("a").argumentsJson))
+        .provideEnvironment(ZEnvironment(RunContext()))
       denied <- wiredA.functions.head
         .execute(ExternalFunctionCall(reader.definition.name, call("b", true).argumentsJson))
+        .provideEnvironment(ZEnvironment(RunContext()))
         .either
       independent <- wiredB.functions.head
         .execute(ExternalFunctionCall(reader.definition.name, call("a").argumentsJson))
+        .provideEnvironment(ZEnvironment(RunContext()))
         .either
       adapter = new Agent[Any] {
         val id = ReadSkillActivationSuite.this.id
@@ -285,7 +289,7 @@ final class ReadSkillActivationSuite extends ZSuite {
   testZ("allowed factory-installed reader uses final ownership and retains skill restrictions") {
     val policy = AgentCapabilities(
       tools = Some(Set(SkillsToolDefinition.name)),
-      functions = Some(Set(SkillsToolDefinition.ReadSkill)),
+      functions = Some(SkillsToolDefinition.ProtectedFunctions),
       skills = Some(Set("a"))
     )
     for {
@@ -293,14 +297,29 @@ final class ReadSkillActivationSuite extends ZSuite {
         id,
         context.copy(functions = Chunk.empty, tools = Chunk.empty),
         Chunk.empty,
-        _ => ZIO.succeed(Seq(AgentTool(SkillsToolDefinition, Chunk(ReadSkillTool(context.skills))))),
+        _ =>
+          ZIO.succeed(
+            Seq(
+              AgentTool(
+                ToolDefinition(SkillsToolDefinition.name, Set(reader.definition)),
+                Chunk(ReadSkillTool(context.skills))
+              )
+            )
+          ),
         policy,
         Chunk.empty
       )
       installed = wired.functions.find(_.definition.name == SkillsToolDefinition.ReadSkill).get
-      main <- installed.execute(ExternalFunctionCall(reader.definition.name, call("a").argumentsJson))
-      section <- installed.execute(ExternalFunctionCall(reader.definition.name, call("a", true).argumentsJson))
-      denied <- installed.execute(ExternalFunctionCall(reader.definition.name, call("b", true).argumentsJson)).either
+      main <- installed
+        .execute(ExternalFunctionCall(reader.definition.name, call("a").argumentsJson))
+        .provideEnvironment(ZEnvironment(RunContext()))
+      section <- installed
+        .execute(ExternalFunctionCall(reader.definition.name, call("a", true).argumentsJson))
+        .provideEnvironment(ZEnvironment(RunContext()))
+      denied <- installed
+        .execute(ExternalFunctionCall(reader.definition.name, call("b", true).argumentsJson))
+        .provideEnvironment(ZEnvironment(RunContext()))
+        .either
     } yield {
       assertEquals(wired.context.functions, Chunk(reader.definition))
       assertEquals(wired.context.skills, Chunk(a))
@@ -321,7 +340,10 @@ final class ReadSkillActivationSuite extends ZSuite {
         id,
         context,
         Chunk(reader),
-        _ => ZIO.succeed(Seq(AgentTool(SkillsToolDefinition, Chunk(replacement)))),
+        _ =>
+          ZIO.succeed(
+            Seq(AgentTool(ToolDefinition(SkillsToolDefinition.name, Set(reader.definition)), Chunk(replacement)))
+          ),
         AgentCapabilities(),
         Chunk.empty
       )
@@ -364,6 +386,7 @@ final class ReadSkillActivationSuite extends ZSuite {
               .find(_.definition.name == reader.definition.name)
               .get
               .execute(ExternalFunctionCall(reader.definition.name, call("b", true).argumentsJson))
+              .provideEnvironment(ZEnvironment(RunContext()))
               .either
             _ <- checked.set(result == Left(YallmoError.UnknownSkill("b")))
           } yield tools,

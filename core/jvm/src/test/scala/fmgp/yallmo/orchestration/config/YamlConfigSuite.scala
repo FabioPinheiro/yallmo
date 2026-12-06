@@ -296,4 +296,20 @@ providers:
   extension (paths: java.util.stream.Stream[Path])
     private def useCount: Long = try paths.count()
     finally paths.close()
+  test("skillSearch settings round trip YAML as inert portable configuration") {
+    val path = Path.of("skill-search.yaml")
+    val text = """skillSearch:
+  enabled: true
+  modelPath: /provisioned/pinned/model.onnx
+  vocabularyPath: /provisioned/pinned/vocab.txt
+  maxResidentIndexes: 2
+"""
+    val document = ConfigDocument.parse(path, text).toOption.get
+    assertEquals(document.config.skillSearch.maxResidentIndexes, 2)
+    assert(document.config.skillSearch.enabled)
+    val rendered = document.render(document.json).toOption.get
+    assertEquals(ConfigDocument.parse(path, rendered).toOption.get.config, document.config)
+    assert(ConfigDocument.parse(path, text.replace("maxResidentIndexes: 2", "maxResidentIndexes: 0")).isLeft)
+  }
+
 }

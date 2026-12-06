@@ -209,7 +209,9 @@ final class ServerApplicationSuite extends FunSuite {
         loadedSkill <- application.application.skillService.readSkill(fmgp.yallmo.skill.SkillRef("grilling")).either
         selection <- application.application.resolve(first)
         boundReader = selection.functions.find(_.definition.name == SkillsToolDefinition.ReadSkill).get
-        mainRead <- boundReader.execute(ExternalFunctionCall(SkillsToolDefinition.ReadSkill, """{"name":"grilling"}"""))
+        mainRead <- boundReader
+          .execute(ExternalFunctionCall(SkillsToolDefinition.ReadSkill, """{"name":"grilling"}"""))
+          .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext()))
         sectionRead <- application.application.invoke(
           Message(
             MessageData(
@@ -229,6 +231,7 @@ final class ServerApplicationSuite extends FunSuite {
         )
         deniedRead <- boundReader
           .execute(ExternalFunctionCall(SkillsToolDefinition.ReadSkill, """{"name":"denied","section":"safety.md"}"""))
+          .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext()))
           .either
         unknown <- ServerApplication
           .make(

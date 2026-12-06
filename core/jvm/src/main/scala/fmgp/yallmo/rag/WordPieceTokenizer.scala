@@ -21,7 +21,7 @@ final class WordPieceTokenizer private (vocabulary: Map[String, Long]) extends T
   override def encode(text: String, maxTokens: Int): IO[RagError, TokenizedInput] =
     validateLimit(maxTokens) *> ZIO
       .attempt {
-        val content = contentIds(text).take(maxTokens - 2)
+        val content = contentIds(text).take(maxTokens - 2).toVector
         val ids = (Vector(clsId) ++ content ++ Vector(sepId)).padTo(maxTokens, padId)
         val mask = Vector.fill(content.size + 2)(1L).padTo(maxTokens, 0L)
         TokenizedInput(Chunk.fromIterable(ids), Chunk.fromIterable(mask), Chunk.fill(maxTokens)(0L))
@@ -29,44 +29,50 @@ final class WordPieceTokenizer private (vocabulary: Map[String, Long]) extends T
       .mapError(error => RagError.Tokenization("Unable to tokenize text", error))
 
   override def split(text: String, maxTokens: Int): IO[RagError, Chunk[String]] =
-    validateLimit(maxTokens) *> splitToFit(text, maxTokens - 2)
+    split(text, maxTokens, Int.MaxValue)
+
+  override def split(text: String, maxTokens: Int, maxPassages: Int): IO[RagError, Chunk[String]] =
+    validateLimit(maxTokens) *> splitToFit(text, maxTokens - 2, maxPassages)
 
   private def validateLimit(maxTokens: Int): IO[RagError, Unit] =
     if maxTokens >= 3 then ZIO.unit
     else ZIO.fail(RagError.InvalidConfiguration("maxTokens must leave space for CLS, content and SEP tokens"))
 
-  private def contentIds(text: String): Vector[Long] = basicTokens(text).flatMap(wordPieces)
+  private def contentIds(text: String): Iterator[Long] = basicTokens(text).flatMap(wordPieces)
 
-  private def splitToFit(text: String, contentBudget: Int): IO[RagError, Chunk[String]] =
+  private def splitToFit(text: String, contentBudget: Int, maxPassages: Int): IO[RagError, Chunk[String]] =
     ZIO.suspendSucceed {
-      ZIO
-        .attempt(contentIds(text).size)
-        .mapError(error => RagError.Tokenization("Unable to tokenize passage", error))
-        .flatMap { count =>
-          if count <= contentBudget then ZIO.succeed(Chunk(text))
-          else if text.codePointCount(0, text.length) <= 1 then
-            ZIO.fail(
-              RagError
-                .Tokenization("A single character exceeds the model token budget", new IllegalArgumentException(text))
-            )
-          else
-            val midpoint = text.offsetByCodePoints(0, text.codePointCount(0, text.length) / 2)
-            val whitespace = text.lastIndexWhere(_.isWhitespace, midpoint)
-            val boundary =
-              if whitespace >= text.length / 4 && whitespace + 1 <= text.length * 3 / 4 then whitespace + 1
-              else midpoint
-            // Re-tokenize both substrings: WordPiece counts can change at a split inside an identifier.
-            for
-              left <- splitToFit(text.substring(0, boundary), contentBudget)
-              right <- splitToFit(text.substring(boundary), contentBudget)
-            yield left ++ right
-        }
+      if maxPassages <= 0 then ZIO.fail(RagError.InvalidConfiguration("Chunk budget exceeded"))
+      else
+        ZIO
+          .attempt(contentIds(text).take(contentBudget + 1).size)
+          .mapError(error => RagError.Tokenization("Unable to tokenize passage", error))
+          .flatMap { count =>
+            if count <= contentBudget then ZIO.succeed(Chunk(text))
+            else if text.codePointCount(0, text.length) <= 1 then
+              ZIO.fail(
+                RagError
+                  .Tokenization("A single character exceeds the model token budget", new IllegalArgumentException(text))
+              )
+            else if maxPassages == 1 then ZIO.fail(RagError.InvalidConfiguration("Chunk budget exceeded"))
+            else
+              val midpoint = text.offsetByCodePoints(0, text.codePointCount(0, text.length) / 2)
+              val whitespace = text.lastIndexWhere(_.isWhitespace, midpoint)
+              val boundary =
+                if whitespace >= text.length / 4 && whitespace + 1 <= text.length * 3 / 4 then whitespace + 1
+                else midpoint
+              // Re-tokenize both substrings: WordPiece counts can change at a split inside an identifier.
+              for
+                // Both nonempty halves need a passage: reserve one before descending into the left subtree.
+                left <- splitToFit(text.substring(0, boundary), contentBudget, maxPassages - 1)
+                right <- splitToFit(text.substring(boundary), contentBudget, maxPassages - left.size)
+              yield left ++ right
+          }
     }
 
-  private def basicTokens(text: String): Vector[String] =
+  private def basicTokens(text: String): Iterator[String] =
     """[\p{L}\p{N}]+|[^\s\p{L}\p{N}]""".r
       .findAllIn(text.toLowerCase(Locale.ROOT))
-      .toVector
 
   private def wordPieces(token: String): Vector[Long] =
     if token.length > 100 then Vector(unknownId)

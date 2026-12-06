@@ -11,14 +11,14 @@ import zio.*
 final case class ResolvedAgent private[orchestration] (
     program: AgentInstance[Any],
     context: StaticContext[Any],
-    functions: Chunk[AgentFunction[Any]],
+    functions: Chunk[AgentFunction[RunContext]],
     adapter: Agent[Any],
     filesystem: Option[FsRead],
     providerId: Option[ProviderId],
     settings: Option[ConfiguredAgentSettings],
     budget: AgentBudget = AgentBudget.default
 ) {
-  def tools: Chunk[AgentTool[Any]] = AgentTool.group(context.tools, functions)
+  def tools: Chunk[AgentTool[RunContext]] = AgentTool.group(context.tools, functions)
   def id: AgentId = program.id
   def systemPrompt: String = context.systemPrompt
 }

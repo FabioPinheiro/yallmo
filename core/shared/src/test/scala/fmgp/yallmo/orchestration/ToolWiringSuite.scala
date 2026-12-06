@@ -20,11 +20,11 @@ final class ToolWiringSuite extends FunSuite {
     def execute(call: ExternalFunctionCall): IO[YallmoError, ExternalFunctionResult] =
       ZIO.succeed(ExternalFunctionResult(s"$description:${call.functionKey.value}"))
   }
-  private def tool(name: String, functions: AgentFunction[Any]*): AgentTool[Any] =
+  private def tool(name: String, functions: AgentFunction[RunContext]*): AgentTool[RunContext] =
     AgentTool(ToolDefinition(ToolKey.unsafe(name), functions.map(_.definition).toSet), Chunk.fromIterable(functions))
 
   private def resolve(
-      base: Chunk[AgentTool[Any]],
+      base: Chunk[AgentTool[RunContext]],
       wiring: ToolWiring = tools => ZIO.succeed(tools),
       policy: AgentCapabilities = AgentCapabilities(),
       declared: Chunk[AgentCapabilities] = Chunk.empty
@@ -310,7 +310,7 @@ final class ToolWiringSuite extends FunSuite {
         seen <- Ref.make(Vector.empty[Chunk[FunctionToolDefinition]])
         delegate = new AudioAgent[Any] {
           val id = ToolWiringSuite.this.id
-          override def toolWirings(tools: Seq[AgentTool[Any]]): IO[YallmoError, Seq[AgentTool[Any]]] =
+          override def toolWirings(tools: Seq[AgentTool[RunContext]]): IO[YallmoError, Seq[AgentTool[RunContext]]] =
             count.update(_ + 1).as(tools :+ local)
           def turn(request: AgentTurnRequest): IO[YallmoError, AgentTurnResponse] =
             seen

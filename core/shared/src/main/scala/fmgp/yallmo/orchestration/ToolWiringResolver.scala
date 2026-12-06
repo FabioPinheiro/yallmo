@@ -1,6 +1,6 @@
 package fmgp.yallmo.orchestration
 
-import fmgp.yallmo.skill.ReadSkillTool
+import fmgp.yallmo.skill.{ReadSkillTool, SkillSearchTool}
 import fmgp.yallmo.model.{AgentId, YallmoError}
 import fmgp.yallmo.orchestration.config.AgentCapabilities
 import fmgp.yallmo.tool.{FunctionToolDefinition, SkillsToolDefinition, ToolDefinition}
@@ -8,42 +8,50 @@ import zio.*
 
 /** The resolution boundary, shared by the catalog and focused offline composition tests. */
 private[orchestration] object ToolWiringResolver {
-  final case class Result(context: StaticContext[Any], functions: Chunk[AgentFunction[Any]])
+  final case class Result(context: StaticContext[Any], functions: Chunk[AgentFunction[RunContext]])
 
   def resolve(
       id: AgentId,
       context: StaticContext[Any],
-      functions: Chunk[AgentFunction[Any]],
+      functions: Chunk[AgentFunction[RunContext]],
       wiring: ToolWiring,
       policy: AgentCapabilities,
       declaredPolicies: Chunk[AgentCapabilities]
   ): IO[YallmoError, Result] = {
-    val readerPolicy = declaredPolicies.foldLeft(policy)((effective, declared) => effective.intersect(declared))
+    val skillPolicy = declaredPolicies.foldLeft(policy)((effective, declared) => effective.intersect(declared))
 
-    // Trusted wiring additions remain unrestricted except for the skill reader's explicit authorization contract.
-    def restrictReader(current: StaticContext[Any]): StaticContext[Any] = {
+    // Trusted wiring additions remain unrestricted except for the protected skill operations' explicit authorization contract.
+    def restrictSkills(current: StaticContext[Any]): StaticContext[Any] = {
       val permitted = current.functions.filter(function =>
-        function.name != SkillsToolDefinition.ReadSkill || readerPolicy.allowsFunction(function.name, current.tools)
+        !SkillsToolDefinition.isProtected(function.name) || skillPolicy.allowsFunction(function.name, current.tools)
       )
       current.copy(functions = permitted, tools = ToolDefinition.available(current.tools, permitted))
     }
 
-    def asContext(tools: Seq[AgentTool[Any]]): StaticContext[Any] =
+    def asContext(tools: Seq[AgentTool[RunContext]]): StaticContext[Any] =
       context.copy(
         tools = Chunk.fromIterable(tools.map(_.definition)),
         functions = Chunk.fromIterable(tools.flatMap(_.functions.map(_.definition)))
       )
 
     for {
+      _ <- ZIO.foreachDiscard(declaredPolicies :+ policy)(p => ZIO.fromEither(p.validateSkillSelection(id)))
+      _ <- ZIO.fromEither(skillPolicy.validateSkillSelection(id))
       _ <- ZIO.fromEither(validateCatalog(context.tools, functions.map(_.definition)))
       base = AgentTool.group(context.tools, functions)
       _ <- ZIO.fromEither(validateTools(base))
-      filtered = restrictReader(policy.restrict(asContext(base)))
+      filtered = restrictSkills(policy.restrict(asContext(base)))
+      selected = base.flatMap(_.functions).filter(f => filtered.functions.contains(f.definition)).map {
+        case reader: ReadSkillTool   => reader.narrow(skillPolicy.restrict(filtered).skills)
+        case search: SkillSearchTool => search.narrow(skillPolicy.restrict(filtered).skills)
+        case function                => function
+      }
+      readable = ReadSkillTool.executableContext(filtered, selected)
       input = AgentTool.group(
-        filtered.tools,
-        base.flatMap(_.functions).filter(f => filtered.functions.contains(f.definition)).map {
-          case reader: ReadSkillTool => reader.narrow(readerPolicy.restrict(filtered).skills)
-          case function              => function
+        readable.tools,
+        selected.filter(f => readable.functions.contains(f.definition)).map {
+          case search: SkillSearchTool => search.narrow(readable.skills)
+          case function                => function
         }
       )
       output <- wiring(input)
@@ -52,20 +60,28 @@ private[orchestration] object ToolWiringResolver {
       known = asContext(base)
       available = asContext(output).copy(skills = filtered.skills)
       accumulated = known.copy(
-        tools = (known.tools ++ available.tools).distinctBy(_.name),
+        tools = (known.tools ++ available.tools ++ context.tools.filter(_.name == SkillsToolDefinition.name))
+          .distinctBy(_.name),
         functions = (known.functions ++ available.functions).distinctBy(_.name)
       )
       _ <- ZIO.foreachDiscard(declaredPolicies :+ policy)(p => ZIO.fromEither(p.validateIds(id, accumulated)))
-      permitted = restrictReader(available)
+      permitted = restrictSkills(available)
       bound = Chunk
         .fromIterable(output.flatMap(_.functions))
         .filter(f => permitted.functions.contains(f.definition))
         .map {
-          case reader: ReadSkillTool => reader.narrow(readerPolicy.restrict(permitted).skills)
-          case function              => function
+          case reader: ReadSkillTool   => reader.narrow(skillPolicy.restrict(permitted).skills)
+          case search: SkillSearchTool => search.narrow(skillPolicy.restrict(permitted).skills)
+          case function                => function
         }
       executable = ReadSkillTool.executableContext(permitted, bound)
-    } yield Result(executable, bound.filter(f => executable.functions.contains(f.definition)))
+    } yield Result(
+      executable,
+      bound.filter(f => executable.functions.contains(f.definition)).map {
+        case search: SkillSearchTool => search.narrow(executable.skills)
+        case function                => function
+      }
+    )
   }
 
   private def unique[A](kind: String, keys: Iterable[A]): Either[YallmoError, Unit] = {
@@ -95,7 +111,7 @@ private[orchestration] object ToolWiringResolver {
       )
     } yield ()
 
-  private def validateTools(tools: Seq[AgentTool[Any]]): Either[YallmoError, Unit] =
+  private def validateTools(tools: Seq[AgentTool[RunContext]]): Either[YallmoError, Unit] =
     for {
       _ <- validateCatalog(tools.map(_.definition), tools.flatMap(_.functions.map(_.definition)))
       _ <- Either.cond(

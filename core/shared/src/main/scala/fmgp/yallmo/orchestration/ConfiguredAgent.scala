@@ -11,7 +11,7 @@ private[orchestration] class ConfiguredAgent(
     val capabilities: AgentCapabilities
 ) extends Agent[Any]
     with HasAgentCapabilities {
-  override def toolWirings(tools: Seq[AgentTool[Any]]): IO[YallmoError, Seq[AgentTool[Any]]] =
+  override def toolWirings(tools: Seq[AgentTool[RunContext]]): IO[YallmoError, Seq[AgentTool[RunContext]]] =
     delegate.toolWirings(tools)
   override val id: AgentId = delegate.id
 

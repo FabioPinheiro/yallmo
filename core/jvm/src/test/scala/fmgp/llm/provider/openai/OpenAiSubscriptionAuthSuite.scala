@@ -13,7 +13,11 @@ import zio.http.*
 
 final class OpenAiSubscriptionAuthSuite extends FunSuite {
   private def run[A](effect: Task[A]): A =
-    Unsafe.unsafe { unsafe ?=> Runtime.default.unsafe.run(effect).getOrThrowFiberFailure() }
+    Unsafe.unsafe { unsafe ?=>
+      Runtime.default.unsafe
+        .run(effect.provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext())))
+        .getOrThrowFiberFailure()
+    }
 
   private def fakeClient(respond: Request => Task[Response]): Client =
     Client.fromDriver(new ZClient.Driver[Any, Scope, Throwable] {
@@ -450,7 +454,9 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
         customized <- injected.toolWirings(base)
         unchanged <- defaultAgent.toolWirings(tools)
         hello = tools.head.functions.head
-        result <- hello.execute(ExternalFunctionCall(hello.definition.name, """{"code":"hello.helloWorld"}"""))
+        result <- hello
+          .execute(ExternalFunctionCall(hello.definition.name, """{"code":"hello.helloWorld"}"""))
+          .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext()))
         compositionCount <- compositions.get
         afterUtility <- calls.get
         turn <- injected.turn(

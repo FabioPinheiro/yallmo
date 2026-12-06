@@ -1,5 +1,6 @@
 package fmgp.yallmo.agents
 
+import fmgp.yallmo.orchestration.RunContext
 import fmgp.yallmo.orchestration.config.ConfigService
 
 import fmgp.yallmo.tool.{BashToolDefinition, CoachToolDefinition, FunctionCall, FunctionCallId, FunctionToolDefinition}
@@ -52,7 +53,7 @@ final class CoachAgentSuite extends FunSuite {
       val second: ToolWiring = tools => seen.update(_ :+ "second").as(tools)
       val underlying = new Agent[Any] {
         val id: AgentId = CoachAgentSuite.this.id
-        override def toolWirings(tools: Seq[AgentTool[Any]]): IO[YallmoError, Seq[AgentTool[Any]]] =
+        override def toolWirings(tools: Seq[AgentTool[RunContext]]): IO[YallmoError, Seq[AgentTool[RunContext]]] =
           for {
             initial <- first(tools)
             result <- second(initial)

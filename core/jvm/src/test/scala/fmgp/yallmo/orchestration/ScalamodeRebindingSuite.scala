@@ -16,8 +16,12 @@ import munit.FunSuite
 import zio.*
 
 final class ScalamodeRebindingSuite extends FunSuite {
-  private def run[A](effect: ZIO[Any, Any, A]): A =
-    Unsafe.unsafe { unsafe ?=> Runtime.default.unsafe.run(effect).getOrThrowFiberFailure() }
+  private def run[A](effect: ZIO[fmgp.yallmo.orchestration.RunContext, Any, A]): A =
+    Unsafe.unsafe { unsafe ?=>
+      Runtime.default.unsafe
+        .run(effect.provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext())))
+        .getOrThrowFiberFailure()
+    }
   private val executor = new ScalaExecutor {
     def isAvailable = ZIO.succeed(true)
     def execute(code: String, timeout: Duration, maxOutputBytes: Int, dependencies: Seq[String]) =

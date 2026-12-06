@@ -27,9 +27,9 @@ final class ScalamodeFunctionSuite extends ZSuite {
           executor.execute(prefix.value + call.argumentsJson, 1.second, 100, Seq.empty).orDie
         )
     })
-    override def bindDefaultScalamode(binding: ScalamodeFunction.DefaultBinding) = {
+    override def bindDefaultScalamode[R1 <: Prefix](binding: ScalamodeFunction.DefaultBinding[R1]) = {
       val replacement = binding.bind(ScalamodeFunction.Settings(1.second, 100, Seq.empty))
-      Some(new ScalamodeFunction[Prefix] {
+      Some(new ScalamodeFunction[R1] {
         val definition = replacement.definition
         def execute(call: ExternalFunctionCall) = ZIO.serviceWithZIO[Prefix](prefix =>
           replacement.execute(call).map(output => ExternalFunctionResult(prefix.value + output.text))
@@ -58,7 +58,7 @@ final class ScalamodeFunctionSuite extends ZSuite {
     val rebound = ScalamodeFunction
       .from(bound)
       .get
-      .bindDefaultScalamode(new ScalamodeFunction.DefaultBinding {
+      .bindDefaultScalamode(new ScalamodeFunction.DefaultBinding[Any] {
         def bind(settings: ScalamodeFunction.Settings) = replacement
       })
       .get

@@ -72,7 +72,7 @@ object AgentToolWirings {
       service: ScalamodeService,
       executor: ScalaExecutor
   ): ToolWiring = tools => {
-    val binding = new ScalamodeFunction.DefaultBinding {
+    val binding = new ScalamodeFunction.DefaultBinding[Any] {
       def bind(settings: ScalamodeFunction.Settings) =
         ScalamodePlan(settings, Some(service)).function(executor)
     }
@@ -108,7 +108,27 @@ object AgentToolWirings {
         Set(FilesystemToolDefinition.ReadFile, FilesystemToolDefinition.ListFiles).contains(function.definition.name)
       )
     if reads.isEmpty then ZIO.succeed(tools)
-    else withService(readService(reads, route, endpoint), executor)(tools)
+    else {
+      val binding = new ScalamodeFunction.DefaultBinding[RunContext] {
+        def bind(settings: ScalamodeFunction.Settings) = dynamicReads(settings, executor, reads, route, endpoint)
+      }
+      val replacements = tools
+        .filter(_.name == ToolKey.Scalamode)
+        .flatMap(_.functions)
+        .flatMap { function =>
+          ScalamodeFunction.from(function).flatMap(_.bindDefaultScalamode(binding)).map(function -> _)
+        }
+        .toMap
+      if replacements.isEmpty then ZIO.succeed(tools)
+      else
+        ZIO.succeed(tools.map { tool =>
+          if tool.name != ToolKey.Scalamode then tool
+          else {
+            val functions = tool.functions.map(function => replacements.getOrElse(function, function))
+            AgentTool(ToolDefinition(tool.name, functions.map(_.definition).toSet), functions)
+          }
+        })
+    }
   }
 
   /** Opt into structured FsRead and, only when explicitly supplied, FsWrite-backed services. Both native read/list
@@ -134,6 +154,73 @@ object AgentToolWirings {
       }
       withService(service, executor)(tools)
     }
+  }
+
+  private def dynamicReads(
+      settings: ScalamodeFunction.Settings,
+      executor: ScalaExecutor,
+      reads: Seq[AgentFunction[RunContext]],
+      route: ScalamodePlatform.RpcRoute,
+      endpoint: String
+  ): ScalamodeFunction[RunContext] = new ScalamodeFunction[RunContext] {
+    // Documentation and schema depend only on declared native functions, not on the active transcript.
+    val definition = ScalamodeToolDefinition.forEnvironment(
+      settings.executionEnvironment,
+      Seq(readInspection(reads.map(_.definition)))
+    )
+    override def executionEnvironment = Some(settings.executionEnvironment)
+    override def withExecutor(replacement: ScalaExecutor) =
+      Some(dynamicReads(settings, replacement, reads, route, endpoint))
+    override def withExecutionEnvironment(selected: ScalaExecutionEnvironment, replacement: ScalaExecutor) =
+      Some(dynamicReads(settings.copy(executionEnvironment = selected), replacement, reads, route, endpoint))
+    override def bindDefaultScalamode[R1 <: RunContext](binding: ScalamodeFunction.DefaultBinding[R1]) = None
+    def execute(call: ExternalFunctionCall) = ZIO.serviceWithZIO[RunContext] { current =>
+      val bound = reads.map(function => AgentFunction.provideEnvironment(function, ZEnvironment(current)))
+      ScalamodePlan(settings, Some(readService(bound, route, endpoint))).function(executor).execute(call)
+    }
+  }
+
+  private def readInspection(reads: Seq[FunctionToolDefinition]): ScalamodeServiceApi = {
+    val canRead = reads.exists(_.name == FilesystemToolDefinition.ReadFile)
+    val canList = reads.exists(_.name == FilesystemToolDefinition.ListFiles)
+    val apiView = if canRead && canList then "NativeReadTools"
+    else if canRead then "NativeReadFile"
+    else if canList then "NativeListFiles"
+    else "scala.Unit"
+    val scalaApi: Option[String] = Some(
+      (Seq(
+        "package fmgp.yallmo.tool.scalamode",
+        "",
+        "import zio.IO",
+        "",
+        "final case class ReadToolError(kind: String, message: String)",
+        ""
+      ) ++
+        Option.when(canRead)(
+          "trait NativeReadFile {\n  def readFile(path: String): IO[ReadToolError, String]\n}"
+        ) ++
+        Option.when(canList)(
+          "trait NativeListFiles {\n  def listFiles(path: String): IO[ReadToolError, String]\n}"
+        ) ++
+        Option.when(canRead && canList)("trait NativeReadTools extends NativeReadFile with NativeListFiles") ++
+        Seq("", s"// Available in the snippet as: reads: ${if canRead || canList then apiView else "Unit"}"))
+        .mkString("\n")
+    )
+    val apiDocs = (Seq(
+      "Plain values and ZIO[Any, E, A] effects are supported; no environment is provided.",
+      "ReadToolError(kind, message) preserves native failure kind/message; infrastructure errors use RpcError.",
+      "Paths and output follow the exact selected native tools. Results are tool text, not decoded JSON or structured listings."
+    ) ++ reads.map(function =>
+      s"reads.${function.name.value}(path: String): ZIO[Any, ReadToolError, String]. ${function.description} " +
+        (if function.name == FilesystemToolDefinition.ReadFile then "Normally UTF-8 file contents."
+         else "Normally newline-separated direct entry names.")
+    )).mkString(" ")
+    ScalamodeServiceApi(
+      "reads",
+      List(if canRead || canList then "fmgp.yallmo.tool.scalamode." + apiView else apiView),
+      apiDocs,
+      scalaApi
+    )
   }
 
   private[scalamode] def readService(
@@ -167,34 +254,9 @@ object AgentToolWirings {
       case (false, false) => "scala.Unit" -> "runPure"
     }
     new ScalamodeService {
-      override val scalaApi: Option[String] = Some(
-        (Seq(
-          "package fmgp.yallmo.tool.scalamode",
-          "",
-          "import zio.IO",
-          "",
-          "final case class ReadToolError(kind: String, message: String)",
-          ""
-        ) ++
-          Option.when(canRead)(
-            "trait NativeReadFile {\n  def readFile(path: String): IO[ReadToolError, String]\n}"
-          ) ++
-          Option.when(canList)(
-            "trait NativeListFiles {\n  def listFiles(path: String): IO[ReadToolError, String]\n}"
-          ) ++
-          Option.when(canRead && canList)("trait NativeReadTools extends NativeReadFile with NativeListFiles") ++
-          Seq("", s"// Available in the snippet as: reads: ${if canRead || canList then apiView else "Unit"}"))
-          .mkString("\n")
-      )
-      val apiDocs = (Seq(
-        "Plain values and ZIO[Any, E, A] effects are supported; no environment is provided.",
-        "ReadToolError(kind, message) preserves native failure kind/message; infrastructure errors use RpcError.",
-        "Paths and output follow the exact selected native tools. Results are tool text, not decoded JSON or structured listings."
-      ) ++ reads.map(function =>
-        s"reads.${function.definition.name.value}(path: String): ZIO[Any, ReadToolError, String]. ${function.definition.description} " +
-          (if function.definition.name == FilesystemToolDefinition.ReadFile then "Normally UTF-8 file contents."
-           else "Normally newline-separated direct entry names.")
-      )).mkString(" ")
+      private val description = readInspection(reads.map(_.definition))
+      override val scalaApi = description.scalaApi
+      val apiDocs = description.description
       override val rpcBinding =
         Option.when(canRead || canList)(
           ScalamodeService.RpcBinding(endpoint, route, NativeReadToolsRuntime.contract.bind(api))

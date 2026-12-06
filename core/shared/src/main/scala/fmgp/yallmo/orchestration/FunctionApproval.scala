@@ -39,8 +39,16 @@ object FunctionApproval {
 
     override def executionEnvironment = tool.executionEnvironment
 
-    override def bindDefaultScalamode(binding: ScalamodeFunction.DefaultBinding): Option[ScalamodeFunction[R]] =
-      tool.bindDefaultScalamode(binding).map(guardScalamode(_, approval))
+    override def bindDefaultScalamode[R1 <: R](
+        binding: ScalamodeFunction.DefaultBinding[R1]
+    ): Option[ScalamodeFunction[R1]] =
+      tool.bindDefaultScalamode(binding).map { replacement =>
+        val retained = new FunctionApproval[R1] {
+          def approve(definition: FunctionToolDefinition, call: ExternalFunctionCall) =
+            approval.approve(definition, call)
+        }
+        guardScalamode(replacement, retained)
+      }
 
     override def withExecutionEnvironment(selected: ScalaExecutionEnvironment, executor: ScalaExecutor) =
       tool.withExecutionEnvironment(selected, executor).map(guardScalamode(_, approval))

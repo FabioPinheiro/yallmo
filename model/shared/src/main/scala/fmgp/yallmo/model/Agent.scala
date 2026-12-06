@@ -1,5 +1,6 @@
 package fmgp.yallmo.model
 
+import fmgp.yallmo.orchestration.RunContext
 import fmgp.yallmo.model.YallmoError
 import fmgp.yallmo.model.llm.{AgentTurnRequest, AgentTurnResponse}
 import fmgp.yallmo.orchestration.AgentTool
@@ -39,7 +40,7 @@ trait Agent[-Environment] {
     * compose utility factories explicitly. Permission filtering happens only before this method; resolution validates
     * the returned catalog without filtering it again. Wiring owns any added capabilities.
     */
-  def toolWirings(tools: Seq[AgentTool[Any]]): IO[YallmoError, Seq[AgentTool[Any]]] = ZIO.succeed(tools)
+  def toolWirings(tools: Seq[AgentTool[RunContext]]): IO[YallmoError, Seq[AgentTool[RunContext]]] = ZIO.succeed(tools)
 
   /** Do not call this method 'infer'. Infer is the correct verb for performing inference. But Agent might not be a LLM!
     *

@@ -9,7 +9,7 @@ import fmgp.yallmo.tool.*
 import fmgp.yallmo.tool.utpc.UTPCToolDefinition
 
 import fmgp.yallmo.fs.{FileSystem, FsRead, FsWrite}
-import fmgp.yallmo.orchestration.{AgentFunction, AgentTool, ExternalFunctionCall, ExternalFunctionResult}
+import fmgp.yallmo.orchestration.{AgentFunction, AgentTool, ExternalFunctionCall, ExternalFunctionResult, RunContext}
 import fmgp.yallmo.tool.sdlc.{SdlcService, SdlcTools}
 import zio.*
 
@@ -65,7 +65,11 @@ object ApplicationTools {
       BashTool.definition,
       RepositoryChangesTool.definition,
       ScalamodeTool.definition
-    ) ++ SdlcTools.Definitions ++ Chunk(SkillsToolDefinition.ReadSkillDefinition, UTPCToolDefinition.Definition)
+    ) ++ SdlcTools.Definitions ++ Chunk(
+      SkillsToolDefinition.ReadSkillDefinition,
+      SkillsToolDefinition.SearchSkillsDefinition,
+      UTPCToolDefinition.Definition
+    )
 
   val ToolDefinitions: Chunk[ToolDefinition] = Chunk(
     FilesystemToolDefinition,
@@ -122,6 +126,9 @@ object ApplicationTools {
           Option.unless(hasScala)(
             ScalamodeToolDefinition.Execute -> Chunk("Scala CLI (scala-cli) is not available on PATH")
           ),
+          Some(
+            SkillsToolDefinition.SearchSkills -> Chunk("Skill search requires an enabled scoped application runtime")
+          ),
         ).flatten
       ) ++ (if service.isEmpty then SdlcTools.Definitions.map(definition => definition.name -> Chunk(storageReason))
             else Chunk.empty)
@@ -157,9 +164,9 @@ object ApplicationTools {
 
   /** Reads use the selected private root. Process tools retain the workspace. */
   private[application] def selected(
-      tools: Chunk[AgentFunction[Any]],
+      tools: Chunk[AgentFunction[RunContext]],
       filesystem: Option[FsRead]
-  ): Chunk[AgentFunction[Any]] = tools.map { tool =>
+  ): Chunk[AgentFunction[RunContext]] = tools.map { tool =>
     filesystem match {
       case Some(fs) if tool.definition.name == FilesystemToolDefinition.ReadFile => bindFilesystem(new ReadFileTool, fs)
       case Some(fs) if tool.definition.name == FilesystemToolDefinition.ListFiles =>

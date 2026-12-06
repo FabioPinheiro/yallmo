@@ -12,6 +12,8 @@ import munit.FunSuite
 import zio.*
 
 final class ApplicationToolsSuite extends FunSuite {
+  private val searchUnavailable =
+    SkillsToolDefinition.SearchSkills -> Chunk("Skill search requires an enabled scoped application runtime")
   private val ownership =
     ApplicationTools.ToolDefinitions.flatMap(tool => tool.functions.map(function => function.name -> tool.name)).toMap
   private val allKeys = Chunk(
@@ -58,7 +60,7 @@ final class ApplicationToolsSuite extends FunSuite {
         tools.availability,
         ToolAvailability(
           expected,
-          Chunk(RepositoryChangesToolDefinition.Inspect -> Chunk("git is not available on PATH")),
+          Chunk(RepositoryChangesToolDefinition.Inspect -> Chunk("git is not available on PATH"), searchUnavailable),
           ownership
         )
       )
@@ -93,7 +95,7 @@ final class ApplicationToolsSuite extends FunSuite {
             calls <- services.calls.get
           } yield (first, second, calls)
         }
-        assertEquals(first.availability, ToolAvailability(allKeys, Chunk.empty, ownership))
+        assertEquals(first.availability, ToolAvailability(allKeys, Chunk(searchUnavailable), ownership))
         assertEquals(second.availability, first.availability)
         assertEquals(
           calls,
@@ -138,7 +140,8 @@ final class ApplicationToolsSuite extends FunSuite {
             FilesystemToolDefinition.ListFiles -> Chunk("workspace is not an accessible directory"),
             BashToolDefinition.Execute -> Chunk("bash is not available on PATH"),
             RepositoryChangesToolDefinition.Inspect -> Chunk("git is not available on PATH"),
-            ScalamodeToolDefinition.Execute -> Chunk("Scala CLI (scala-cli) is not available on PATH")
+            ScalamodeToolDefinition.Execute -> Chunk("Scala CLI (scala-cli) is not available on PATH"),
+            searchUnavailable
           )
         )
       }
@@ -169,7 +172,7 @@ final class ApplicationToolsSuite extends FunSuite {
       )
       assertEquals(
         tools.availability.unavailableFunctions,
-        Chunk(RepositoryChangesToolDefinition.Inspect -> Chunk("workspace is not a Git work tree"))
+        Chunk(RepositoryChangesToolDefinition.Inspect -> Chunk("workspace is not a Git work tree"), searchUnavailable)
       )
     }
   }
@@ -373,6 +376,7 @@ final class ApplicationToolsSuite extends FunSuite {
           assertEquals(
             tools.availability.unavailableFunctions.map(_._1),
             Chunk(
+              SkillsToolDefinition.SearchSkills,
               SdlcToolDefinition.SetTasks,
               SdlcToolDefinition.ReadTask,
               SdlcToolDefinition.SetIntents,

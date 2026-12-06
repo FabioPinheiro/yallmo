@@ -71,7 +71,12 @@ final case class ChunkingConfig(maxCharacters: Int = 900, overlapCharacters: Int
   * `minScore` is a cosine-similarity threshold. `maxContextCharacters` is a total budget across all returned chunks,
   * not a limit per chunk.
   */
-final case class RetrievalOptions(topK: Int = 5, minScore: Double = 0.2d, maxContextCharacters: Int = 5000):
+final case class RetrievalOptions(
+    topK: Int = 5,
+    minScore: Double = 0.2d,
+    maxContextCharacters: Int = 5000,
+    excludedSourceIds: Set[String] = Set.empty
+):
   require(topK > 0, "topK must be positive")
   require(minScore >= -1d && minScore <= 1d, "minScore must be a cosine similarity")
   require(maxContextCharacters > 0, "maxContextCharacters must be positive")
@@ -80,7 +85,8 @@ final case class RetrievalOptions(topK: Int = 5, minScore: Double = 0.2d, maxCon
 final case class RagConfig(
     chunking: ChunkingConfig = ChunkingConfig(),
     embeddingBatchSize: Int = 16,
-    defaultRetrieval: RetrievalOptions = RetrievalOptions()
+    defaultRetrieval: RetrievalOptions = RetrievalOptions(),
+    maxChunks: Int = Int.MaxValue
 ):
   require(embeddingBatchSize > 0, "embeddingBatchSize must be positive")
 
@@ -89,7 +95,14 @@ final case class RagConfig(
   * The `text` remains untrusted retrieved content; callers must render it as context rather than executable
   * instructions when passing it to an LLM.
   */
-final case class RetrievedDocument(id: String, source: String, text: String, score: Double)
+final case class RetrievedDocument(
+    id: String,
+    source: String,
+    text: String,
+    score: Double,
+    truncated: Boolean = false,
+    selectionTruncated: Boolean = false
+)
 
 /** Summary emitted after atomically replacing an index. */
 final case class IndexReport(sourceCount: Int, chunkCount: Int, dimensions: Int)

@@ -1,5 +1,6 @@
 package fmgp.yallmo.agents
 
+import fmgp.yallmo.orchestration.RunContext
 import fmgp.yallmo.fs.*
 import fmgp.yallmo.model.{Agent, AgentId, MessagePayload, YallmoError}
 import fmgp.yallmo.model.llm.{AgentTurnRequest, AgentTurnResponse, LlmStopReason}
@@ -89,7 +90,7 @@ object FolderStructureAgent {
     val implementation = new FolderStructureAgent(id)
     new Agent[Any] {
       override val id: AgentId = implementation.id
-      override def toolWirings(tools: Seq[AgentTool[Any]]): IO[YallmoError, Seq[AgentTool[Any]]] =
+      override def toolWirings(tools: Seq[AgentTool[RunContext]]): IO[YallmoError, Seq[AgentTool[RunContext]]] =
         implementation.toolWirings(tools)
       override def turn(request: AgentTurnRequest): IO[YallmoError, AgentTurnResponse] =
         implementation.turn(request).provideEnvironment(ZEnvironment(fs))

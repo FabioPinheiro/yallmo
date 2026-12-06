@@ -317,3 +317,13 @@ application retains its bounded commit slot/byte reservation until definitive cl
 that identity. Connection cleanup is bounded independently; application shutdown may still wait on filesystem I/O.
 There is no new conversation/assistant message and no automatic chat submission. Removing the streaming agent and
 restarting disables its live control without a data migration; previously committed blobs remain stored.
+
+
+### Optional semantic skill search
+
+The top-level `skillSearch` block is disabled when omitted. See [RAG configuration](RAG.md#model-callable-skill-search)
+for explicit model/vocabulary provisioning, all defaults and lifecycle limitations. There is no new provider,
+search/read permission knob or automatic download. Enable skills for an agent with `capabilities.tools: [skills]`.
+If retaining a generic function allowlist, migrate `[readSkill, ...]` to `[readSkill, searchSkills, ...]` or remove
+both entries; an explicit partial pair is invalid. A paired selection remains valid with disabled search, and
+reader-only agents receive reader-only guidance. Configuration decoding does not create resources.

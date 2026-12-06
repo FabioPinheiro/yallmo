@@ -32,7 +32,7 @@ final class ConfigFileSuite extends FunSuite {
       assertEquals(initial, Config())
       assertEquals(
         initial.toJson.fromJson[zio.json.ast.Json.Obj].toOption.get.fields.map(_._1).toSet,
-        Set("agents", "providers", "browserAudioPort", "users")
+        Set("agents", "providers", "browserAudioPort", "users", "skillSearch")
       )
       assertEquals(Files.readString(path).fromJson[Config], Right(initial))
       if Files.getFileStore(path).supportsFileAttributeView("posix") then

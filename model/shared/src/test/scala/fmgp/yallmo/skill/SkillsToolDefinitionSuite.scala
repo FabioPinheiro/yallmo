@@ -11,7 +11,7 @@ final class SkillsToolDefinitionSuite extends FunSuite {
     val definition = SkillsToolDefinition.ReadSkillDefinition
     assertEquals(definition.name.value, "readSkill")
     assertEquals(SkillsToolDefinition.name, ToolKey.Skills)
-    assertEquals(SkillsToolDefinition.functions, Set(definition))
+    assertEquals(SkillsToolDefinition.functions, Set(definition, SkillsToolDefinition.SearchSkillsDefinition))
     assertEquals(definition.inputSchema.required, Set("name"))
     assertEquals(definition.inputSchema.properties.keySet, Set("name", "section"))
     assert(!definition.inputSchema.additionalProperties)

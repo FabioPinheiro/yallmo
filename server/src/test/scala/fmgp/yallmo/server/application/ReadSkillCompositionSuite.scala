@@ -35,7 +35,7 @@ final class ReadSkillCompositionSuite extends ZSuite {
 
   for (label, catalog, definitions, selectedFiles, hasReader) <- List(
       ("ordinary", Seq(skill), ApplicationTools.ToolDefinitions, false, true),
-      ("selected removal", Seq(skill), ApplicationTools.ToolDefinitions, true, false),
+      ("selected files retain skills", Seq(skill), ApplicationTools.ToolDefinitions, true, true),
       ("custom group removal", Seq(skill), Chunk[ToolDefinition](FilesystemToolDefinition), false, false),
       ("empty", Seq.empty[Skill], ApplicationTools.ToolDefinitions, false, false),
       ("all hidden", Seq(skill.copy(disableModelInvocation = true)), ApplicationTools.ToolDefinitions, false, false)

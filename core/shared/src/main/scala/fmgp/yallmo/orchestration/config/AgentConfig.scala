@@ -6,10 +6,10 @@ import zio.json.ast.Json
 
 /** Definition of one agent.
   *
-  * Native adapters require exactly one matching provider. EchoAgent needs neither a provider nor a filesystem;
-  * FolderStructureAgent requires filesystem.root and uses no provider. Model, prompt and generation options remain part
-  * of the native caller's request; ConfiguredAgentSettings decodes reusable native settings. Runtime adapters also
-  * enforce the tool allowlist on fully assembled requests, independently of context construction.
+  * Native adapters require exactly one matching provider. EchoAgent needs neither a provider nor a filesystem. Model,
+  * prompt and generation options remain part of the native caller's request; ConfiguredAgentSettings decodes reusable
+  * native settings. Runtime adapters also enforce the tool allowlist on fully assembled requests, independently of
+  * context construction.
   *
   * @param providerIds
   *   providers available to the program; empty is structurally valid, but current native adapters require exactly one

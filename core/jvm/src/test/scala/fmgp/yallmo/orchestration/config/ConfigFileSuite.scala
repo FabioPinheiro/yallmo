@@ -133,8 +133,8 @@ final class ConfigFileSuite extends FunSuite {
   test("per-agent filesystem roots round-trip without opening directories; older configs need no filesystem") {
     withDirectory { root =>
       val path = root.resolve("yallmo.json")
-      val id = AgentId("folder-reviewer")
-      val legacy = """{"userName":"operator","agents":{"folder-reviewer":{"agentType":"OAIAgent"}}}"""
+      val id = AgentId("rooted-agent")
+      val legacy = """{"userName":"operator","agents":{"rooted-agent":{"agentType":"OAIAgent"}}}"""
       Files.writeString(path, legacy)
       assertEquals(run(ConfigFile.loadOrInitialize(path)).agents(id).filesystem, None)
       assertEquals(Files.readString(path), legacy)
@@ -155,7 +155,7 @@ final class ConfigFileSuite extends FunSuite {
       val path = root.resolve("yallmo.json")
       for filesystem <- List("{}", """{"root":""}""", """{"root":"  "}""", """{"root":123}""", "[]") do {
         val json =
-          s"""{"userName":"operator","agents":{"folder-reviewer":{"agentType":"OAIAgent","filesystem":$filesystem}}}"""
+          s"""{"userName":"operator","agents":{"rooted-agent":{"agentType":"OAIAgent","filesystem":$filesystem}}}"""
         Files.writeString(path, json)
         val result = run(ConfigFile.loadOrInitialize(path).either)
         assert(result.left.toOption.exists(_.isInstanceOf[YallmoError.InvalidConfig]))

@@ -70,7 +70,7 @@ final class CoachAgentSuite extends FunSuite {
   }
 
   test("loads approved evidence as data, preserves conversation and options, disables tools, and never writes") {
-    withWorkspace { (root, fs) =>
+    withWorkspace { (_, fs) =>
       run(fs.createDirectories("experiences/Company"))
       run(fs.writeUtf8("experiences/Company/project.md", "User-reported impact; TODO metrics", WriteMode.CreateNew))
       run(fs.writeUtf8("profile.md", "Target: staff engineer", WriteMode.CreateNew))
@@ -97,8 +97,6 @@ final class CoachAgentSuite extends FunSuite {
         fs
       )
       assertEquals(run(agent.turn(request)), answer)
-      assert(!Files.exists(root.resolve("state.jsonl")))
-      assert(!Files.exists(root.resolve("fs-structure.json")))
       assertEquals(run(fs.readUtf8("experiences/Company/project.md")), "User-reported impact; TODO metrics")
     }
   }

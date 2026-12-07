@@ -328,7 +328,6 @@ final class ServerCompositionSuite extends FunSuite {
             }
         }
         coachId = AgentId("coach-private")
-        folderId = AgentId("folder-private")
         fallback = AgentId("workspace")
         invalid = AgentId("invalid")
         runtime <- ServerApplication
@@ -341,10 +340,6 @@ final class ServerCompositionSuite extends FunSuite {
                   fallback -> definition(),
                   coachId -> definition()
                     .copy(agentType = "CoachAgent", filesystem = Some(FileSystemConfig(oneRoot.toString))),
-                  folderId -> AgentConfig(
-                    "FolderStructureAgent",
-                    filesystem = Some(FileSystemConfig(twoRoot.toString))
-                  ),
                   invalid -> definition().copy(filesystem = Some(FileSystemConfig(root.resolve("absent").toString)))
                 )
               )
@@ -428,12 +423,8 @@ final class ServerCompositionSuite extends FunSuite {
           }
         }
         coach <- runtime.resolve(coachId)
-        folder <- runtime.resolve(folderId)
-        input = Message(MessageData(human.id, None, java.time.Instant.EPOCH, MessagePayload.User("review")))
-        folderReply <- runtime.invoke(input, folder)
       } yield {
         assert(!coach.adapter.asInstanceOf[HasAgentCapabilities].capabilities.allowsTool(ToolKey.Scalamode))
-        assert(folderReply.payload.contentStr.contains("notes.txt"))
         assertEquals(results.size, 3)
         assertEquals(sharedPlan.payload.contentStr, savedPlan.payload.contentStr)
         assert(sharedPlan.payload.contentStr.contains("Shared by both agents"))
@@ -533,7 +524,6 @@ final class ServerCompositionSuite extends FunSuite {
             runtime.context(Some(binding)).functions.map(_.name).toSet,
             fmgp.yallmo.agents.CoachApplicationTools.Definitions.map(_.name).toSet
           )
-          assert(!Files.exists(root.resolve("state.jsonl")))
         }
       }
     }
@@ -815,11 +805,11 @@ final class ServerCompositionSuite extends FunSuite {
           root <- temporaryRoot
           requests <- Ref.make(0)
           account = ProviderId.unsafe("account")
-          folder = AgentId("folder")
+          echo = AgentId("echo")
           privateConfig = config.copy(
             agents = config.agents ++ Map(
               AgentId("account-agent") -> AgentConfig("ChatGPTAgent", Seq(account)),
-              folder -> AgentConfig("FolderStructureAgent", filesystem = Some(FileSystemConfig("PRIVATE_ROOT")))
+              echo -> AgentConfig("EchoAgent", filesystem = Some(FileSystemConfig("PRIVATE_ROOT")))
             ),
             providers = config.providers.updated(
               account,
@@ -852,12 +842,12 @@ final class ServerCompositionSuite extends FunSuite {
           assert(ids.contains(human.id))
           assertEquals(runtime.browserAudioPort, 5123)
           assertEquals(ServerApplication.DefaultConfigPath, Path.of("yallmo.json"))
-          assertEquals(summaries.map(_.id), Vector(AgentId("account-agent"), first, folder, second))
+          assertEquals(summaries.map(_.id), Vector(AgentId("account-agent"), echo, first, second))
           assertEquals(
             summaries.find(_.id == first).get,
             ServerApplication.AgentSummary(first, "OAIAgent", Vector("local"), Some("test-model"))
           )
-          assertEquals(summaries.find(_.id == folder).get.model, None)
+          assertEquals(summaries.find(_.id == echo).get.model, None)
           val display = summaries.toString + entries.toString
           List("PRIVATE_ACCESS", "PRIVATE_REFRESH", "PRIVATE_ROOT", "First prompt").foreach(value =>
             assert(!display.contains(value))
@@ -933,7 +923,7 @@ final class ServerCompositionSuite extends FunSuite {
         ("explicit", Json.Obj("model" -> Json.Str(" configured-model ")), Some("configured-model"))
       )
       val definitions = for {
-        kind <- List("OAIAgent", "ChatGPTAgent", "CoachAgent", "FolderStructureAgent", "UnknownAgent")
+        kind <- List("OAIAgent", "ChatGPTAgent", "CoachAgent", "EchoAgent", "UnknownAgent")
         (label, settings, expected) <- cases
       } yield (AgentId(s"$kind-$label"), AgentConfig(kind, config = settings), expected)
       for {
@@ -987,7 +977,7 @@ final class ServerCompositionSuite extends FunSuite {
         voiceDefinition.copy(config = Json.Obj("model" -> Json.Str(" "), "systemPrompt" -> Json.Str("voice"))),
         voiceDefinition.copy(agentType = "ChatGPTAgent"),
         voiceDefinition.copy(
-          agentType = "FolderStructureAgent",
+          agentType = "EchoAgent",
           providerIds = Seq.empty,
           filesystem = Some(FileSystemConfig("PRIVATE_MISSING_ROOT"))
         )

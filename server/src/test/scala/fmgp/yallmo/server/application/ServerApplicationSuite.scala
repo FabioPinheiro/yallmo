@@ -420,9 +420,7 @@ final class ServerApplicationSuite extends FunSuite {
         relative = Path.of("").toRealPath().relativize(agentRoot.toRealPath()).toString
         path <- writeConfig(
           root,
-          config.copy(agents =
-            Map(first -> AgentConfig("FolderStructureAgent", filesystem = Some(FileSystemConfig(relative))))
-          )
+          config.copy(agents = Map(first -> AgentConfig("EchoAgent", filesystem = Some(FileSystemConfig(relative)))))
         )
         services <- probes()
         _ <- (for {

@@ -181,13 +181,13 @@ The earlier validation slice reused three existing tests/suites: **29 lines adde
 Ownership follow-up final validation: **116 passed, zero failures/skips** (77 core, 39 server), plus `repl/Test/compile` passed. The follow-up reuses the existing application test and migrates factory call sites; it introduces no test cases. Exact-file formatting covered 13 changed JVM Scala files. Final log: `/tmp/yallmo-config-ownership-final.log`.
 
 ```sh
-sbt 'core/testOnly fmgp.yallmo.orchestration.AgentCapabilitiesSuite fmgp.yallmo.orchestration.AgentCatalogSuite fmgp.yallmo.orchestration.config.ConfigFileSuite fmgp.yallmo.orchestration.FolderStructureAgentSuite fmgp.yallmo.agents.CoachAgentSuite; server/testOnly fmgp.yallmo.server.application.ServerApplicationSuite fmgp.yallmo.server.application.ServerCompositionSuite; repl/Test/compile'
+sbt 'core/testOnly fmgp.yallmo.orchestration.AgentCapabilitiesSuite fmgp.yallmo.orchestration.AgentCatalogSuite fmgp.yallmo.orchestration.config.ConfigFileSuite fmgp.yallmo.orchestration.ConfiguredFilesystemSuite fmgp.yallmo.agents.CoachAgentSuite; server/testOnly fmgp.yallmo.server.application.ServerApplicationSuite fmgp.yallmo.server.application.ServerCompositionSuite; repl/Test/compile'
 ```
 
 Focused-read follow-up final validation: **99 passed, zero failures/skips** (56 core, 43 server), plus `repl/Test/compile` passed. No new test cases or suites were added. Existing summary tests were adapted to sequence one service read rather than repeat synchronous projection calls. Eight affected Scala files were formatted by exact path. Final log: `/tmp/yallmo-config-accessors-final.log`.
 
 ```sh
-sbt 'core/testOnly fmgp.yallmo.orchestration.AgentCatalogSuite fmgp.yallmo.orchestration.config.ConfigFileSuite fmgp.yallmo.orchestration.FolderStructureAgentSuite fmgp.yallmo.agents.CoachAgentSuite; server/testOnly fmgp.yallmo.server.application.ServerApplicationSuite fmgp.yallmo.server.application.ServerCompositionSuite fmgp.yallmo.server.application.SkillInspectionSuite; repl/Test/compile'
+sbt 'core/testOnly fmgp.yallmo.orchestration.AgentCatalogSuite fmgp.yallmo.orchestration.config.ConfigFileSuite fmgp.yallmo.orchestration.ConfiguredFilesystemSuite fmgp.yallmo.agents.CoachAgentSuite; server/testOnly fmgp.yallmo.server.application.ServerApplicationSuite fmgp.yallmo.server.application.ServerCompositionSuite fmgp.yallmo.server.application.SkillInspectionSuite; repl/Test/compile'
 ```
 
 An independent read-only review of the focused-read changes found no issues, including typed lookup errors, credential-override precedence and lock ownership. It did not rerun tests. `git diff --check` passes, and pre-existing staged changes are preserved. All changed Scala sources are JVM-only; no shared-source/Scala.js compile is required. No real-provider, browser or real Scalamode compiler run is implied or expected for this scope.

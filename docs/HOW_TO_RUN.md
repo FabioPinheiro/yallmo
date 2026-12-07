@@ -76,10 +76,9 @@ Settings requirements depend on the agent type. Native LLM agents (`OAIAgent` an
 - `thinkingLevel` is optional: `minimal`, `low`, `medium`, `high` (adapters may ignore unsupported options);
 - `parallelToolCalls` is optional and defaults to `false`.
 
-`FolderStructureAgent` instead requires only `filesystem.root`, pointing to an existing directory. It needs no provider,
-model, system prompt or generation options, and can be selected at startup or through AGENTS. Each submitted prompt
-reviews that directory and writes `fs-structure.json` and `state.jsonl`; selection alone does not execute a review.
-See [per-agent filesystem configuration](CONFIG_AGENT_PROVIDER.md#per-agent-filesystem-configuration).
+`EchoAgent` needs no provider, model, filesystem or generation options. It returns the latest user text prefixed with
+`ECHO: `. `CoachAgent` requires an existing `filesystem.root` for career evidence and its local notebook, plus one
+OAI or ChatGPT provider. See [per-agent filesystem configuration](CONFIG_AGENT_PROVIDER.md#per-agent-filesystem-configuration).
 
 For OAI, set the provider `endpoint` to the API base URL, not its final `/chat/completions` route. No model-wide default
 is inherited from the endpoint or environment.

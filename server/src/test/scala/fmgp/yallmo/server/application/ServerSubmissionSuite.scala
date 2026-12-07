@@ -1202,7 +1202,7 @@ final class ServerSubmissionSuite extends FunSuite {
         root <- temporaryRoot
         configuration = config.copy(agents =
           config.agents
-            .updated(second, AgentConfig("FolderStructureAgent", filesystem = Some(FileSystemConfig(root.toString))))
+            .updated(second, AgentConfig("EchoAgent"))
         )
         path <- ZIO.attemptBlocking(Files.writeString(root.resolve("config.json"), configuration.toJson))
         owner <- Scope.make

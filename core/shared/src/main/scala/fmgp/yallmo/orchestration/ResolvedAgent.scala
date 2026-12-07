@@ -45,12 +45,3 @@ object ProviderFreeAgentProgram {
       } yield AgentTurn(Some(MessagePayload.Assistant(text)), AgentDecision.FinalAnswer(text))
   }
 }
-
-/** Compatibility entry point for callers that bind provider-free folder agents directly. */
-object FolderAgentProgram {
-  def apply(
-      adapter: Agent[Any],
-      policy: fmgp.yallmo.orchestration.config.AgentCapabilities,
-      readBlob: BlobId => IO[YallmoError, Blob]
-  ): AgentInstance[Any] = ProviderFreeAgentProgram(adapter, policy, readBlob)
-}

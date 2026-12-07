@@ -3,7 +3,6 @@
 ## Overview
 
 - **EchoAgent** — Returns the latest user text unchanged after a fixed `ECHO: ` prefix.
-- **FolderStructureAgent** — Reviews workspace names, writes a described tree and increments a persisted review counter.
 - **StreamingTranscriberAgent** — Converts live audio into transcription events using a streaming-audio provider.
 - **OAIAgent** — Executes native model turns through an OpenAI-compatible provider, including supported audio inputs.
 - **ChatGPTAgent** — Executes native model turns through a shared ChatGPT subscription connection.
@@ -20,14 +19,6 @@
 - Returns one assistant message containing `ECHO: ` followed by the exact text, preserving whitespace and Unicode.
 - Empty user text is valid; missing user text fails with `InvalidMessage`.
 - Needs no provider, model or filesystem; the configured program denies tool calls and has no mutable state.
-
-## FolderStructureAgent
-
-- Implemented in `core/jvm/src/main/scala/fmgp/yallmo/agents/FolderStructureAgent.scala`; requires `filesystem.root`.
-- Ignores request content and recursively reviews directory/file names without reading their contents.
-- Loads the review count from `state.jsonl`, defaulting to zero only when that file is absent.
-- Rewrites `fs-structure.json`, appends the incremented count to `state.jsonl`, and returns the tree as JSON text.
-- Excludes both output files from the tree; uses no provider or tools and assumes sequential, exclusive root access.
 
 ## StreamingTranscriberAgent
 
@@ -95,9 +86,8 @@
 
 ## Configuration and shared execution
 
-- `AgentCatalog` recognizes the first six overview entries as `agentType` values; map keys name agent instances.
+- `AgentCatalog` recognizes the first five overview entries as `agentType` values; map keys name agent instances.
 - For example, `agents.Echo.agentType: EchoAgent` selects the echo program, not a provider or profile.
 - Native adapters currently select protocol integrations; their names do not make a persona/profile a different program.
-- `ProviderFreeAgentProgram` adapts Echo/folder text replies into final decisions and denies direct tool invocations.
-- `FolderAgentProgram` remains a compatibility entry point to that same shared wrapper.
+- `ProviderFreeAgentProgram` adapts Echo text replies into final decisions and denies direct tool invocations.
 - `AgentRunner` owns tool execution and limits; orchestration owns conversation persistence.

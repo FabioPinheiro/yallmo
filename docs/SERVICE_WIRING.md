@@ -69,7 +69,7 @@ in `fmgp.yallmo.server`; moving the website classes does not change HTTP paths, 
    and a read-only blob reader for that same master. A promise closes this construction dependency before returning;
    lookup does not use the blob reader or run tools/providers.
 6. `catalog.resolve(agentId)` lazily constructs and caches a **complete** `ResolvedAgent`: decode native settings (except
-   folder agents), bind the program/blob reader, select tools, add agent-private tools, and resolve effective context.
+   EchoAgent), bind the program/blob reader, select tools, add agent-private tools, and resolve effective context.
    Subsequent resolutions reuse the same complete object, not merely its adapter.
 
 Agent summaries are effectful (`UIO[Vector[AgentSummary]]`) and read `configuration.agents`; RPC, skill inspection

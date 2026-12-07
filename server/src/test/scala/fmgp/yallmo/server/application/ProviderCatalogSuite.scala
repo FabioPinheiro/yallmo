@@ -386,7 +386,7 @@ providers:
         "{ malformed synthetic-secret",
         """{"userName":"test","providers":[]}""",
         """{"browserAudioPort":0}""",
-        """{"agents":{"bad":{"agentType":"FolderStructureAgent","filesystem":{"root":" "}}}}""",
+        """{"agents":{"bad":{"agentType":"EchoAgent","filesystem":{"root":" "}}}}""",
         """{"userName":"test","providers":{"same":{"providerType":"ChatGPT"},"same":{"providerType":"ChatGPT"}}}""",
         """{"userName":"test","providers":{"x":{"providerType":"Unknown","secret":"synthetic-secret"}}}"""
       ).foreach { input =>

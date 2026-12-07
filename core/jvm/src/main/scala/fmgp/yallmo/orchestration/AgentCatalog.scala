@@ -1,7 +1,7 @@
 package fmgp.yallmo.orchestration
 
 import fmgp.yallmo.model.{Agent, AgentId, AudioAgent, StreamingAudioAgent, Blob, BlobId, YallmoError}
-import fmgp.yallmo.agents.{CoachAgent, EchoAgent, FolderStructureAgent, StreamingTranscriberAgent}
+import fmgp.yallmo.agents.{CoachAgent, EchoAgent, StreamingTranscriberAgent}
 import fmgp.yallmo.fs.{FileSystem, FsRead, FsWrite}
 import fmgp.yallmo.model.llm.{LlmProvider, LlmProviderAudioStreaming, ProviderGenerateOptions}
 import fmgp.yallmo.model.som.SOMProvider
@@ -29,9 +29,8 @@ import java.nio.file.Path
   *
   * Successful lookups are cached and concurrent initialization is serialized. Already-created agents retain their
   * identity and environment requirements; configured agents have their dependencies bound at initialization. Neither
-  * construction nor lookup makes network requests or reads environment variables. Folder-agent lookup validates its
-  * configured filesystem root after resolving its symbolic links, but does not review it or write state. Failures are
-  * not cached.
+  * construction nor lookup makes network requests or reads environment variables. Lookup validates any configured
+  * filesystem root after resolving its symbolic links, without executing a turn. Failures are not cached.
   *
   * The captured HTTP client must outlive this registry. Reusing a Config with a new registry creates independent
   * caches; arbitrary configuration edits do not mutate existing instances. Explicit credential replacement publishes a
@@ -215,9 +214,7 @@ final class AgentCatalog[-R] private (
         case None        =>
           for {
             fs <-
-              if definition.filesystem.nonEmpty || Set("CoachAgent", "FolderStructureAgent").contains(
-                  definition.agentType
-                )
+              if definition.filesystem.nonEmpty || definition.agentType == "CoachAgent"
               then openAgentFileSystem(id, definition).map(Some(_))
               else ZIO.none
             executor <- scalamodeOverride.fold(scalamodeExecutor(definition.scalamodeExecution))(ZIO.succeed(_))
@@ -264,7 +261,7 @@ final class AgentCatalog[-R] private (
               filesystem = entry._2
               base = functionsFor(filesystem)
               settings <-
-                if Set("EchoAgent", "FolderStructureAgent").contains(definition.agentType) then ZIO.none
+                if definition.agentType == "EchoAgent" then ZIO.none
                 else
                   for {
                     defaultModel <-
@@ -499,16 +496,11 @@ final class AgentCatalog[-R] private (
           fs <- ZIO.fromOption(filesystem).orElseFail(YallmoError.InvalidConfig("CoachAgent requires filesystem.root"))
           agent <- CoachAgent.make(delegate, fs)
         } yield agent
-      case "EchoAgent"            => ZIO.succeed(new EchoAgent(id))
-      case "FolderStructureAgent" =>
-        ZIO
-          .fromOption(filesystem)
-          .orElseFail(YallmoError.InvalidConfig("FolderStructureAgent requires filesystem.root"))
-          .map(fs => FolderStructureAgent.make(id, fs))
-      case name =>
+      case "EchoAgent" => ZIO.succeed(new EchoAgent(id))
+      case name        =>
         ZIO.fail(
           YallmoError.InvalidConfig(
-            s"Unsupported agentType ($name); expected OAIAgent, ChatGPTAgent, CoachAgent, EchoAgent, FolderStructureAgent or StreamingTranscriberAgent"
+            s"Unsupported agentType ($name); expected OAIAgent, ChatGPTAgent, CoachAgent, EchoAgent or StreamingTranscriberAgent"
           )
         )
     }

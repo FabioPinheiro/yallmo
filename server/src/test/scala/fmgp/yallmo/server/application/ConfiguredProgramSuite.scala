@@ -73,7 +73,9 @@ final class ConfiguredProgramSuite extends ZSuite {
     }
   }
 
-  testZ("folder binding disables inherited tools and passes input and blob reader without native generation settings") {
+  testZ(
+    "provider-free binding disables inherited tools and passes input and blob reader without native generation settings"
+  ) {
     for {
       requests <- Ref.make(Chunk.empty[AgentTurnRequest])
       adapter = new Agent[Any] {
@@ -83,13 +85,13 @@ final class ConfiguredProgramSuite extends ZSuite {
             .update(_ :+ request)
             .as(
               AgentTurnResponse(
-                Chunk(MessagePayload.Assistant(" Folder"), MessagePayload.Assistant(" answer ")),
+                Chunk(MessagePayload.Assistant(" Provider-free"), MessagePayload.Assistant(" answer ")),
                 LlmStopReason.Stop
               )
             )
       }
       policy = AgentCapabilities()
-      bound = FolderAgentProgram(adapter, policy, readBlob)
+      bound = ProviderFreeAgentProgram(adapter, policy, readBlob)
       configured <- bound.configuredContext(context)
       turn <- bound.next(AgentTask("Review this"), context, RunContext(input))
       request <- requests.get.map(_.head)
@@ -102,12 +104,14 @@ final class ConfiguredProgramSuite extends ZSuite {
       assertEquals(request.tools, Chunk.empty)
       assertEquals(request.input, input)
       assertEquals(stored, blob)
-      assertEquals(turn.assistant, Some(MessagePayload.Assistant(" Folder answer ")))
-      assertEquals(turn.decision, AgentDecision.FinalAnswer(" Folder answer "))
+      assertEquals(turn.assistant, Some(MessagePayload.Assistant(" Provider-free answer ")))
+      assertEquals(turn.decision, AgentDecision.FinalAnswer(" Provider-free answer "))
     }
   }
 
-  testZ("folder direct scalamode and readFile invocations deny inherited and explicit tools before capability use") {
+  testZ(
+    "provider-free direct scalamode and readFile invocations deny inherited and explicit tools before capability use"
+  ) {
     ZIO.scoped {
       for {
         used <- Ref.make(false)
@@ -140,7 +144,7 @@ final class ConfiguredProgramSuite extends ZSuite {
         adapter = new Agent[Any] {
           val id = agentId
           def turn(request: AgentTurnRequest): IO[YallmoError, AgentTurnResponse] =
-            ZIO.succeed(AgentTurnResponse(Chunk(MessagePayload.Assistant("folder answer")), LlmStopReason.Stop))
+            ZIO.succeed(AgentTurnResponse(Chunk(MessagePayload.Assistant("provider-free answer")), LlmStopReason.Stop))
         }
         _ <- ZIO.foreachDiscard(
           List(
@@ -148,7 +152,7 @@ final class ConfiguredProgramSuite extends ZSuite {
             AgentCapabilities(functions = Some(Set(ScalamodeToolDefinition.Execute, FilesystemToolDefinition.ReadFile)))
           )
         ) { policy =>
-          val binding = FolderAgentProgram(adapter, policy, readBlob)
+          val binding = ProviderFreeAgentProgram(adapter, policy, readBlob)
           val execution = new AgentRunner[Any](tools.map(tool => tool.definition.name -> tool).toMap)
             .invocation(binding, context.copy(functions = tools.map(_.definition)))
           for {
@@ -175,16 +179,16 @@ final class ConfiguredProgramSuite extends ZSuite {
                   case other => fail(s"Expected denied tool output, got $other")
                 }
             }
-            answer <- invoke(MessagePayload.User("show folder"))
-            _ <- ZIO.attempt(assertEquals(answer, MessagePayload.Assistant("folder answer")))
+            answer <- invoke(MessagePayload.User("echo this"))
+            _ <- ZIO.attempt(assertEquals(answer, MessagePayload.Assistant("provider-free answer")))
           } yield ()
         }
         accessed <- used.get
-      } yield assert(!accessed, "Folder direct invocation must not execute Scala or access its private FsRead")
+      } yield assert(!accessed, "Provider-free direct invocation must not execute Scala or access its private FsRead")
     }
   }
 
-  testZ("folder binding rejects empty, blank, non-text and mixed output") {
+  testZ("provider-free binding rejects empty, blank, non-text and mixed output") {
     val invalid = Chunk(
       Chunk.empty[MessagePayload],
       Chunk[MessagePayload](MessagePayload.Assistant(" \n\t")),
@@ -197,7 +201,7 @@ final class ConfiguredProgramSuite extends ZSuite {
         override def turn(request: AgentTurnRequest): IO[YallmoError, AgentTurnResponse] =
           ZIO.succeed(AgentTurnResponse(output, LlmStopReason.Stop))
       }
-      FolderAgentProgram(adapter, AgentCapabilities(), readBlob)
+      ProviderFreeAgentProgram(adapter, AgentCapabilities(), readBlob)
         .next(AgentTask("Review this"), context, RunContext(input))
         .either
         .map(result =>

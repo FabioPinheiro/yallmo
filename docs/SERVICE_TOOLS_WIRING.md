@@ -117,7 +117,7 @@ This **selects existing capabilities**, not new implementations or dependencies.
 | `functions: [readFile]` | Permit only this function, subject to any tool-group restriction. |
 | `tools: []` or `functions: []` | Disable all callable functions. Other capability categories remain independent. |
 | `CoachAgent` | At most the `coach` tool and its three private notebook functions; configuration can narrow, not widen, that policy. |
-| `FolderStructureAgent` | No callable functions, including direct tool-call invocation. |
+| `EchoAgent` | No callable functions, including direct tool-call invocation. |
 
 Old per-operation `capabilities.tools` lists must move to `capabilities.functions` to preserve their exact restrictions. For the full enforcement flow, see [Capabilities architecture](Capabilities_Architecture.md).
 

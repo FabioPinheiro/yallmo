@@ -9,10 +9,6 @@ agents:
       tools: []
       functions: []
       skills: []
-  Odin:
-    agentType: FolderStructureAgent
-    filesystem:
-      root: /Users/fabio/workspace/yallmo/server-storage/agent-workspace/odin # TODO The root path SHOULD be relative to this file!
   # Coach:
   #   agentType: CoachAgent
   #   providerIds:

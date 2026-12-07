@@ -15,7 +15,6 @@ import fmgp.yallmo.orchestration.config.{
   AgentCapabilities,
   Config,
   ConfigFile,
-  FileSystemConfig,
   OAuthCredentialsConfig,
   ProviderConfig,
   ProviderId
@@ -234,60 +233,40 @@ final class ReplStartupSuite extends FunSuite {
     assertEquals(startup(unrelatedInvalid).selected.map(_.adapter.id), Some(bob))
   }
 
-  scopedTest("folder agents start and switch without native settings or providers, executing only on submission") {
-    val root = Files.createTempDirectory("yallmo-repl-folder-")
-    val folderId = AgentId("folder-reviewer")
-    try {
-      Files.writeString(root.resolve("README.md"), "example")
-      val definition = config.copy(
-        agents = config.agents.updated(
-          folderId,
-          AgentConfig("FolderStructureAgent", filesystem = Some(FileSystemConfig(root.toString)))
-        )
-      )
-      val current = startup(definition, options.copy(agentId = Some(folderId)))
-      assertEquals(current.selected.map(_.adapter.id), Some(folderId))
-      val application = run(current.application)
-      assertEquals(application.activeAgent.map(_.provider), Some("none"))
-      assertEquals(application.activeAgent.map(_.model), Some("n/a"))
-      assertEquals(application.agentChoices.find(_.id == folderId).map(_.model), Some(None))
-      assert(!Files.exists(root.resolve("state.jsonl")))
-      assert(!Files.exists(root.resolve("fs-structure.json")))
+  scopedTest("provider-free agents start and switch without native settings or providers") {
+    val echoId = AgentId("echo")
+    val definition = config.copy(agents = config.agents.updated(echoId, AgentConfig("EchoAgent")))
+    val current = startup(definition, options.copy(agentId = Some(echoId)))
+    assertEquals(current.selected.map(_.adapter.id), Some(echoId))
+    val application = run(current.application)
+    assertEquals(application.activeAgent.map(_.provider), Some("none"))
+    assertEquals(application.activeAgent.map(_.model), Some("n/a"))
+    assertEquals(application.agentChoices.find(_.id == echoId).map(_.model), Some(None))
 
-      val first = submit(application, application.initialState, "Review the folder")
-      assert(first.events.exists(_.isInstanceOf[ReplEvent.AgentTurn]), first.events.toString)
-      assertEquals(ujson.read(Files.readString(root.resolve("state.jsonl")))("reviewCount").num, 1.0)
-      assertEquals(ujson.read(Files.readString(root.resolve("fs-structure.json")))("files")(0)("name").str, "README.md")
-      val native = run(application.selectAgent(bob))
-      assertEquals(native.activeAgent.map(_.model), Some("local-model"))
-      val reselected = run(native.selectAgent(folderId))
-      val second = submit(reselected, first.state, "Review again")
-      assert(second.events.exists(_.isInstanceOf[ReplEvent.AgentTurn]), second.events.toString)
-      assertEquals(second.state.sessionId, first.state.sessionId)
-      assertEquals(Files.readString(root.resolve("state.jsonl")).linesIterator.size, 2)
-      assertEquals(
-        second.state.runContext.messages.collect { case MessagePayload.Assistant(text) => text }.size,
-        2
-      )
-    } finally {
-      val paths = Files.walk(root)
-      try paths.sorted(Comparator.reverseOrder()).forEach(path => Files.deleteIfExists(path))
-      finally paths.close()
-    }
+    val first = submit(application, application.initialState, "First message")
+    assert(first.events.exists(_.isInstanceOf[ReplEvent.AgentTurn]), first.events.toString)
+    val native = run(application.selectAgent(bob))
+    assertEquals(native.activeAgent.map(_.model), Some("local-model"))
+    val reselected = run(native.selectAgent(echoId))
+    val second = submit(reselected, first.state, "Second message")
+    assert(second.events.exists(_.isInstanceOf[ReplEvent.AgentTurn]), second.events.toString)
+    assertEquals(second.state.sessionId, first.state.sessionId)
+    assertEquals(
+      second.state.runContext.messages.collect { case MessagePayload.Assistant(text) => text },
+      Seq("ECHO: First message", "ECHO: Second message")
+    )
   }
 
-  scopedTest("folder selection validates its own filesystem settings, not native model settings") {
-    val folderId = AgentId("folder-reviewer")
-    val definition = config.copy(agents = config.agents.updated(folderId, AgentConfig("FolderStructureAgent")))
+  scopedTest("unsupported agent selection fails without changing the active agent") {
+    val unknownId = AgentId("unknown")
+    val definition = config.copy(agents = config.agents.updated(unknownId, AgentConfig("UnknownAgent")))
     val application = run(startup(definition).application)
-    val error = run(application.selectAgent(folderId).either).swap.toOption.get
-    assert(error.getMessage.contains("filesystem.root"))
-    assert(!error.getMessage.contains("model"))
+    val error = run(application.selectAgent(unknownId).either).swap.toOption.get
+    assert(error.getMessage.contains("Unsupported agentType"))
     assertEquals(application.activeAgent.map(_.agentId), Some("bob"))
 
-    val unsupported = definition.copy(agents = definition.agents.updated(folderId, AgentConfig("UnknownAgent")))
     val result = run(
-      fixture(unsupported, options.copy(agentId = Some(folderId)))
+      fixture(definition, options.copy(agentId = Some(unknownId)))
         .provideSomeEnvironment[Scope](_.add[Client](noNetwork))
         .either
     )

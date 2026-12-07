@@ -307,10 +307,15 @@ class SandboxConfigurationTests(unittest.TestCase):
         # Loopback-only publication, including optional frontend development ports.
         self.assertTrue(all(port["hostIP"] == "127.0.0.1" for port in environment["ports"]))
         self.assertIn({"sandbox": 8080, "host": 8080, "hostIP": "127.0.0.1"}, environment["ports"])
-        self.assertEqual([kit["source"] for kit in environment["kits"]],
+        sources = [kit["source"] for kit in environment["kits"]]
+        docker_source = "./docker/yallmo-sandbox/kit-docker"
+        # Docker is independently optional; preserve the required kits and their
+        # ordering, and reject duplicate Docker entries or unknown additions.
+        self.assertEqual([source for source in sources if source != docker_source],
                          ["./docker/yallmo-sandbox/kit-yallmo",
                           "./docker/yallmo-sandbox/kit-pi",
                           "./docker/yallmo-sandbox/kit-zsh"])
+        self.assertLessEqual(sources.count(docker_source), 1)
 
 
 @unittest.skipUnless(shutil.which("git"), "Git required for skill ignore tests")

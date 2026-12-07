@@ -1,0 +1,36 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: Optional sandbox-local Docker Engine, Buildx and Compose
+dockerfile: ./kit.dockerfile
+args:
+  image:
+    # Match the workload image exactly; native dependency overlays are not portable.
+    default: docker.io/fmgp/yallmo:latest
+    buildArg: YALLMO_IMAGE
+capabilities:
+  # Follow sandbox-kit-spec/examples/ubuntu-docker's transition pattern.
+  # Older SBX skips this type and uses the composed image's start-docker label.
+  - type: com.docker.sandbox/dockerd@1
+    optional: true
+    description: Let SBX start and manage the sandbox-local Docker engine and its storage
+  - type: com.docker.sandbox/privileged@1
+    description: Allow the inner Docker engine on local runtimes using legacy label-based startup
+  - type: com.docker.sandbox/long-running@1
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      runtime:
+        allow:
+          - auth.docker.io:443
+          - registry-1.docker.io:443
+          - production.cloudflare.docker.com:443
+          - production.cloudfront.docker.com:443
+          - docker-images-prod.6aa30f8b08e16409b46e0173d6de2f56.r2.cloudflarestorage.com:443
+  # This checks startup; it never starts, stops or repairs a daemon itself.
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      startup:
+        - command: [/usr/local/bin/docker-sandbox-check]
+          user: agent
+          background: false
+          description: Report an unsupported startup path or unusable local engine within 30 seconds

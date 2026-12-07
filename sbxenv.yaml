@@ -21,6 +21,9 @@ kits:
   - source: ./docker/yallmo-sandbox/kit-zsh
     args:
       image: docker.io/fmgp/yallmo:latest
+  - source: ./docker/yallmo-sandbox/kit-docker
+    args:
+      image: docker.io/fmgp/yallmo:latest
 
 # Kit-declared mounts; host sources resolve relative to this file.
 # These fixed paths remain separate from the repository's host-path workspace.

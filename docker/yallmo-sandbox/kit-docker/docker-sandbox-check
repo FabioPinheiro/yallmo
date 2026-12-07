@@ -1,0 +1,50 @@
+#!/bin/bash
+# Readiness only. SBX owns daemon startup, shutdown, logs and storage.
+set -eu
+if [[ ${1:-} == --help ]]; then
+    printf 'Usage: docker-sandbox-check [timeout-seconds, default 30, maximum 300]\n'
+    exit 0
+fi
+if (( $# > 1 )); then
+    printf 'Expected at most one timeout argument.\n' >&2
+    exit 2
+fi
+wait_seconds=${1:-30}
+if [[ ! $wait_seconds =~ ^[1-9][0-9]{0,2}$ ]] || (( wait_seconds > 300 )); then
+    printf 'Timeout must be an integer from 1 to 300 seconds.\n' >&2
+    exit 2
+fi
+readonly client=/usr/bin/docker
+readonly socket=/var/run/docker.sock
+readonly endpoint=unix:///var/run/docker.sock
+readonly deadline=$((SECONDS + wait_seconds))
+error_file=$(mktemp)
+trap 'rm -f -- "$error_file"' EXIT
+last_error='No server response.'
+while (( SECONDS < deadline )); do
+    remaining=$((deadline - SECONDS))
+    attempt_seconds=$((remaining < 2 ? remaining : 2))
+    # Ignore user-selected remote contexts, TLS settings and API overrides. An
+    # individual hung CLI call cannot bypass the overall readiness bound.
+    if data_root=$(timeout --signal=KILL "${attempt_seconds}s" \
+        env -u DOCKER_HOST -u DOCKER_CONTEXT -u DOCKER_TLS -u DOCKER_TLS_VERIFY \
+            -u DOCKER_CERT_PATH -u DOCKER_API_VERSION \
+        "$client" --host "$endpoint" info --format '{{.DockerRootDir}}' 2>"$error_file"); then
+        if [[ $data_root != /var/lib/docker ]]; then
+            printf 'Unexpected engine data root on the SBX Unix socket; refusing readiness.\n' >&2
+            exit 1
+        fi
+        expected="0:$(id -g agent):660"
+        if [[ ! -S $socket ]] || [[ $(stat -Lc '%u:%g:%a' "$socket") != "$expected" ]]; then
+            printf 'Docker socket must be root:agent mode 0660; inspect SBX startup and daemon.json.\n' >&2
+            exit 1
+        fi
+        printf 'SBX Docker engine ready: %s, data root %s\n' "$endpoint" "$data_root"
+        exit 0
+    fi
+    last_error=$(tail -c 2000 "$error_file")
+    if (( SECONDS < deadline )); then sleep 1; fi
+done
+printf 'SBX Docker did not become usable within %ss. Check runtime diagnostics, privilege approval and startup-label/dockerd@1 support.\n' "$wait_seconds" >&2
+printf 'Last local client error: %.2000s\n' "$last_error" >&2
+exit 1

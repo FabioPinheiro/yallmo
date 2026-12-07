@@ -1,0 +1,4 @@
+{
+  "group": "agent",
+  "log-driver": "local"
+}

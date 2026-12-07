@@ -145,6 +145,26 @@ sbx env plan .
 sbx env run .
 ```
 
+### Optional Docker Engine inside SBX
+
+[`yallmo-sandbox/kit-docker/`](yallmo-sandbox/kit-docker/README.md) is an opt-in mixin for a sandbox-local
+rootful Docker engine, Buildx and Compose, separate from Docker Desktop's engine
+on the Mac. It adapts Docker's `ubuntu-docker` example: SBX owns daemon startup
+and storage through `dockerd@1` or the documented legacy autostart label. There
+is no custom daemon supervisor. Local-runtime compatibility, explicit
+sandbox-wide privilege approval and fresh-SBX validation are required.
+
+Use `source: ./docker/yallmo-sandbox/kit-docker` in the root environment's kits
+list. Enable/remove the entry on the host and
+recreate the sandbox, preserving the existing Yallmo/Pi/Zsh entries. **Back up
+Docker data first: removing the sandbox can delete the runtime-managed engine
+store.** There is no separate retained Docker-volume request now, and the kit
+does not delete older retained volumes automatically. See its README for setup,
+storage migration, acceptance and undo. Offline tests do not establish that
+nested Docker works; never mount the Mac's socket to bypass provisioning.
+
+### Sandbox mounts
+
 Host mount sources in `sbxenv.yaml` resolve relative to that file, not your shell's
 working directory. `workspace: .` shares the repository root at its host absolute
 path, for example `/Users/fabio/workspace/yallmo`. The kits also declare four fixed

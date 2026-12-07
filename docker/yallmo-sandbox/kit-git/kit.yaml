@@ -1,0 +1,26 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: Git preferences, GnuPG and optional host-provided identity
+dockerfile: ./kit.dockerfile
+args:
+  image:
+    # Match the workload image when provisioning GnuPG and its dependencies.
+    default: docker.io/fmgp/yallmo:latest
+    buildArg: YALLMO_IMAGE
+capabilities:
+  # The runtime supplies only user.name and user.email from the host Git
+  # identity. Personal values are never embedded in the kit or environment file.
+  # This is attribution, not authentication or a signing grant.
+  - type: com.docker.sandbox/git-identity@1
+    optional: true
+    description: Optional host Git name and email as sandbox Git defaults
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      startup:
+        # Identity is supplied by the runtime, not by this hook. Change only
+        # the public alias and preserve all unrelated SBX-managed settings.
+        - command: [git, config, --global, --replace-all, --, alias.logs, "log --show-signature"]
+          user: agent
+          background: false
+          description: Configure the Git signature-log alias without changing identity or signing settings

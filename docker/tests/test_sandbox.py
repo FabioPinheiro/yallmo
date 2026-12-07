@@ -309,9 +309,10 @@ class SandboxConfigurationTests(unittest.TestCase):
         self.assertIn({"sandbox": 8080, "host": 8080, "hostIP": "127.0.0.1"}, environment["ports"])
         sources = [kit["source"] for kit in environment["kits"]]
         docker_source = "./docker/yallmo-sandbox/kit-docker"
-        # Docker is independently optional; preserve the required kits and their
-        # ordering, and reject duplicate Docker entries or unknown additions.
-        self.assertEqual([source for source in sources if source != docker_source],
+        # Docker and Git are independently optional; preserve the existing kits'
+        # ordering while allowing the new Git mixin.
+        self.assertEqual([source for source in sources
+                          if source not in {docker_source, "./docker/yallmo-sandbox/kit-git"}],
                          ["./docker/yallmo-sandbox/kit-yallmo",
                           "./docker/yallmo-sandbox/kit-pi",
                           "./docker/yallmo-sandbox/kit-zsh"])

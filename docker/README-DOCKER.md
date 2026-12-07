@@ -111,7 +111,7 @@ Their reported dependency CVEs remain a kit concern: moving them out of the publ
 Yallmo image does not patch them. The publication scan covers Yallmo, not the derived kit.
 Live sandbox creation and host-proxy authentication still need host validation.
 
-The environment composes three kits:
+The environment composes a workload and optional mixin kits:
 
 - `kit-yallmo/` — workload: development tools, Yallmo service manager, workspace
   mounts, shared network/host-credential policy and interactive shell launcher.
@@ -120,6 +120,13 @@ The environment composes three kits:
   remove the `/home/agent/.pi` and `/home/agent/.agents/skills` mounts from the
   environment when omitting this kit.
 - `kit-zsh/` — optional mixin: Zsh configuration and separate private persistent Bash/Zsh histories.
+- `kit-docker/` — optional mixin: sandbox-local Docker Engine, Buildx and Compose; see below.
+- [`kit-git/`](yallmo-sandbox/kit-git/README.md) — optional mixin: Git preferences,
+  GnuPG for commit-signature verification, and optional host-provided commit
+  identity through `git-identity@1` (local SBX
+  v0.48.0+). No personal name/email is stored in the kit or environment file;
+  identity comes from host Git settings, not service secrets. GitHub
+  authentication and signing settings are unchanged.
 
 The `pi/`, `workspace/` and `yallmo-workspace/` directories remain user-managed
 state beside the kits. No existing profile contents are rewritten by this split.
@@ -141,6 +148,10 @@ sbx login
 sbx secret set openai --oauth       # Once per host
 sbx secret set github --command 'gh auth token' # Once per host but requires 'gh auth login'
 # sbx secret set github --sandbox yallmo-github # create the token and inserted here
+# Optional Git identity for kit-git: verify both settings on the host.
+# git config --global --get user.name
+# git config --global --get user.email
+# The git-identity@1 capability supplies these defaults; no identity secrets needed.
 sbx env plan .
 sbx env run .
 ```

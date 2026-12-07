@@ -10,18 +10,33 @@ additionalWorkspaces:
      - path: ./.vscode # If we use Visual Code from the host, there is no point in allowing SBX to edit this folder. 
        readOnly: true
 
+     # asar: writable sources, read-only editor configuration.
+     - path: ../asar
+       readOnly: false
+     - path: ../asar/.vscode
+       readOnly: true
+
+     # CV: writable sources, read-only editor configuration.
+     - path: ../CV
+       readOnly: false
+     - path: ../CV/.vscode
+       readOnly: true
+
 kits:
   - source: ./docker/yallmo-sandbox/kit-yallmo
     args:
       image: docker.io/fmgp/yallmo:latest
-  - source: ./docker/yallmo-sandbox/kit-pi
+  - source: ./docker/yallmo-sandbox/kit-pi # this is optional
     args:
       image: docker.io/fmgp/yallmo:latest
       pi_version: 1.8.0
-  - source: ./docker/yallmo-sandbox/kit-zsh
+  - source: ./docker/yallmo-sandbox/kit-zsh # this is optional
     args:
       image: docker.io/fmgp/yallmo:latest
-  - source: ./docker/yallmo-sandbox/kit-docker
+  - source: ./docker/yallmo-sandbox/kit-docker # this is optional
+    args:
+      image: docker.io/fmgp/yallmo:latest
+  - source: ./docker/yallmo-sandbox/kit-git # this is optional
     args:
       image: docker.io/fmgp/yallmo:latest
 

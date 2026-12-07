@@ -11,7 +11,12 @@ final class AppModel: ObservableObject {
     @Published var endpoint = UserDefaults.standard.string(forKey: "endpoint") ?? "ws://localhost:6006/stream"
     @Published var language = UserDefaults.standard.string(forKey: "language") ?? "en"
     @Published var token = TokenStore.load()
-    @Published var autoType = UserDefaults.standard.object(forKey: "autoType") as? Bool ?? true
+    @Published var autoType = UserDefaults.standard.object(forKey: "autoType") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoType, forKey: "autoType") }
+    }
+    @Published var copyToClipboard = UserDefaults.standard.bool(forKey: "copyToClipboard") {
+        didSet { UserDefaults.standard.set(copyToClipboard, forKey: "copyToClipboard") }
+    }
     @Published var saveHistory = UserDefaults.standard.bool(forKey: "saveHistory")
     @Published var history: [HistoryEntry] = []
     @Published var selectedID: UUID?
@@ -48,6 +53,7 @@ final class AppModel: ObservableObject {
     private var transcript = Transcript()
     private var activeLanguage = "en"
     private var activeAutoType = true
+    private var activeCopyToClipboard = false
     private var finishSent = false
     private var historyReadable = true
     var busy: Bool { phase != .idle }
@@ -134,7 +140,8 @@ final class AppModel: ObservableObject {
             try TokenStore.save(token)
             let defaults = UserDefaults.standard
             defaults.set(endpoint, forKey: "endpoint"); defaults.set(language, forKey: "language")
-            defaults.set(autoType, forKey: "autoType"); defaults.set(saveHistory, forKey: "saveHistory")
+            defaults.set(autoType, forKey: "autoType"); defaults.set(copyToClipboard, forKey: "copyToClipboard")
+            defaults.set(saveHistory, forKey: "saveHistory")
             if saveHistory { persistHistory() }
             else if FileManager.default.fileExists(atPath: historyURL.path) { try FileManager.default.removeItem(at: historyURL) }
             notice = "Settings saved. Tokens are stored in Keychain, not in history or diagnostics."
@@ -210,12 +217,12 @@ final class AppModel: ObservableObject {
     func start() {
         guard !busy else { return }
         refreshPermissions()
-        if autoType && !typingAllowed { notice = "Enable Accessibility for automatic typing, or turn off automatic typing for recording-only tests."; return }
+        if autoType && !typingAllowed { notice = "Enable Accessibility for automatic typing, or turn off Type at cursor to record to history/clipboard."; return }
         target = destinationApp(); destination = target?.localizedName ?? "no application selected"
         if autoType && target == nil { notice = "Focus a destination text field in another app, then hold Fn/Globe."; return }
         let id = UUID(); operation = id; phase = .connecting; selectedID = nil
         preview = ""; transcript = Transcript(); elapsed = 0; finishSent = false
-        activeLanguage = language; activeAutoType = autoType
+        activeLanguage = language; activeAutoType = autoType; activeCopyToClipboard = copyToClipboard
         armTimeout(20, id: id)
         receiver = Task { [weak self] in
             guard let self else { return }
@@ -236,7 +243,7 @@ final class AppModel: ObservableObject {
                 microphone.onFailure = { [weak self] error in Task { @MainActor in self?.fail(error, id: id) } }
                 capture = microphone
                 let audio = try microphone.start()
-                phase = .recording; notice = "Listening. Stop to type; Cancel discards. Maximum 30 seconds."
+                phase = .recording; notice = "Listening. Stop to finish; Cancel discards. Maximum 30 seconds."
                 log("Recording started")
                 armTimeout(45, id: id)
                 autoStop = Task { [weak self] in
@@ -303,21 +310,27 @@ final class AppModel: ObservableObject {
             guard operation == id, !Task.isCancelled else { return }
         }
         let text = transcript.finalText; let duration = elapsed; let selectedLanguage = activeLanguage
-        let shouldType = activeAutoType; let destinationApp = target
+        let shouldType = activeAutoType; let shouldCopy = activeCopyToClipboard; let destinationApp = target
         // End all recognition ownership before keyboard insertion or user interaction.
         cleanUp(cancelReceive: false); phase = .inserting
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             phase = .idle; notice = "No speech was recognized. Nothing was typed."; return
         }
+        // Copy before attempting insertion: an AX/focus failure must not prevent clipboard-only recovery.
+        let clipboardNotice = automaticClipboardNotice(text, enabled: shouldCopy)
         var entry = HistoryEntry(text: text, language: selectedLanguage, duration: duration, outcome: "Recognized")
         if shouldType, let destinationApp {
             do {
-                try await KeyboardInserter.insert(text, into: destinationApp)
+                try await KeyboardInserter.insert(text, into: destinationApp, diagnostic: log)
                 entry.outcome = "Keyboard events sent"
                 notice = "Text input sent to \(destinationApp.localizedName ?? "the destination"). No Enter/Send key was pressed."
-            } catch { entry.outcome = "Not fully typed — review before retrying"; notice = safe(error) }
+            } catch {
+                entry.outcome = "Not fully typed — review before retrying"; notice = safe(error)
+                log("Typing failed: \(safe(error))")
+            }
         } else { notice = "Transcript saved to history. Automatic typing is off or no destination was available." }
         history.insert(entry, at: 0); trimHistory(); selectedID = entry.id; persistHistory(); phase = .idle
+        notice += clipboardNotice
         log("Recognition completed")
     }
     private func fail(_ error: Error, id: UUID) {
@@ -351,15 +364,33 @@ final class AppModel: ObservableObject {
         return "Connection or recording failed. Check the container, endpoint and microphone. No automatic retry was made."
     }
     func copy(_ entry: HistoryEntry) {
-        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(entry.text, forType: .string)
-        notice = "Transcript copied."
+        notice = TranscriptClipboard.copy(entry.text, enabled: true) == true
+            ? "Transcript copied." : "Could not copy the transcript. Try Copy again."
+    }
+    private func automaticClipboardNotice(_ text: String, enabled: Bool) -> String {
+        guard let copied = TranscriptClipboard.copy(text, enabled: enabled) else { return "" }
+        log(copied ? "Transcript copied to clipboard" : "Clipboard write failed")
+        return copied ? " Transcript copied to clipboard."
+            : " Could not copy to clipboard; use the transcript's Copy button to retry."
     }
     func typeAgain(_ entry: HistoryEntry) {
-        guard !busy, let app = destinationApp() else { notice = "Focus a destination application first."; return }
+        guard !busy else { return }
+        guard !entry.outcome.hasPrefix("Incomplete"), !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            notice = "Only a complete, nonempty transcript can be typed again."; return
+        }
+        let clipboardNotice = automaticClipboardNotice(entry.text, enabled: copyToClipboard)
+        guard let app = destinationApp() else {
+            notice = "Focus a destination application first." + clipboardNotice; return
+        }
         phase = .inserting
         Task {
-            do { try await KeyboardInserter.insert(entry.text, into: app); notice = "Keyboard events sent. Verify the destination before retrying." }
-            catch { notice = safe(error) }
+            do {
+                try await KeyboardInserter.insert(entry.text, into: app, diagnostic: log)
+                notice = "Keyboard events sent. Verify the destination before retrying."
+            } catch {
+                notice = safe(error); log("Typing failed: \(safe(error))")
+            }
+            notice += clipboardNotice
             phase = .idle
         }
     }

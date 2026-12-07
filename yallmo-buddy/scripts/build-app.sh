@@ -100,5 +100,5 @@ PUBLISHED=true
 codesign --verify --strict --all-architectures --verbose=2 "$APP"
 COMMITTED=true
 printf '\nBuilt: %s\nOpen with: open "%s"\n' "$APP" "$APP"
-printf '%s\n' 'Local development build; no Apple notarization or installation was performed.' \
-  'Optional: move the whole bundle to /Applications/YallmoBuddy.app before granting permissions. Keep that path stable.'
+printf '%s\n' 'Local development build; no Apple notarization or installation was performed.'
+printf 'For one-command installation or upgrades: "%s/scripts/upgrade-app.sh"\n' "$ROOT"

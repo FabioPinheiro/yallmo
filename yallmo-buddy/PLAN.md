@@ -1,11 +1,25 @@
 # YallmoBuddy — native macOS voice companion
 
-Status: SwiftUI/AppKit implementation and browser UI preview are present. The operator has exercised the prototype
-on macOS; the newly branded build still needs rebuilding and native verification. Fresh identity: `fmgp.yallmo.buddy`; no old settings/history/token migration. See `README.md` for build and preview instructions. The operator removed the
-Scala/JVM requirement: this is a thin native client, not a packaged Yallmo runtime. Docker was not started or changed.
+Status: SwiftUI/AppKit implementation and browser UI preview are present. The operator reports the updated build
+working on macOS; the full native acceptance matrix is not yet recorded. Fresh identity: `fmgp.yallmo.buddy`; no old
+settings/history/token migration. See `README-yallmo-buddy.md` for build and preview instructions. The operator removed
+the Scala/JVM requirement: this is a thin native client, not a packaged Yallmo runtime. Docker was not started or changed.
 
-The UI includes history/search, live preview, engine testing, permissions and settings. The initial insertion adapter
+The UI includes history/search, live preview, engine testing, permissions and settings. The insertion adapter
 uses native Unicode keyboard events; this is a prototype choice, not a claim about Wispr's proprietary internals.
+Native Output switches independently control typing and opt-in clipboard copying (off by default); both persist
+immediately. A completed transcript is copied before attempting typing when enabled, and explicit Type again uses
+the current copy preference. Partial/cancelled/empty recognition never automatically writes to the clipboard.
+
+The operator reported Chrome/VS Code failures with "Cannot verify a focused input" while physical typing worked.
+The adapter now performs bounded accessibility warm-up/retries rather than requiring a focused element on the first
+query, retaining permission/focus/secure-field checks. AX errors are surfaced without reading destination text.
+The operator subsequently reported the updated build working. Detailed Chrome/VS Code and safety acceptance checks
+remain documented in the README; Linux checks alone cannot establish the fix.
+
+`scripts/upgrade-app.sh` is the unified local install/upgrade entry point: it rebuilds, stages/verifies, replaces
+at a stable installation path, retains the previous bundle and opens the installed copy. Version/build metadata
+comes from the source Info.plist, never an automatic version bump. User data is not reset or migrated by upgrading.
 
 ## Required experience
 

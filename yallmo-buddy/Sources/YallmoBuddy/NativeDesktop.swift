@@ -167,30 +167,61 @@ enum KeyboardInserter {
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
     }
-    static func insert(_ original: String, into target: NSRunningApplication) async throws {
-        guard AXIsProcessTrusted(), !target.isTerminated else {
-            throw NativeFailure(message: "Typing needs Accessibility permission and a running destination application.")
-        }
+    static func insert(_ original: String, into target: NSRunningApplication,
+                       diagnostic: (String) -> Void = { _ in }) async throws {
+        try validatePermission(for: target)
         let current = NSWorkspace.shared.frontmostApplication
         if current?.processIdentifier == ProcessInfo.processInfo.processIdentifier {
             target.activate(options: [])
-            try await Task.sleep(nanoseconds: 180_000_000)
+            // Activation is asynchronous. Wait for this app to yield, but never steal focus from a third app.
+            for _ in 0..<20 {
+                try Task.checkCancellation()
+                try validatePermission(for: target)
+                guard NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier else { break }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
         }
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else {
-            throw NativeFailure(message: "Focus changed. Transcript saved; use Type again when the destination is ready.")
-        }
+        try validateDestination(target)
         let application = AXUIElementCreateApplication(target.processIdentifier)
-        var focused: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
-              let value = focused, CFGetTypeID(value) == AXUIElementGetTypeID() else {
-            throw NativeFailure(message: "Cannot verify a focused input. Transcript saved without typing.")
+        // Bound synchronous AX calls so an unresponsive app cannot indefinitely block Buddy's main actor.
+        _ = AXUIElementSetMessagingTimeout(application, 0.2)
+        var lastFailure = "No focused element returned"
+        func failedProbe(_ reason: String) {
+            if lastFailure != reason { diagnostic("Accessibility: \(reason)") }
+            lastFailure = reason
         }
-        let element = unsafeBitCast(value, to: AXUIElement.self)
-        var subrole: CFTypeRef?
-        _ = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
-        guard (subrole as? String) != "AXSecureTextField" else {
-            throw NativeFailure(message: "Typing into a detected password field is disabled.")
+        let ready = try await FocusedInputReadiness.waitUntilReady(
+            validateDestination: { try validateDestination(target) },
+            probe: {
+                var focused: CFTypeRef?
+                let result = AXUIElementCopyAttributeValue(application, kAXFocusedUIElementAttribute as CFString, &focused)
+                guard result == .success else {
+                    failedProbe("AXFocusedUIElement error \(result.rawValue)"); return false
+                }
+                guard let value = focused, CFGetTypeID(value) == AXUIElementGetTypeID() else {
+                    failedProbe("AXFocusedUIElement returned no element"); return false
+                }
+                let element = unsafeBitCast(value, to: AXUIElement.self)
+                _ = AXUIElementSetMessagingTimeout(element, 0.2)
+                var subrole: CFTypeRef?
+                let subroleResult = AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
+                guard (subrole as? String) != "AXSecureTextField" else {
+                    diagnostic("Typing refused: secure field")
+                    throw NativeFailure(message: "Typing into a detected password field is disabled.")
+                }
+                // Normal inputs may have no subrole. Transport/stale-element errors must not bypass the check.
+                guard subroleResult == .success || subroleResult == .noValue || subroleResult == .attributeUnsupported else {
+                    failedProbe("AXSubrole error \(subroleResult.rawValue)"); return false
+                }
+                return true
+            },
+            prepareAccessibility: { prepareAccessibility(application, diagnostic: diagnostic) }
+        )
+        guard ready else {
+            diagnostic("Typing stopped: focused input unavailable after accessibility warm-up")
+            throw NativeFailure(message: "Cannot verify a focused input. Transcript saved without typing. \(lastFailure).")
         }
+        diagnostic("Focused input verified")
         // Text only: no Enter/Send key. Flatten newlines to avoid executing terminal input.
         var scalars = String.UnicodeScalarView()
         for scalar in original.unicodeScalars {
@@ -205,6 +236,8 @@ enum KeyboardInserter {
         }
         var offset = 0
         while offset < units.count {
+            try Task.checkCancellation()
+            try validatePermission(for: target)
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else {
                 throw NativeFailure(message: "Focus changed during typing. Some text may already have been inserted; do not retry blindly.")
             }
@@ -223,6 +256,37 @@ enum KeyboardInserter {
             down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
             offset = end
             try await Task.sleep(nanoseconds: 8_000_000)
+        }
+    }
+    private static func validatePermission(for target: NSRunningApplication) throws {
+        guard AXIsProcessTrusted(), !target.isTerminated else {
+            throw NativeFailure(message: "Typing needs Accessibility permission and a running destination application. If typing already started, review the destination before retrying.")
+        }
+    }
+    private static func validateDestination(_ target: NSRunningApplication) throws {
+        try validatePermission(for: target)
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else {
+            throw NativeFailure(message: "Focus changed. Transcript saved; use Type again when the destination is ready.")
+        }
+    }
+    private static func prepareAccessibility(_ application: AXUIElement, diagnostic: (String) -> Void) {
+        // Chromium/Electron may not build their accessibility tree until an assistive client asks for the app role.
+        // Do not read AXValue or selected text: diagnostics must never contain destination contents.
+        var role: CFTypeRef?
+        let roleResult = AXUIElementCopyAttributeValue(application, kAXRoleAttribute as CFString, &role)
+        diagnostic("Accessibility warm-up: AXRole result \(roleResult.rawValue)")
+        // Electron explicitly exposes AXManualAccessibility. Some browsers expose AXEnhancedUserInterface.
+        // Request support only when advertised as writable; do not toggle VoiceOver or change global settings.
+        for attribute in ["AXManualAccessibility", "AXEnhancedUserInterface"] {
+            var settable = DarwinBoolean(false)
+            let check = AXUIElementIsAttributeSettable(application, attribute as CFString, &settable)
+            guard check == .success, settable.boolValue else {
+                diagnostic("Accessibility warm-up: \(attribute) not writable (check \(check.rawValue))")
+                continue
+            }
+            let result = AXUIElementSetAttributeValue(application, attribute as CFString, kCFBooleanTrue)
+            diagnostic("Accessibility warm-up: \(attribute) result \(result.rawValue)")
+            if result == .success { break }
         }
     }
 }

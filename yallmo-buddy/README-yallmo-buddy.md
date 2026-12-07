@@ -9,10 +9,11 @@ This is a fresh install. No old settings, tokens or history are read or migrated
 app. The old installed app and its data are not deleted by these scripts. Quit the old app before launching this one so
 two clients do not respond to Fn at the same time.
 
-**Status:** the earlier prototype has been built and exercised by the operator on macOS; this newly branded build still
-needs a Mac rebuild. This development environment is Linux with no Swift compiler. Browser/packaging checks here do not
-establish native microphone, signing, permission or keyboard-insertion acceptance. Wispr's proprietary implementation
-has not been verified; this does not claim to reproduce its internals.
+**Status:** the operator reports the updated build working on macOS. This is a practical smoke-test report, not a
+completed acceptance matrix; the detailed native checks below remain relevant. This development environment is Linux
+with no Swift compiler. Browser/packaging checks here do not establish native microphone, signing, permission or
+keyboard-insertion acceptance. Wispr's proprietary implementation has not been verified; this does not claim to
+reproduce its internals.
 
 ## Open the UI preview now
 
@@ -65,6 +66,20 @@ You can also keep using the build path if it stays the same. Moving the bundle o
 can require permission reapproval. Set `YALLMO_BUDDY_SIGN_IDENTITY` if you have a suitable signing identity. Use
 Apple's normal local-build approval flow; do not disable Gatekeeper or other system security globally.
 
+## Version label and manual updates
+
+The sidebar footer and menu-bar menu display the version of the **running app bundle**, for example
+`Yallmo Buddy · v0.2.0 (build 2)`. The single source of version numbers is `Resources/Info.plist`:
+
+- `CFBundleShortVersionString`: manually maintained major.minor.patch release version.
+- `CFBundleVersion`: manually incremented integer build number for a new shared/test build.
+
+To change a version, edit those source fields, quit Buddy completely, then rebuild using `scripts/build-app.sh`.
+Reopen the rebuilt bundle or replace the entire installed app at its existing location while it is stopped (see the
+installation commands below). There is no automatic updater. Never edit the installed bundle's Info.plist: that
+invalidates its signature and does not change the running process. Running without a packaged bundle (`swift run`)
+displays `Yallmo Buddy · unversioned build` rather than a guessed release number.
+
 ## If macOS reports `CODESIGNING / Invalid Page`
 
 This means macOS rejected an executable page's code signature. The stack frame where it happened is not by itself
@@ -87,29 +102,46 @@ hardened runtime, or add unsigned-executable-memory entitlements to work around 
 The build uses `build/.package-lock`. If a packaging process was forcibly killed, remove the empty lock only after
 confirming no other build is still running. A normal failure cleans up its own lock and staging directory.
 
-## Fresh installation from Terminal
+## Install or upgrade from Terminal
 
-Quit the previous app first; deleting its bundle alone does not stop a running Fn listener. After building, this installs
-YallmoBuddy without copying any previous app data. An existing YallmoBuddy bundle is moved aside before copying, never
-overwritten in place. The previous app is left for you to delete.
+Quit Buddy completely using its menu-bar **Quit YallmoBuddy** action, then run from the repository root:
 
 ```sh
-(
-  set -e
-  ./yallmo-buddy/scripts/build-app.sh
-  if [ -e /Applications/YallmoBuddy.app ]; then
-    backup=$(mktemp -d "${TMPDIR:-/tmp}/YallmoBuddy-backup.XXXXXX")
-    mv /Applications/YallmoBuddy.app "$backup/YallmoBuddy.app"
-    echo "Previous YallmoBuddy build: $backup"
-  fi
-  ditto yallmo-buddy/build/YallmoBuddy.app /Applications/YallmoBuddy.app
-  codesign --verify --strict /Applications/YallmoBuddy.app
-  open /Applications/YallmoBuddy.app
-)
+./yallmo-buddy/scripts/upgrade-app.sh
 ```
 
-Grant Microphone, Accessibility and Input Monitoring to **YallmoBuddy** as a new application. Its new bundle ID does
-not reuse the previous application's permission grants or preferences.
+This works for both a first installation and an upgrade at `/Applications/YallmoBuddy.app`. It builds the **current
+local source**, copies to a fresh staged bundle on the destination filesystem, verifies its signature, moves the
+previous app aside, publishes/verifies the replacement and opens that exact installed copy. It prints the installed
+version, build number, location and previous-app backup path. It does **not** fetch source updates or increment
+version numbers: those come from `Resources/Info.plist`.
+
+Settings, saved history and Keychain tokens are left untouched. Do not delete user data to upgrade. Keep using the
+same installation path; macOS may still request permission reapproval after a development signature change.
+On a first install, grant Microphone, Accessibility and Input Monitoring as needed. This bundle ID does not migrate
+another application's data or permissions; the installer refuses to overwrite an unrelated app or a symlink.
+
+Options:
+
+```sh
+# Include XCTest protocol/focus tests before building (may require full Xcode):
+./yallmo-buddy/scripts/upgrade-app.sh --test
+# Install without launching:
+./yallmo-buddy/scripts/upgrade-app.sh --no-open
+# Keep an existing custom installation location (the parent folder must exist and be writable):
+./yallmo-buddy/scripts/upgrade-app.sh --app "$HOME/Applications/YallmoBuddy.app"
+```
+
+The command refuses to proceed while any Buddy copy is running and rechecks before replacing it; it never kills the
+app automatically or uses sudo. Installation is serialized by `.YallmoBuddy-upgrade.lock` in the destination folder.
+If forcibly interrupted, remove that empty lock only after confirming no upgrade is running.
+
+Build/copy/staged-verification failures leave the installed app untouched. Final-verification failures attempt to
+restore the previous bundle; if rollback cannot complete, the backup path is printed and preserved for recovery.
+Successfully replaced app bundles are retained under the printed `.YallmoBuddy-upgrade.XXXXXX/previous.app` path in
+the destination folder. You can manually remove an old backup after confirming the upgrade works. A launch failure
+does not undo a successfully verified installation. This is a local development installer, not an automatic updater
+or Apple notarization workflow.
 
 ## What the app provides
 
@@ -118,6 +150,8 @@ not reuse the previous application's permission grants or preferences.
   ignored; Fn+another key/modifier cancels the gesture rather than intercepting ordinary Fn shortcuts. Record/Stop
   buttons still support click-to-toggle. The earlier Control–Option–Space binding is no longer used.
 - Transcript history with date, duration, language, outcome, Copy, and explicit Type again for complete transcripts.
+- Independent **Type at cursor** and **Copy completed text to clipboard** switches in the main window's Output box
+  and Settings. These switches save immediately. Clipboard copying is off by default.
 - Connection test covering HTTP readiness, WebSocket admission, selected language and explicit completion. It briefly
   occupies the engine's one recording slot, but captures no microphone, inserts no text and creates no history item.
 - Microphone and Accessibility status/actions, operational diagnostics without transcript/token payloads.
@@ -141,6 +175,9 @@ not reuse the previous application's permission grants or preferences.
 7. Focus a text field and **hold Fn/Globe**. Wait for the Recording indicator, speak, then **release Fn**. The microphone
    stops, queued audio drains, and completed text is automatically typed. No Enter/Send key is generated. The destination
    is selected at release; if another app subsequently steals focus, the transcript remains available for recovery.
+8. Optionally enable **Copy completed text to clipboard** in the Output box. Turn **Type at cursor** off for
+   clipboard-only operation; Accessibility permission is not required in that mode. With both off, results stay in
+   history only. With both on, copying happens before typing, so a typing failure does not lose the clipboard result.
 
 ### Fn behavior and limits
 
@@ -160,11 +197,31 @@ not reuse the previous application's permission grants or preferences.
   not implemented yet. Physical key delivery, permission grant/revocation, system-shortcut conflicts and device behavior
   still need validation on your Mac.
 
-The native app uses **Unicode keyboard events**, not automatic clipboard replacement. Only the explicit Copy action
-changes the clipboard. Applications may reject synthetic events; "Keyboard events sent" is not proof that the entire
-text was accepted. Verify the destination before using Type again, especially after an interrupted insertion. Newlines
-and tabs are flattened to spaces; detected secure/password fields are refused. Permission and app-compatibility tests
-on a real Mac are mandatory before trusting this with important documents or terminals.
+### Typing, clipboard output and focus recovery
+
+The native app types using **Unicode keyboard events**, not automatic Cmd-V. Applications may reject synthetic
+input; "Keyboard events sent" is not proof that the entire text was accepted. Verify the destination before using
+Type again, especially after an interrupted insertion. Typed newlines and tabs are flattened to spaces; detected
+secure/password fields are refused.
+
+Before typing, Buddy requires a focused Accessibility element. If Chrome/VS Code's lazily initialized interface is
+not ready, Buddy reads the application's AXRole and requests AXManualAccessibility or AXEnhancedUserInterface only
+where advertised as writable. It retries the focus/security probe at most 16 times, 200 ms apart, with 200 ms AX
+messaging timeouts. Permission loss, app termination, switching to another app, and detected secure fields stop the
+attempt. Text delivery itself is never retried automatically. Returning from Buddy waits for application activation
+rather than assuming it completes within a fixed 180 ms.
+
+**Copy completed text to clipboard** is an independent, opt-in output, not a paste fallback. It replaces the existing
+clipboard with the exact completed transcript (including original newlines/tabs) and leaves it there for manual paste.
+It also applies to an explicit Type again, even if typing fails or no destination is available. Partial, cancelled and
+empty recognition results are not automatically copied. Recording snapshots the switches at its start. With copying
+off, neither recognition nor Type again touches the clipboard; the explicit Copy button still works. Turning copying
+off or clearing history does not erase an already copied transcript. Other applications, clipboard managers and
+system clipboard synchronization may read or retain copied text.
+
+The current status is the **info-circle line above the transcript**, below Output. **Connection & typing diagnostics**
+records AX operation names/error codes and typing failures, never the focused field's text or transcript contents.
+Permission and app-compatibility tests on a real Mac remain mandatory before trusting important documents or terminals.
 
 ## History and privacy
 
@@ -201,8 +258,10 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer swift test --package-pa
 
 This does not change the system-wide developer-tool selection. Full Xcode is not required just to package the app.
 The script stops on an explicitly requested test failure; it never silently reports failed tests as passing.
-Packaging flow can also be checked with `bash yallmo-buddy/ui-tests/build-script.test.sh`; that uses mocked tools,
-not native compilation or signing.
+Packaging flow can also be checked with `bash yallmo-buddy/ui-tests/build-script.test.sh`. Installation/upgrade flow
+is checked with `bash yallmo-buddy/ui-tests/upgrade-script.test.sh`, including first install, replacement/backup,
+rollback, running-app guards, destination checks, launch failures and optional tests. Both use mocked tools and
+isolated temporary directories, not native compilation, signing or your real Applications folder.
 
 Protocol tests cover partial replacement, explicit completion, ordering errors, endpoint validation and safe engine
 errors. They do not verify native integration.
@@ -215,6 +274,27 @@ Fn gesture state has a standalone check runner that only needs the Swift compile
 
 It checks hold/release, quick taps, repeated events, modifier chords, another-key cancellation, listener interruption,
 and prevention of late starts. It does not establish real macOS event-tap delivery or microphone behavior.
+
+Output regression checks also require only the Swift compiler, not XCTest:
+
+```sh
+./yallmo-buddy/scripts/test-output.sh
+```
+
+They cover immediate/lazy focus readiness, bounded retries, focus loss before/after an AX probe, secure-field
+rejection and cancellation. On macOS they also check clipboard on/off behavior, exact Unicode copying and preservation
+of all existing clipboard types when disabled, using a private test pasteboard (never your general clipboard). These
+checks simulate readiness; they do not prove Chrome/Electron's actual AX tree activation.
+
+After rebuilding, manually verify on your Mac:
+
+- Dictation and Type again in Chrome's address bar, a webpage text field, a contenteditable editor, VS Code and TextEdit,
+  including immediately after launching the destination (cold accessibility tree).
+- A detected password field remains blocked. Switching apps while Buddy is waiting never types into the new app.
+- All four typing/copying combinations, clipboard-only operation with Accessibility denied, and switch persistence
+  after quitting/reopening. With copying off, pre-existing text and non-text clipboard data remain unchanged.
+- With both outputs on, a typing failure still leaves the completed transcript on the clipboard, and the status reports
+  both results. Cancel, partial/error responses and empty recognition leave the clipboard alone.
 
 The browser preview tests reuse the repository's existing Playwright installation (development-only):
 

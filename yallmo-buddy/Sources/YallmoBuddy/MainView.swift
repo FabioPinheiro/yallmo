@@ -39,6 +39,9 @@ struct MainView: View {
                     Button(role: .destructive) { viewState.clearConfirmation = true } label: { Image(systemName: "trash") }
                         .disabled(model.history.isEmpty || model.busy).help("Clear transcript history")
                 }.font(.caption).foregroundStyle(.secondary).padding()
+                Text(AppVersion.displayLabel)
+                    .font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+                    .padding(.horizontal).padding(.bottom, 12)
             }.padding(.top, 18).navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 320)
         } detail: {
             ScrollView {
@@ -59,6 +62,18 @@ struct MainView: View {
                         Spacer()
                         Button("Test connection") { model.testConnection() }.disabled(model.busy)
                     }.padding(14).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12))
+
+                    GroupBox("Output") {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Toggle("Type at cursor", isOn: $model.autoType)
+                            Toggle("Copy completed text to clipboard", isOn: $model.copyToClipboard)
+                            Text("Choose either or both. Clipboard copying replaces its current contents and keeps the transcript available for manual paste. Changes are saved automatically.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }.padding(8)
+                    }.disabled(model.busy)
+                    Label(model.notice, systemImage: "info.circle")
+                        .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
                     if let item = model.selected {
                         GroupBox {
@@ -102,11 +117,11 @@ struct MainView: View {
                                     if model.busy && model.phase != .inserting {
                                         Button("Cancel", role: .cancel) { model.cancel() }
                                     }
-                                    Button(model.phase == .recording ? "Stop & type" : "Record") { model.toggle() }
+                                    Button(model.phase == .recording ? (model.autoType ? "Stop & type" : "Stop") : "Record") { model.toggle() }
                                         .buttonStyle(.borderedProminent).tint(model.phase == .recording ? .red : .accentColor)
                                         .disabled(model.busy && model.phase != .recording)
                                 }
-                                Text(model.autoType ? "Destination: \(model.destination). Hold Fn/Globe while speaking in your focused text field; release to type." : "Automatic typing is off. Recordings stay in history.")
+                                Text(model.autoType ? "Destination: \(model.destination). Hold Fn/Globe while speaking in your focused text field; release to type." : (model.copyToClipboard ? "Automatic typing is off. Completed recordings go to history and the clipboard." : "Automatic typing is off. Recordings stay in history."))
                                     .font(.caption).foregroundStyle(.secondary)
                             }.padding(14)
                         }
@@ -124,8 +139,7 @@ struct MainView: View {
                         Label("Fn listening unavailable. Allow Input Monitoring, then reopen the app if requested. Record/Stop buttons still work.", systemImage: "exclamationmark.triangle")
                             .font(.caption).foregroundStyle(.orange)
                     }
-                    Label(model.notice, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                    DisclosureGroup("Connection diagnostics · no audio, transcripts or tokens") {
+                    DisclosureGroup("Connection & typing diagnostics · no audio, transcripts or tokens") {
                         VStack(alignment: .leading, spacing: 8) {
                             if model.diagnostics.isEmpty { Text("No checks yet. Test connection does not capture the microphone.") }
                             ForEach(Array(model.diagnostics.enumerated()), id: \.offset) { _, line in Text(line).font(.caption.monospaced()) }
@@ -176,10 +190,13 @@ struct PreferencesView: View {
             }
             Section("Typing & privacy") {
                 Toggle("Type completed text automatically", isOn: $model.autoType)
+                Toggle("Copy completed text to clipboard", isOn: $model.copyToClipboard)
+                Text("Typing and clipboard copying are independent and saved automatically. Clipboard copying is off by default. When on, completed transcripts and Type again replace the clipboard—even if typing fails. Other apps and clipboard managers may read the text. Turning it off does not erase text already copied.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("Save transcript history on this Mac", isOn: $model.saveHistory)
                 Text("History saving is off by default. No audio is saved. Turning saving off removes this app's saved history; current-session transcripts remain available.")
                     .font(.caption).foregroundStyle(.secondary)
-                Text("Typing uses native Unicode keyboard events. Some applications may not accept them. Verify the destination before retrying. No clipboard is used unless you click Copy.")
+                Text("Typing uses native Unicode keyboard events, not automatic paste. Some applications may not accept them. Verify the destination before retrying. With clipboard copying off, only the explicit Copy button changes the clipboard.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {

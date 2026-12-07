@@ -15,7 +15,8 @@ for (const terminal of ['succeeded', 'failed', 'unknown']) {
     };
     const answer = {
       id: `sha256:${'b'.repeat(64)}`, agentId: 'assistant', parentId: prompt.id,
-      timestamp: '2026-01-01T00:00:01Z', role: 'assistant', content: 'synthetic recovered answer', blobIds: [],
+      timestamp: '2026-01-01T00:00:01Z', role: 'assistant',
+      content: `synthetic recovered answer ${'long response '.repeat(100)}`, blobIds: [],
     };
     await page.routeWebSocket('**/rpc', ws => {
       sockets++;
@@ -74,9 +75,21 @@ for (const terminal of ['succeeded', 'failed', 'unknown']) {
     await expect(page.locator('#chat-composer')).toHaveValue('synthetic next draft');
     await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
     completed = true;
-    await expect(page.getByText('synthetic recovered answer', { exact: true })).toBeVisible();
-    if (terminal === 'succeeded') await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
-    else await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+    const assistant = page.locator('.message-assistant');
+    const answerBody = assistant.getByText(answer.content, { exact: true });
+    await expect(answerBody).toBeVisible();
+    await expect(assistant.getByRole('button', { name: 'Collapse message', exact: true })).toHaveAttribute('aria-expanded', 'true');
+    if (terminal === 'succeeded') {
+      await expect(page.locator('.toast').filter({ hasText:
+        'Connection recovered. The original turn completed; refreshing saved history. No prompt was resent.',
+      })).toBeVisible();
+      await expect(page.locator('.chat-notice')).toBeHidden();
+      await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
+    } else await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
+    await assistant.getByRole('button', { name: 'Collapse message', exact: true }).click();
+    await expect(answerBody).toBeHidden();
+    await assistant.getByRole('button', { name: 'Expand message', exact: true }).click();
+    await expect(answerBody).toBeVisible();
     expect(requests.filter(request => request.method === 'turn.submit')).toHaveLength(1);
     expect(polls).toBeGreaterThanOrEqual(2);
     await expect(page.locator('#chat-composer')).toHaveValue('synthetic next draft');

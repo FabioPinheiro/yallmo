@@ -65,10 +65,14 @@ final class ViewWebSuite extends FunSuite {
       assert(MessageText.startsCollapsed(role, "ok"))
       assert(MessageText.startsCollapsed(role, ""))
     }
-    List("user", "assistant").foreach { role =>
-      assert(!MessageText.startsCollapsed(role, "short text"))
-      assert(MessageText.startsCollapsed(role, "x" * 1201))
-      assert(MessageText.startsCollapsed(role, List.fill(17)("line").mkString("\n")))
+    assert(!MessageText.startsCollapsed("user", "short text"))
+    assert(MessageText.startsCollapsed("user", "x" * 1201))
+    assert(MessageText.startsCollapsed("user", List.fill(17)("line").mkString("\n")))
+  }
+
+  test("assistant messages start expanded regardless of content length") {
+    List("", "short text", "x" * 1201, List.fill(17)("line").mkString("\n")).foreach { text =>
+      assert(!MessageText.startsCollapsed("assistant", text))
     }
   }
 

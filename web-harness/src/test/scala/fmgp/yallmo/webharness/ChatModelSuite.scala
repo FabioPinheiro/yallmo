@@ -46,8 +46,10 @@ final class ChatModelSuite extends FunSuite {
     val socket = new OrchestratorWSClientSuite.Harness()
     val recoveryTimers = mutable.ArrayBuffer.empty[() => Unit]
     val cancelledRecoveryTimers = mutable.Set.empty[Int]
+    val notices = mutable.ListBuffer.empty[UiNotice]
     val model = new ChatModel(
       socket.client,
+      notify = notice => { notices += notice; () },
       schedule = (_, callback) => {
         val index = recoveryTimers.size
         recoveryTimers += callback
@@ -652,6 +654,15 @@ final class ChatModelSuite extends FunSuite {
       h.socket.reply(h.request(TurnRecover.method), TurnRecover.Result.Succeeded(): TurnRecover.Result)
       h.flush()
       assert(h.model.state.now().pending.isEmpty)
+      assertEquals(h.model.state.now().current.notice, "")
+      assertEquals(
+        h.notices.toList,
+        List(
+          UiNotice(
+            "Connection recovered. The original turn completed; refreshing saved history. No prompt was resent."
+          )
+        )
+      )
       assert(!h.model.state.now().canSend) // Completion alone is not a canonical history baseline.
       h.baseline(List(first, tool, output, reply), 2)
       assert(h.model.state.now().canSend)
@@ -659,6 +670,7 @@ final class ChatModelSuite extends FunSuite {
       assertEquals(h.model.state.now().current.resetContinuation, existing)
       assertEquals(h.model.state.now().current.draft, "next draft")
       assertEquals(h.ids, List(first.id, tool.id, output.id, reply.id))
+      assertEquals(h.model.state.now().current.notice, "")
       assertEquals(h.socket.sent.count(_.method == TurnSubmit.method), 1)
       assert(h.replies.isEmpty) // Recovered history must not replay auto-read speech.
       h.close()
@@ -681,6 +693,7 @@ final class ChatModelSuite extends FunSuite {
       h.baseline(List(first))
       assertEquals(h.model.state.now().current.draft, "captured prompt")
       assert(h.model.state.now().current.reviewRequired)
+      assert(h.model.state.now().current.notice.nonEmpty)
       assert(!h.model.state.now().canSend)
       assertEquals(h.socket.sent.count(_.method == TurnSubmit.method), 1)
       h.close()

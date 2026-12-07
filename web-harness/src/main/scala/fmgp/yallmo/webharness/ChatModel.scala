@@ -557,7 +557,7 @@ private[webharness] final class ChatModel(
         reloadRequired = true,
         feedReady = false,
         resetContinuation = c.resetContinuation || !succeeded,
-        notice = notice
+        notice = if succeeded then "" else notice
       )
     )
     state.update(_.copy(pending = None))

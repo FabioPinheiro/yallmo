@@ -574,7 +574,8 @@ object App {
     val loaded = Var(Option.empty[MessageSnapshot])
     val message = updates.combineWith(loaded.signal).map { (header, full) => full.getOrElse(header) }
     val collapsed = Var(
-      initial.content.isEmpty || MessageText.startsCollapsed(initial.role, initial.content.getOrElse(""))
+      (initial.role != "assistant" && initial.content.isEmpty) ||
+        MessageText.startsCollapsed(initial.role, initial.content.getOrElse(""))
     )
     val loadError = Var(Option.empty[String])
     var active = false

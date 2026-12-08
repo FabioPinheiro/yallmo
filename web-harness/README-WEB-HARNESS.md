@@ -68,7 +68,8 @@ so neither pane covers the other.
 Both message and session details show **Loaded skills**, derived from the selected message or session head’s ancestry.
 The list is sorted and deduplicated, preserves section references, and updates when the head or available ancestry
 changes. It uses message-header metadata, not the available-skills catalog or extra message-body downloads.
-The quiet toolbar has search, **Branches** (All / Current / Current + fork) and a default-on **Live** checkbox.
+The quiet toolbar has search, **Branches** (All / Current / Current + fork), **Author**, and a default-on **Live** checkbox.
+Author defaults to **ALL**. **ME** matches the logged-in user's server-provisioned author IDs.
 Current shows focused ancestry and every descendant of the selected node; Current + fork keeps alternative branches at
 all ancestral splits, including their descendants and session markers. Selecting a newer fork never hides earlier forks;
 unrelated conversation roots remain excluded. Before selection everything is visible. Search always finds global

@@ -69,6 +69,7 @@ With no selected node, the information sidebar is hidden and the graph uses the 
 | --- | --- |
 | Search | Searches message IDs, roles, authors and session titles. Results appear below the field only while searching. This is metadata search, not message-content search. Selecting a result opens its information and navigates to it. |
 | Branches | Native select with **All**, **Current**, and **Current + fork**. **Current + fork** is the default. |
+| Author | Native dropdown: **ALL** (default), **ME**, then individual human and non-human author IDs |
 | Reorganize | Explicitly rebuilds the top-down layout with oldest-to-newest root and sibling-branch ordering, then fits the visible graph. Applies historical reordering for late arrivals. Preserves selection, information, filters, messages and session heads. Disabled for an empty inventory. |
 | Live | Checked by default. Controls incoming graph updates; it does not execute an agent. |
 

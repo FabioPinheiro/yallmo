@@ -440,3 +440,65 @@ test("timestamps, session metadata and inventory reorder cannot change existing 
   reopened.reconcile(messages.toReversed(), sessions);
   assert.deepEqual(reopened.positions, fixed, "the same complete baseline must reopen identically");
 });
+
+test("author filtering keeps whole conversation trees and session markers, regardless of role", () => {
+  const model = new ConversationGraphModel();
+  const assistant = (id, parentId = null) => ({ ...message(id, parentId), role: "assistant", author: "bot" });
+  model.reconcile([
+    assistant("root"), assistant("before", "root"), message("human-turn", "before"),
+    assistant("reply", "human-turn"), assistant("fork", "root"), assistant("fork-tip", "fork"),
+    assistant("automated"), assistant("automated-tip", "automated")
+  ], [{ id: "chat", head: "reply" }, { id: "fork-session", head: "fork-tip" },
+    { id: "automated-session", head: "automated-tip" }, { id: "empty", head: null }]);
+  const fixed = new Map(model.positions);
+  const expected = new Set(["root", "before", "human-turn", "reply", "fork", "fork-tip"].map(m));
+  expected.add(s("chat")); expected.add(s("fork-session"));
+  assert.deepEqual(model.visible("all", null, new Set(["human"])), expected);
+  assert.deepEqual(model.visible("siblings", null, new Set(["human"])), expected, "works before selecting a node");
+  assert.deepEqual(model.visible("siblings", m("reply"), new Set(["human"])), expected);
+  const current = new Set(["root", "before", "human-turn", "reply"].map(m));
+  current.add(s("chat"));
+  assert.deepEqual(model.visible("current", m("reply"), new Set(["human"])), current, "intersects the branch filter");
+  assert.deepEqual(model.visible("current", s("automated-session"), new Set(["human"])), new Set());
+  assert.deepEqual(model.visible("all", null, null), new Set(model.nodes.keys()), "ALL restores inventory");
+  assert.deepEqual(model.positions, fixed);
+});
+
+test("author filtering follows live updates, missing ancestors and cycles without changing inventory", () => {
+  const model = new ConversationGraphModel();
+  const assistant = (id, parentId = null) => ({ ...message(id, parentId), role: "assistant", author: "user-named-bot" });
+  model.reconcile([assistant("start", "missing"), assistant("cycle-a", "cycle-b"), assistant("cycle-b", "cycle-a")],
+    [{ id: "work", head: "start" }, { id: "cycle", head: "cycle-a" }, { id: "unknown", head: "absent" }]);
+  assert.deepEqual(model.visible("all", null, new Set(["human"])), new Set(), "author names match exactly, not by substring");
+  const fixed = new Map(model.positions);
+  model.reconcile([message("late-user", "start"), message("cycle-user", "cycle-b")], [...model.sessions.values()]);
+  const expected = new Set(["missing", "start", "late-user", "cycle-a", "cycle-b", "cycle-user"].map(m));
+  expected.add(s("work")); expected.add(s("cycle"));
+  assert.deepEqual(model.visible("all", null, new Set(["human"])), expected);
+  for (const [id, position] of fixed) if (id.startsWith("message:")) assert.deepEqual(model.positions.get(id), position);
+  assert.equal(model.nodes.get(m("missing")).kind, "missing");
+  assert(model.nodes.has(s("unknown")), "hidden inventory remains available");
+  model.replaceInventory([assistant("start", "missing")], [{ id: "work", head: "start" }]);
+  assert.deepEqual(model.visible("all", null, new Set(["human"])), new Set(), "removing an optimistic user message removes involvement");
+  assert.equal(model.messages.size, 1);
+});
+
+test("author filtering matches exact human and non-human authors, including all of ME's actors", () => {
+  const model = new ConversationGraphModel();
+  const authored = (id, author, role = "user", parentId = null) => ({ ...message(id, parentId), author, role });
+  model.reconcile([
+    authored("mine", "user-fabio"), authored("reply", "assistant", "assistant", "mine"),
+    authored("website", "web-user-fabio", "assistant"), authored("other-user", "user-alice"),
+    authored("similar-id", "user-fabio-other"), authored("bot-only", "robot", "assistant"),
+    authored("bot-tool", "robot", "tool_result", "bot-only")
+  ], [{ id: "chat", head: "reply" }, { id: "web", head: "website" }, { id: "automation", head: "bot-tool" }]);
+  const positions = new Map(model.positions);
+  assert.deepEqual(model.visible("all", null, new Set(["user-fabio", "web-user-fabio"])),
+    new Set([m("mine"), m("reply"), m("website"), s("chat"), s("web")]));
+  assert.deepEqual(model.visible("all", null, new Set(["user-alice"])), new Set([m("other-user")]));
+  assert.deepEqual(model.visible("all", null, new Set(["robot"])), new Set([m("bot-only"), m("bot-tool"), s("automation")]));
+  assert.deepEqual(model.visible("all", null, new Set(["assistant"])), new Set([m("mine"), m("reply"), s("chat")]));
+  assert.deepEqual(model.visible("all", null, new Set()), new Set());
+  assert.deepEqual(model.visible("all", null), new Set(model.nodes.keys()));
+  assert.deepEqual(model.positions, positions);
+});

@@ -36,6 +36,7 @@ private[webharness] object ConversationGraphView {
   @js.native
   private trait GraphHandle extends js.Object {
     def update(messages: js.Array[MessageNode], sessions: js.Array[SessionNode]): Unit = js.native
+    def setOwnAuthors(authors: js.Array[String]): Unit = js.native
     def navigateSession(id: String): Unit = js.native
     def navigateMessage(id: String): Unit = js.native
     def appendMessages(messages: js.Array[MessageNode], head: js.UndefOr[String]): Unit = js.native
@@ -80,6 +81,7 @@ private[webharness] object ConversationGraphView {
       headUpdates: EventStream[SessionState],
       titleUpdates: EventStream[SessionState],
       editTitle: EventStream[Unit],
+      ownAuthors: Signal[List[String]],
       getMessage: MessageId => Future[MessageSnapshot]
   ): HtmlElement = {
     var ready = false
@@ -97,6 +99,7 @@ private[webharness] object ConversationGraphView {
       chat.visibilityChanged(visible)
     }
     var graph = Option.empty[GraphHandle]
+    var ownAuthorIds = js.Array[String]()
     val selectedSession = Var(Option.empty[String])
     def selectSession(id: Option[String]): Unit = {
       val changed = selectedSession.now() != id
@@ -250,6 +253,7 @@ private[webharness] object ConversationGraphView {
               }
             )
           )
+          graph.foreach(_.setOwnAuthors(ownAuthorIds))
           bridgeError.set(None)
           visible = !dom.document.hidden
           dom.document.addEventListener("visibilitychange", visibilityChanged)
@@ -267,6 +271,10 @@ private[webharness] object ConversationGraphView {
         selectSession(None)
         chat.leave()
         branch.select(None)
+      },
+      ownAuthors.distinct --> { authors =>
+        ownAuthorIds = js.Array(authors*)
+        graph.foreach(_.setOwnAuthors(ownAuthorIds))
       },
       // Eligibility owns the subscription; reconnect never replays authoring requests.
       connected.distinct --> { value => ready = value; model.eligibilityChanged() },

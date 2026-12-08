@@ -99,7 +99,7 @@ async function setup(page, deferredRead = null, initialMessages = [root, older, 
   }));
   await page.goto('/#/graph');
   await expect(page.locator('.graph-canvas')).toBeVisible();
-  await expect(page.locator('.graph-filter option:checked')).toHaveText('Current + fork');
+  await expect(page.getByRole('combobox', { name: 'Branches', exact: true })).toHaveValue('siblings');
   return requests;
 }
 

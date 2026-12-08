@@ -312,8 +312,27 @@ export class ConversationGraphModel {
     return this.reconcile([], [...this.sessions.values()]);
   }
 
+  // null means ALL; an empty author set matches nothing (e.g. ME before identity is available).
+  // Match exact authors on whole connected conversations, regardless of message role.
+  visible(mode, anchor, authors = null) {
+    const visible = this.branchVisibility(mode, anchor);
+    if (authors === null) return visible;
+    const neighbors = new Map([...this.nodes.keys()].map(id => [id, []]));
+    for (const edge of this.edges.values()) {
+      neighbors.get(edge.source).push(edge.target);
+      neighbors.get(edge.target).push(edge.source);
+    }
+    const involved = new Set([...this.nodes.values()]
+      .filter(node => node.kind === "message" && authors.has(node.author)).map(node => node.id));
+    const pending = [...involved];
+    for (let i = 0; i < pending.length; i++) for (const id of neighbors.get(pending[i])) {
+      if (!involved.has(id)) { involved.add(id); pending.push(id); }
+    }
+    return new Set([...visible].filter(id => involved.has(id)));
+  }
+
   // Current = ancestry plus all descendants. Siblings retains alternatives at every ancestral split.
-  visible(mode, anchor) {
+  branchVisibility(mode, anchor) {
     if (mode === "all" || !anchor || !this.nodes.has(anchor)) return new Set(this.nodes.keys());
     const selected = this.nodes.get(anchor);
     const head = selected.kind === "session" ? (selected.head ? messageKey(selected.head) : null) : anchor;

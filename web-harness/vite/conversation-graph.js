@@ -113,6 +113,7 @@ export function createConversationGraph(host, inspect, selected = () => {}, live
   const cy = cytoscape({ container: canvas, elements: [], layout: { name: "preset" }, style: graphStyle(window, host),
     minZoom: .08, maxZoom: 3, wheelSensitivity: .2, autoungrabify: true });
   let destroyed = false, fitted = false, focusAnchor = null;
+  let ownAuthors = [];
   const sidebar = new GraphSidebar(stage, (node, body) => {
     if (node.kind === "message") return inspect(node.rawId, body);
     if (node.kind === "session" && inspectSession) return inspectSession(node.rawId, body);
@@ -134,8 +135,11 @@ export function createConversationGraph(host, inspect, selected = () => {}, live
   search.root.insertBefore(filter.root, search.root.lastChild);
   search.root.insertBefore(reorganize, search.root.lastChild);
   const applyVisibility = () => {
-    const visible = model.visible(filter.select.value, focusAnchor);
+    const visible = model.visible(filter.select.value, focusAnchor, filter.selectedAuthors(ownAuthors));
     applyGraphVisibility(cy, visible);
+    empty.hidden = visible.size > 0;
+    empty.textContent = visible.size ? "" : !model.nodes.size ? "No stored messages or sessions."
+      : "No conversations match the current filters.";
     if (sidebar.node && !visible.has(sidebar.node.id)) {
       sidebar.clear();
       messageSelected(undefined);
@@ -195,6 +199,7 @@ export function createConversationGraph(host, inspect, selected = () => {}, live
   theme.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style", "data-theme"] });
   const render = snapshot => {
     patchGraph(cy, snapshot);
+    filter.updateAuthors([...ownAuthors, ...[...model.messages.values()].map(message => message.author)]);
     applyVisibility();
     if (sessionNavigation.selected !== null) highlight(sessionNavigation.selected, false);
     else cy.elements().removeClass("history");
@@ -204,8 +209,6 @@ export function createConversationGraph(host, inspect, selected = () => {}, live
       if (node) sidebar.update(node);
       else { sidebar.clear(); messageSelected(undefined); }
     }
-    empty.hidden = snapshot.nodes.size > 0;
-    empty.textContent = snapshot.nodes.size ? "" : "No stored messages or sessions.";
     reorganize.disabled = snapshot.nodes.size === 0;
     if (!fitted && snapshot.nodes.size) { cy.resize(); cy.fit(undefined, 60); fitted = true; }
     sessionNavigation.reconcile();
@@ -222,6 +225,12 @@ export function createConversationGraph(host, inspect, selected = () => {}, live
   });
   return {
     update: (messages, sessions) => update(messages, sessions, true),
+    setOwnAuthors(authors) {
+      if (destroyed) return;
+      ownAuthors = [...authors];
+      filter.updateAuthors([...ownAuthors, ...[...model.messages.values()].map(message => message.author)]);
+      applyVisibility();
+    },
     appendMessages(messages, head) {
       update(messages, [...model.sessions.values()]);
       const id = messageKey(head);

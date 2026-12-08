@@ -212,16 +212,33 @@ test("Current + fork keeps earlier fork nodes, edges and session markers visible
   } finally { cy.destroy(); }
 });
 
-test("native branch filter defaults to Current + fork and retains All across ordinary renders", () => {
+test("native author filter defaults to ALL and keeps author IDs separate from ALL and ME", () => {
   const dom = new JSDOM("<div></div>");
-  const changes = [], filter = new GraphFilter(dom.window.document, () => changes.push(filter.select.value));
-  assert.equal(filter.root.textContent, "BranchesAllCurrentCurrent + fork");
+  const changes = [], filter = new GraphFilter(dom.window.document, () => changes.push(filter.author.value));
+  dom.window.document.body.append(filter.root);
   assert.equal(filter.select.value, "siblings");
-  filter.select.value = "all";
-  filter.select.dispatchEvent(new dom.window.Event("change"));
-  assert.deepEqual(changes, ["all"]);
-  assert.equal(filter.select.value, "all");
-  assert.equal(filter.select.closest("label"), filter.root);
+  assert.equal(filter.author.closest("label").firstChild.textContent, "Author");
+  assert.equal(filter.author.value, "all");
+  assert.equal(filter.selectedAuthors([]), null);
+  filter.updateAuthors(["bot", "human", "bot", "me", "all", undefined, ""]);
+  assert.deepEqual([...filter.author.options].map(option => option.textContent), ["ALL", "ME", "all", "bot", "human", "me"]);
+  filter.author.value = "me";
+  filter.author.dispatchEvent(new dom.window.Event("change"));
+  assert.deepEqual(filter.selectedAuthors(["user-fabio", "web-user-fabio"]), new Set(["user-fabio", "web-user-fabio"]));
+  assert.deepEqual(filter.selectedAuthors([]), new Set(), "ME does not broaden to ALL before initialization");
+  filter.author.value = "author:me";
+  assert.deepEqual(filter.selectedAuthors(["user-fabio"]), new Set(["me"]));
+  filter.author.value = "author:all";
+  assert.deepEqual(filter.selectedAuthors([]), new Set(["all"]));
+  filter.author.value = "author:human";
+  filter.author.dispatchEvent(new dom.window.Event("change"));
+  filter.updateAuthors(["new-bot", "bot"]);
+  assert.equal(filter.author.value, "author:human", "a disappearing author never silently switches to ALL");
+  assert.equal(filter.select.value, "siblings", "author filtering leaves the branch preference alone");
+  const option = filter.author.selectedOptions[0];
+  filter.updateAuthors(["bot", "new-bot"]);
+  assert.equal(filter.author.selectedOptions[0], option, "unchanged options retain DOM identity");
+  assert.deepEqual(changes, ["me", "author:human"]);
   dom.window.close();
 });
 

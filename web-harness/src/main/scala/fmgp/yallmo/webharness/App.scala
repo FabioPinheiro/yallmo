@@ -134,6 +134,7 @@ object App {
     val connection = Var("Connecting…")
     val connecting = Var(false)
     val connected = Var(false)
+    val ownAuthors = Var(List.empty[String])
     val sidebarOpen = Var(false)
     val route = Var(ViewRoute.parse(dom.window.location.hash))
     val refresh = new EventBus[Unit]
@@ -149,6 +150,7 @@ object App {
       info => {
         connecting.set(false)
         val graphOwnsInventory = route.now() == ViewRoute.Graph
+        ownAuthors.set(info.identity.agentIds.toList.map(AgentId.value))
         chat.configure(info, refreshSessions = !graphOwnsInventory)
         titles.configure(info)
         heads.configure(info)
@@ -456,6 +458,7 @@ object App {
                   headUpdates.events,
                   titleUpdates.events,
                   graphTitleEditing.events,
+                  ownAuthors.signal,
                   getMessage
                 )
               case ViewRoute.Agents =>

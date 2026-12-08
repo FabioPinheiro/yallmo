@@ -423,7 +423,10 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
 .graph-toolbar { gap: .5rem; flex-wrap: wrap; }
 .graph-empty { margin: .6rem 1.2rem; flex-shrink: 0; }
 .graph-page > .error { margin: .6rem 1.2rem; flex-shrink: 0; }
+.graph-filters { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 .graph-filter, .graph-live { display: flex; align-items: center; gap: .35rem; font-size: .85rem; }
+.graph-filters, .graph-filter { min-width: 0; }
+.graph-author-filter select { max-width: 20rem; }
 .graph-filter select { min-width: 0; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--control-border); border-radius: 6px; padding: .5rem; }
 .graph-live { white-space: nowrap; cursor: pointer; }
 .graph-stage { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: clip; }

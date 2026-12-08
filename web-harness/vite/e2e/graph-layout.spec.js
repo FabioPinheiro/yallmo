@@ -4,21 +4,22 @@ import { test, expect } from '@playwright/test';
 const message = (id, parentId = null, seconds = 0) => ({ id, parentId, role: 'user', author: 'human',
   timestamp: new Date(Date.UTC(2026, 0, 1) + seconds * 1000).toISOString() });
 
-async function setup(page, messages = [], sessions = []) {
+async function setup(page, messages = [], sessions = [], ownAuthors = ['human']) {
   await page.route('**/graph-layout-fixture', route => route.fulfill({ contentType: 'text/html', body: `<!doctype html>
     <html><head><link rel="stylesheet" href="/style.css"></head>
     <body><div id="fixture" style="display:flex;width:1100px;height:720px"></div></body></html>` }));
   await page.goto('/graph-layout-fixture');
-  await page.evaluate(async ({ messages, sessions }) => {
+  await page.evaluate(async ({ messages, sessions, ownAuthors }) => {
     const { createConversationGraph } = await import('/conversation-graph.js');
     const host = document.getElementById('fixture');
     window.fixtureGraph = createConversationGraph(host, (id, body) => {
       body.textContent = `Inspecting ${id}`;
       return () => {};
     });
+    window.fixtureGraph.setOwnAuthors(ownAuthors);
     window.fixtureGraph.update(messages, sessions);
     window.fixtureCy = host.querySelector('.graph-canvas')._cyreg.cy;
-  }, { messages, sessions });
+  }, { messages, sessions, ownAuthors });
   await expect(page.locator('.graph-canvas')).toBeVisible();
 }
 
@@ -57,7 +58,7 @@ test('Reorganize uses top-down rows while retaining selection, details, filter a
   await page.evaluate(() => window.fixtureGraph.navigateMessage('a-child'));
   const sidebar = page.locator('.graph-message-sidebar');
   await expect(sidebar).toContainText('Inspecting a-child');
-  await expect(page.locator('.graph-filter select')).toHaveValue('siblings');
+  await expect(page.getByRole('combobox', { name: 'Branches', exact: true })).toHaveValue('siblings');
   await page.getByRole('button', { name: 'Reorganize', exact: true }).click();
   const packed = await geometry(page);
   const positions = new Map(packed.positions);
@@ -68,12 +69,12 @@ test('Reorganize uses top-down rows while retaining selection, details, filter a
   }
   expect(packed.selected).toEqual(['message:a-child']);
   await expect(sidebar).toContainText('Inspecting a-child');
-  await expect(page.locator('.graph-filter select')).toHaveValue('siblings');
+  await expect(page.getByRole('combobox', { name: 'Branches', exact: true })).toHaveValue('siblings');
   await page.evaluate(({ messages, sessions }) => window.fixtureGraph.update(messages, sessions), { messages, sessions });
   expect(await geometry(page)).toEqual(packed);
   await page.getByRole('button', { name: 'Reorganize', exact: true }).click();
   expect(await geometry(page)).toEqual(packed);
-  await page.locator('.graph-filter select').selectOption('all');
+  await page.getByRole('combobox', { name: 'Branches', exact: true }).selectOption('all');
   expect(await page.evaluate(() => window.fixtureCy.$('.filtered').length)).toBe(0);
 });
 
@@ -200,4 +201,109 @@ test('visual horizontal order is chronological, while live appends stay fixed un
   await expect(page.locator('.graph-message-sidebar')).toContainText('Inspecting z-old-root');
   await page.evaluate(messages => window.fixtureGraph.update(messages, []), [...messages, ...late]);
   expect(await geometry(page)).toEqual(sorted);
+});
+
+test('Author filters whole conversations, composes with Branches and retains live geometry', async ({ page }) => {
+  const assistant = (id, parentId = null) => ({ ...message(id, parentId), role: 'assistant', author: 'bot' });
+  const messages = [assistant('root'), message('user-turn', 'root'), assistant('reply', 'user-turn'),
+    assistant('fork', 'root'), assistant('automated')];
+  const sessions = [{ id: 'chat', head: 'reply' }, { id: 'background', head: 'automated' }, { id: 'empty', head: null }];
+  await setup(page, messages, sessions);
+  const author = page.getByRole('combobox', { name: 'Author', exact: true });
+  const visible = () => page.evaluate(() => window.fixtureCy.nodes().not('.filtered').map(node => node.id()).sort());
+  await expect(author).toHaveValue('all');
+  const initial = await geometry(page);
+  await author.focus();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(author).toHaveValue('me');
+  await expect(author).toBeFocused();
+  expect(await visible()).toEqual(['message:fork', 'message:reply', 'message:root', 'message:user-turn', 'session:chat']);
+  expect(await geometry(page)).toEqual(initial);
+  await page.evaluate(() => window.fixtureGraph.navigateMessage('reply'));
+  await page.getByRole('combobox', { name: 'Branches', exact: true }).selectOption('current');
+  expect(await visible()).toEqual(['message:reply', 'message:root', 'message:user-turn', 'session:chat']);
+  const selected = await geometry(page);
+  await page.evaluate(({ messages, sessions }) => window.fixtureGraph.update(messages, sessions), { messages, sessions });
+  await expect(author).toHaveValue('me');
+  expect(await geometry(page)).toEqual(selected);
+  await author.selectOption('all');
+  await page.getByRole('combobox', { name: 'Branches', exact: true }).selectOption('all');
+  expect(await page.evaluate(() => window.fixtureCy.$('.filtered').length)).toBe(0);
+  expect((await geometry(page)).positions).toEqual(initial.positions);
+});
+
+test('ME shows a filtered empty state and picks up authorship on live append', async ({ page }) => {
+  await setup(page, [{ ...message('automated'), role: 'assistant', author: 'bot' }], [{ id: 'work', head: 'automated' }]);
+  const author = page.getByRole('combobox', { name: 'Author', exact: true });
+  await author.selectOption('me');
+  await expect(page.getByRole('status')).toHaveText('No conversations match the current filters.');
+  expect(await page.evaluate(() => window.fixtureCy.nodes().not('.filtered').length)).toBe(0);
+  await page.evaluate(node => window.fixtureGraph.appendMessages([node]), message('user-turn', 'automated'));
+  await expect(page.getByRole('status')).toBeHidden();
+  await expect(author).toHaveValue('me');
+  expect(await page.evaluate(() => window.fixtureCy.nodes().not('.filtered').length)).toBe(3);
+  await author.selectOption('all');
+  expect(await page.evaluate(() => window.fixtureCy.$('.filtered').length)).toBe(0);
+});
+
+test('Author lists human and agent IDs, retains selection as the catalog grows, and refreshes ME identity', async ({ page }) => {
+  const authored = (id, author, role) => ({ ...message(id), author, role });
+  const messages = [authored('mine', 'user-fabio', 'user'), authored('voice', 'web-user-fabio', 'assistant'),
+    authored('alice', 'user-alice', 'user'), authored('bot', 'robot', 'assistant')];
+  await setup(page, messages, [], ['user-fabio', 'web-user-fabio']);
+  const author = page.getByRole('combobox', { name: 'Author', exact: true });
+  const visible = () => page.evaluate(() => window.fixtureCy.nodes().not('.filtered').map(node => node.id()).sort());
+  await expect(author.locator('option')).toHaveText(['ALL', 'ME', 'robot', 'user-alice', 'user-fabio', 'web-user-fabio']);
+  await author.selectOption('author:robot');
+  expect(await visible()).toEqual(['message:bot']);
+  await page.evaluate(node => window.fixtureGraph.appendMessages([node]), authored('new', 'new-agent', 'assistant'));
+  await expect(author).toHaveValue('author:robot');
+  await expect(author.locator('option')).toHaveText(['ALL', 'ME', 'new-agent', 'robot', 'user-alice', 'user-fabio', 'web-user-fabio']);
+  expect(await visible()).toEqual(['message:bot']);
+  await author.selectOption('me');
+  expect(await visible()).toEqual(['message:mine', 'message:voice']);
+  await page.evaluate(() => window.fixtureGraph.setOwnAuthors(['user-alice']));
+  await expect(author).toHaveValue('me');
+  expect(await visible()).toEqual(['message:alice']);
+  await page.evaluate(() => window.fixtureGraph.setOwnAuthors([]));
+  expect(await visible()).toEqual([]);
+  await author.selectOption('all');
+  expect(await visible()).toHaveLength(5);
+});
+
+test('ME uses the initialized login identity, including chat, website and server-provisioned author aliases', async ({ page }) => {
+  const authors = ['user-test', 'web-user-test', 'legacy-alias', 'user-test-other', 'robot'];
+  const messages = authors.map((agentId, i) => ({ id: `sha256:${String(i + 1).repeat(64)}`, agentId,
+    timestamp: '2026-01-01T00:00:00Z', role: i === 1 || i === 4 ? 'assistant' : 'user', blobIds: [] }));
+  await page.route('**/auth/session', route => route.fulfill({ json: { username: 'test' } }));
+  await page.routeWebSocket('**/rpc', ws => ws.onMessage(raw => {
+    const request = JSON.parse(String(raw));
+    const reply = result => ws.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }));
+    if (request.method === 'initialize') return reply({
+      serverInstanceId: 'author-identity-test',
+      identity: { id: 'test', role: 'operator', agentIds: authors.slice(0, 3) },
+      methods: ['events.subscribe', 'events.unsubscribe'], notifications: ['events.update'],
+      maxBlobChunkBytes: 16384, configuredAgentIds: []
+    });
+    if (request.method === 'events.subscribe') return reply({
+      subscriptionId: 'author-sub', streamId: 'author-stream', nonce: request.params.nonce,
+      startSequence: 0, messages, sessions: [], pending: [], scope: request.params.scope
+    });
+    if (request.method === 'events.unsubscribe') return reply({});
+    throw new Error(`Unexpected RPC: ${request.method}`);
+  }));
+  await page.goto('/#/graph');
+  const author = page.getByRole('combobox', { name: 'Author', exact: true });
+  await expect(author).toHaveValue('all');
+  await expect(author.locator('option')).toHaveCount(7);
+  const visible = () => page.locator('.graph-canvas').evaluate(canvas =>
+    canvas._cyreg.cy.nodes().not('.filtered').map(node => node.data('author')).sort());
+  expect(await visible()).toEqual([...authors].sort());
+  await author.selectOption('me');
+  expect(await visible()).toEqual(authors.slice(0, 3).sort());
+  await author.selectOption('author:robot');
+  expect(await visible()).toEqual(['robot']);
+  await author.selectOption('all');
+  expect(await visible()).toEqual([...authors].sort());
 });

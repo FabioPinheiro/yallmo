@@ -385,10 +385,10 @@ A blocked send attempt shows a small temporary notification (also logged to the 
 agent, a warning appears beside the disabled Send button. Failures also notify, while important recovery instructions
 remain in the conversation. Notifications expire after five seconds and never retry requests.
 
-Chat allocates an ID locally (or uses the optional name) and establishes a read-only session-scoped
+Chat allocates an ID locally and establishes a read-only session-scoped
 `events.subscribe` before Send is enabled. A missing-session subscription waits without creating anything.
 The first Send issues one `turn.submit` with `New(Some(id))`; later turns use Existing and the newest canonical head.
-**New conversation** prepares a local draft only; expand **Name (optional)** to choose the name used on first submit.
+**New conversation** prepares a local draft only, with an automatically allocated ID.
 No empty remote session or separate create request is sent. Choose an existing session, including a REPL session, in the sidebar to
 resume it in Chat, except on **Conversation graph**: there it focuses/highlights the published session path and opens
 its inspector without changing Chat state or route. Graph selection is shared with canvas/search session selection and
@@ -401,7 +401,6 @@ it captures the author, agent, parent and draft once, clears the composer, and l
 Server observations appear immediately as **Pending publication**; canonical confirmations promote them
 by ID. Object-only storage confirmations keep those observations visible as provisional publication until canonical
 session ancestry confirms them; pointer outcomes prune conflicting branches, and uncertainty clears the bounded overlay.
-A named New draft that finds an existing session remains New, displays a collision and requires explicit Resume; its draft is retained.
 Prompt, tool calls, tool outputs and assistant replies can appear while execution is still blocked, before the
 terminal RPC response. This is message-checkpoint push, not token streaming or an execution cancellation API.
 Canonical head ancestry and revisions determine history, including shared ancestry and rebases. Provenance routes

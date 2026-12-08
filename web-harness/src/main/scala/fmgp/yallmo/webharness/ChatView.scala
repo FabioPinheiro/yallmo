@@ -18,7 +18,7 @@ import scala.scalajs.js
   * | sidebar(model, ...)     | apply(model, client)                             |
   * |                         | Conversation title               Reload history |
   * | New conversation        |--------------------------------------------------|
-  * | Name (optional)         | Scrollable history                               |
+  * |                         | Scrollable history                               |
   * | Unsent draft (if any)   |   Persisted message/tool cards                   |
   * | Conversations    Reload |   Server observations (pending publication)    |
   * |                         |                                                  |
@@ -34,8 +34,8 @@ import scala.scalajs.js
   *
   * All components observe the same application-root [[ChatModel]]. Sending clears the composer but leaves it editable
   * for the next draft; only real server observations enter the transcript, before turn completion. History follows new
-  * content only while near the bottom. Mount-local state controls scrolling and optional-name input, not connection,
-  * draft or pending-turn ownership.
+  * content only while near the bottom. Mount-local state controls scrolling, not connection, draft or pending-turn
+  * ownership.
   */
 private[webharness] object ChatView {
 
@@ -47,7 +47,6 @@ private[webharness] object ChatView {
       selectSession: String => Unit
   ): HtmlElement = {
     val state = model.state.signal
-    val name = Var("")
     div(
       cls := "conversations",
       button(
@@ -55,17 +54,7 @@ private[webharness] object ChatView {
         "New conversation",
         idAttr := "new-conversation",
         disabled <-- state.map(s => !s.enabled || s.pending.nonEmpty || s.voiceBusy),
-        onClick --> (_ => { model.newConversation(name.now()); openChat() })
-      ),
-      detailsTag(
-        summaryTag("Name (optional)"),
-        input(
-          aria.label := "Optional conversation name",
-          value <-- name.signal,
-          onInput.mapToValue --> name.writer,
-          placeholder := "Automatic name",
-          disabled <-- state.map(s => s.pending.nonEmpty)
-        )
+        onClick --> (_ => { model.newConversation(""); openChat() })
       ),
       button(
         typ := "button",

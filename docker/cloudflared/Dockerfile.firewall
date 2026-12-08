@@ -1,0 +1,5 @@
+FROM alpine:3.22
+
+RUN apk add --no-cache iptables bind-tools
+COPY firewall.sh /usr/local/bin/tunnel-firewall
+ENTRYPOINT ["/bin/sh", "/usr/local/bin/tunnel-firewall"]

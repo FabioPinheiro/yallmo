@@ -1,0 +1,45 @@
+name: yallmo-cloudflared
+
+services:
+  firewall:
+    build:
+      context: .
+      dockerfile: Dockerfile.firewall
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "test", "-f", "/run/firewall/ready"]
+      interval: 2s
+      timeout: 1s
+      retries: 15
+    tmpfs:
+      - /run/firewall:rw,noexec,nosuid,size=64k
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: ["tunnel", "--no-autoupdate", "--edge-ip-version", "4", "run"]
+    environment:
+      # Keep the host variable name; cloudflared itself expects TUNNEL_TOKEN.
+      TUNNEL_TOKEN: ${CLOUDFLARED_TUNNEL_TOKEN:?Export CLOUDFLARED_TUNNEL_TOKEN before running Docker Compose}
+    network_mode: service:firewall
+    depends_on:
+      firewall:
+        condition: service_healthy
+        restart: true
+    # Deliberately no daemon auto-start: Compose must wait for firewall readiness.
+    # Run `compose up -d` again after restarting Docker Desktop.
+    restart: "no"
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Shares only the firewall's network namespace, not its NET_ADMIN capability.
+    # No published ports, host networking, or Docker socket access.

@@ -69,3 +69,10 @@ sandboxOptions:
   skills: off
   pullPolicy: always
   writableEnvFiles: false
+
+# This is for the yallmo-sherpa-onnx (running on the host)
+lifecycle:
+  postCreate:
+    - name: Allow host port 6006 (yallmo-sherpa-onnx)
+      command: sbx policy allow network --sandbox "$SBX_SANDBOX_NAME" localhost:6006
+

@@ -40,3 +40,7 @@ web-harness/vite/dist/
 # Project Pi state: version skills only.
 /.pi/*
 !/.pi/skills/
+
+# Portfolio website
+fabiopinheiro-portfolio/vite/node_modules/
+fabiopinheiro-portfolio/vite/dist/

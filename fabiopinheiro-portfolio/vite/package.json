@@ -1,0 +1,16 @@
+{
+  "name": "fabiopinheiro-portfolio",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --host 127.0.0.1",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "vite": "7.3.7",
+    "@playwright/test": "1.58.2"
+  }
+}

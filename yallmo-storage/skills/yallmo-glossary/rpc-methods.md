@@ -84,6 +84,12 @@ These names complete the inventory; none is a working current web-page dependenc
 
 This section describes actual current call sites, not every adapter exposed by `OrchestratorWSClient`. “On demand” means a user action or selected detail, not every page mount. Common connection/title/attachment workflows are listed separately to avoid implying every page calls them on load.
 
+### Fábio Pinheiro website (separately Vite-served)
+
+The `fabiopinheiro-portfolio` chat checks HTTP `/auth/session` and logs in only when the portfolio cookie is absent/different. Each send/restore initializes a new socket as the authenticated website actor. First Send uses `turn.submit` with New and a unique named session; later sends use Existing with the confirmed `expectedHead`, so the backend supplies saved conversation context instead of independent `agents.invoke` roots. The session reference lives in the URL fragment. Refresh reads `sessions.state`, then `messages.ancestors` and, for header-only bodies, `messages.read`. Terminal `turn.submit` continuations use `events.read` when needed. No event subscription or automatic authoring replay is performed; transport/protocol/read errors pause sending until history is reloaded. See the [website skill](../fabiopinheiro-portfolio/SKILL.md) for maintained flows, safety limits, credential/cookie implications and evidence.
+
+The remaining tables describe the web harness, not this small client.
+
 ### Shared application connection and lifecycle
 
 | Trigger / surface | Methods | Why |

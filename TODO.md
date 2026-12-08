@@ -46,6 +46,9 @@ Reasoning records sometimes appear after the final assistant reply in the web-ha
 - [ ] Orchestrator - FIXME REMOVE all unsupported methods from the trait Orchestrator
 - [ ] Review RPC's MessageSnapshot vs Message. Do we realy need MessageSnapshot or can we reuse the other models?
   - Its just becuase of encryptedContent ProviderContinuation? For me that is not a good reason enough I don't care that much! 
+- [ ] It would be nice to have a default agent. Like 'fabio' could always defualt to agent 'Ananse' when it connects
+- [ ] Lets add filters to #/graph. I want one for the user! When selected lets filter the conversation where the user was not involved
+- [ ] A agents shoud have the option to not store the messages. Like in the case of Transcriber-SherpaOnnx 
 
 ### REPL
 
@@ -74,4 +77,5 @@ We have use capture-checking to make sure those tools don't space the resquet
 ### CLEANUP
 
 - deprecate the browser-STT-TTS and the voice in REPL
+- cleanup the TODO.md
 - Old implemented plans moved to `lixo/completed/`; unfinished proposals remain in `docs/PLANS.md`.

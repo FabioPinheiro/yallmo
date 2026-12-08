@@ -66,7 +66,8 @@ lazy val root = project
     repl,
     server,
     linkerWorker,
-    webHarness
+    webHarness,
+    fabiopinheiroPortfolio
   )
   .settings(
     name := "yallmo",
@@ -441,4 +442,31 @@ lazy val server = project
         ()
       }
     }.value,
+  )
+
+/** Vite-served CV experiment; reuses the typed protocol but not the web harness application. */
+lazy val fabiopinheiroPortfolio = project
+  .in(file("fabiopinheiro-portfolio"))
+  .enablePlugins(ScalaJSPlugin)
+  .dependsOn(protocolJS)
+  .settings(
+    name := "fabiopinheiro-portfolio",
+    publish / skip := true,
+    scalaJSUseMainModuleInitializer := true,
+    scalaJSLinkerConfig ~= (_.withModuleKind(org.scalajs.linker.interface.ModuleKind.ESModule)),
+    Compile / fastLinkJS / scalaJSLinkerOutputDirectory := baseDirectory.value / "target/scalajs-dev",
+    Compile / fullLinkJS / scalaJSLinkerOutputDirectory := baseDirectory.value / "target/scalajs-prod",
+    libraryDependencies ++= Seq(
+      "com.raquo" %% "laminar" % "17.2.1",
+      "dev.zio" %% "zio" % "2.1.27",
+      "dev.zio" %% "zio-streams" % "2.1.27",
+      "dev.zio" %% "zio-json" % "1.1.3",
+      "org.scalameta" %% "munit" % "1.2.4" % Test,
+    ),
+    bundleFrontend := Def.uncached {
+      val _ = (Compile / fullLinkJS).value
+      val result = scala.sys.process.Process(Seq("npm", "run", "build"), baseDirectory.value / "vite").!
+      if (result != 0) sys.error("Website bundling failed. Run npm ci in fabiopinheiro-portfolio/vite first.")
+      ()
+    },
   )

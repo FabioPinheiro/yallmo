@@ -59,6 +59,19 @@ final class LlmProviderPayloadDebugSuite extends ZSuite:
     }
   })
 
+  testZ("failure capture is best-effort when the debug destination is not writable as a directory") {
+    ZIO.scoped {
+      for {
+        file <- ZIO.acquireRelease(ZIO.attempt(Files.createTempFile("capture-not-directory-", ".tmp")))(path =>
+          ZIO.attempt(Files.deleteIfExists(path)).orDie
+        )
+        _ <- LlmDebugCapture.withDirectory(file) {
+          LlmProviderPayloadDebug.captureFailure("test-turn", "test", "model", "failed", ujson.Obj())
+        }
+      } yield assert(Files.isRegularFile(file))
+    }
+  }
+
   testZ("sensitive workflow suppresses request and response capture and restores capture afterwards")(
     ZIO.suspendSucceed {
       val privateId = LlmProviderPayloadDebug.newTurnId()
@@ -76,7 +89,8 @@ final class LlmProviderPayloadDebugSuite extends ZSuite:
               .withoutCapture(
                 LlmProviderPayloadDebug
                   .captureRequest(privateId, "test", "model", ujson.Obj("private" -> "evidence")) *>
-                  LlmProviderPayloadDebug.captureResponse(privateId, "test", "model", response)
+                  LlmProviderPayloadDebug.captureResponse(privateId, "test", "model", response) *>
+                  LlmProviderPayloadDebug.captureFailure(privateId, "test", "model", "failed", ujson.Obj())
               )
               .fork
               .flatMap(_.join)
@@ -85,6 +99,7 @@ final class LlmProviderPayloadDebugSuite extends ZSuite:
             assertEquals(captured, None)
             assert(!Files.exists(Path.of("debug", s"$privateId-request.json")))
             assert(!Files.exists(Path.of("debug", s"$privateId-response.json")))
+            assert(!Files.exists(Path.of("debug", s"$privateId-failure.json")))
           }
           _ <- LlmProviderPayloadDebug.captureRequest(publicId, "test", "model", ujson.Obj())
         } yield assert(Files.exists(publicPath))

@@ -39,7 +39,7 @@ final class ChatGPTAgent(
       _ <- ZIO.logInfo(
         s"Calling OpenAI Codex model=${request.model} turnId=$turnId inputItems=${request.input.size} tools=${request.tools.map(_.name).mkString("[", ",", "]")}"
       )
-      response <- provider.complete(body)
+      response <- provider.complete(body, turnId)
       turn <- ZIO.fromEither(OpenAiCodexTurnMapper.response(response).left.map(YallmoError.ProtocolFailure.apply))
       _ <- LlmProviderPayloadDebug.captureResponse(turnId, "OpenAI Codex", request.model, turn)
     } yield turn)

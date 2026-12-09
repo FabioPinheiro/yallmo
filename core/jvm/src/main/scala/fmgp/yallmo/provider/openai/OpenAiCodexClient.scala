@@ -122,16 +122,23 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
       options: ProviderGenerateOptions,
       model: String
   ): Task[OpenAiCodexResponse] =
-    ZIO.logInfo(
-      s"Calling OpenAI Codex model=$model historyItems=${history.value.size} tools=${tools.map(_.definition.name).mkString("[", ",", "]")}"
-    ) *> completeAuthenticated(accessToken, accountId, requestBody(history, tools, options, model))
+    for {
+      turnId <- ZIO.succeed(LlmProviderPayloadDebug.newTurnId())
+      _ <- ZIO.logInfo(
+        s"Calling OpenAI Codex model=$model turnId=$turnId historyItems=${history.value.size} tools=${tools.map(_.definition.name).mkString("[", ",", "]")}"
+      )
+      response <- completeAuthenticated(accessToken, accountId, requestBody(history, tools, options, model), turnId)
+    } yield response
 
   /** Completes a provider-native wire request without accepting or returning agent turn types. */
-  private[openai] def complete(body: ujson.Obj): IO[YallmoError, OpenAiCodexResponse] =
+  private[openai] def complete(
+      body: ujson.Obj,
+      turnId: String
+  ): IO[YallmoError, OpenAiCodexResponse] =
     (for {
       credentials <- auth.validCredentials
       account <- requestAccountId(credentials)
-      response <- completeAuthenticated(credentials.accessToken, account, body)
+      response <- completeAuthenticated(credentials.accessToken, account, body, turnId)
     } yield response).mapError(YallmoError.fromThrowable)
 
   /** Only the exact public sentinel pair bypasses JWT decoding; ordinary credentials retain account validation. */
@@ -142,7 +149,8 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
   private def completeAuthenticated(
       accessToken: String,
       accountId: Option[String],
-      body: ujson.Obj
+      body: ujson.Obj,
+      turnId: String
   ): Task[OpenAiCodexResponse] = {
     val request = Request
       .post(CodexResponsesUrl, Body.fromString(ujson.write(body)))
@@ -157,10 +165,25 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
       .batched(accountId.fold(request)(value => request.addHeader("chatgpt-account-id", value)))
       .provideEnvironment(ZEnvironment(client))
       .flatMap { response =>
-        response.body.asString.flatMap { body =>
+        response.body.asString.flatMap { responseBody =>
+          def capture(reason: String): UIO[Unit] =
+            OpenAiCodexDiagnostics.capture(
+              turnId,
+              body.obj.get("model").flatMap(_.strOpt).getOrElse(defaultModel),
+              response.status.code,
+              reason,
+              responseBody,
+              Seq(accessToken) ++ accountId.toSeq
+            )
           if response.status.isSuccess then
-            ZIO.fromEither(parseSseResponse(body)).mapError(YallmoError.ProtocolFailure.apply)
-          else ZIO.fail(YallmoError.HttpFailure(s"OpenAI Codex returned HTTP ${response.status.code}"))
+            ZIO
+              .fromEither(parseSseResponseDetailed(responseBody))
+              .tapError(capture)
+              .mapError(_ => YallmoError.ProtocolFailure("Invalid or failed OpenAI Codex response stream"))
+          else {
+            val message = s"OpenAI Codex returned HTTP ${response.status.code}"
+            capture(message) *> ZIO.fail(YallmoError.HttpFailure(message))
+          }
         }
       }
       .timeoutFail(YallmoError.HttpFailure("OpenAI Codex request timed out"))(RequestTimeout)
@@ -251,6 +274,11 @@ object OpenAiCodexClient {
 
   /** Buffers one SSE turn, preferring the terminal snapshot over provisional items and text deltas. */
   private[openai] def parseSseResponse(body: String): Either[String, OpenAiCodexResponse] =
+    parseSseResponseDetailed(body).left.map(_ => "Invalid or failed OpenAI Codex response stream")
+
+  /** Fixed diagnostic reasons only: parser exceptions can contain raw provider payloads. */
+  private[openai] def parseSseResponseDetailed(body: String): Either[String, OpenAiCodexResponse] = {
+    var failureReason = "Malformed SSE event JSON"
     scala.util
       .Try {
         val events = body
@@ -265,7 +293,10 @@ object OpenAiCodexClient {
               .mkString("\n")
             Option.when(payload.nonEmpty && payload != "[DONE]")(payload)
           }
-          .map(payload => ujson.read(payload).obj)
+          .map { payload =>
+            failureReason = "Malformed SSE event JSON"
+            ujson.read(payload).obj
+          }
 
         val items = scala.collection.mutable.TreeMap.empty[Int, ujson.Value]
         val deltas = scala.collection.mutable.TreeMap.empty[Int, StringBuilder]
@@ -281,30 +312,41 @@ object OpenAiCodexClient {
           }
 
         events.foreach { event =>
+          failureReason = "Missing or invalid SSE event type"
           event.get("type").map(_.str).getOrElse(throw IllegalArgumentException("Missing event type")) match {
             case "response.output_text.delta" =>
+              failureReason = "Invalid text delta event"
               val index = outputIndex(event, 0)
               deltas.getOrElseUpdate(index, new StringBuilder).append(event("delta").str)
             case "response.output_item.done" =>
+              failureReason = "Invalid output item event"
               val item = event("item")
               require(item.obj("type").str.nonEmpty, "Missing output item type")
               val index = outputIndex(event, items.lastOption.fold(0)(_._1 + 1))
               items(index) = item
             case "response.done" | "response.completed" | "response.incomplete" =>
+              failureReason = "Invalid terminal response event"
               val response = ujson.Obj.from(event("response").obj)
               val status = response.obj.get("status").map(_.str).getOrElse {
                 if event("type").str == "response.incomplete" then "incomplete" else "completed"
               }
+              failureReason = "Unsuccessful terminal response status"
               requireSuccessfulStatus(Some(status))
               response("status") = status
               terminalResponse = Some(response)
-            case "response.failed" | "error" =>
+            case "response.failed" =>
+              failureReason = "Provider sent response.failed"
+              throw IllegalArgumentException("OpenAI Codex response failed")
+            case "error" =>
+              failureReason = "Provider sent error event"
               throw IllegalArgumentException("OpenAI Codex response failed")
             case _ => ()
           }
         }
 
+        failureReason = "Missing terminal response (empty or truncated stream)"
         val terminal = terminalResponse.getOrElse(throw IllegalArgumentException("Missing terminal response"))
+        failureReason = "Invalid terminal response output"
         val output = terminal.obj.get("output") match {
           case Some(value) => value.arr.toVector
           case None        =>
@@ -324,7 +366,8 @@ object OpenAiCodexClient {
       }
       .toEither
       .left
-      .map(_ => "Invalid or failed OpenAI Codex response stream")
+      .map(_ => failureReason)
+  }
 
   private[openai] def parseResponse(body: String): Either[String, OpenAiCodexResponse] =
     scala.util.Try(decodeResponse(ujson.read(body))).toEither.left.map(_ => "Invalid or failed OpenAI Codex response")

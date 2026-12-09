@@ -412,6 +412,67 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
     assertEquals(result, "Provider reply")
   }
 
+  test("failed Codex streams and HTTP errors retain redacted evidence linked to the native turn") {
+    import fmgp.yallmo.{LlmDebugCapture, LlmProviderPayloadDebug}
+    import java.nio.file.Files
+    import scala.jdk.CollectionConverters.*
+
+    Seq(Status.Ok, Status.TooManyRequests).foreach { status =>
+      val directory = Files.createTempDirectory("codex-failure-")
+      try {
+        val errorBody = ujson.Obj(
+          "type" -> "response.failed",
+          "response" -> ujson.Obj(
+            "error" -> ujson.Obj("code" -> "provider_error", "message" -> "PROVIDER_DETAIL"),
+            "encrypted_content" -> "SECRET_REASONING",
+            "access_token" -> inferenceCredentials.accessToken
+          )
+        )
+        val wireBody = if status == Status.Ok then s"data: ${ujson.write(errorBody)}\n\n" else ujson.write(errorBody)
+        val client = fakeClient(_ => ZIO.succeed(Response.text(wireBody).status(status)))
+        val result = run {
+          LlmDebugCapture.withDirectory(directory) {
+            for {
+              provider <- OpenAiCodexClient.make(Some(inferenceCredentials)).provideEnvironment(ZEnvironment(client))
+              agent = new ChatGPTAgent(AgentId("test"), provider)
+              result <- agent.turn(AgentTurnRequest("test-model", Chunk(MessagePayload.Instructions("Test")))).either
+              _ <- LlmProviderPayloadDebug
+                .withoutCapture(provider.complete(ujson.Obj("model" -> "test-model"), "suppressed-turn"))
+                .either
+            } yield result
+          }
+        }
+        assert(result.isLeft)
+        val error = result.swap.toOption.get.getMessage
+        assert(!error.contains("PROVIDER_DETAIL"))
+        assert(!error.contains("SECRET_REASONING"))
+        val files = Files.list(directory)
+        val paths = try files.iterator().asScala.toVector
+        finally files.close()
+        assertEquals(paths.size, 2)
+        val failurePath = paths.find(_.getFileName.toString.endsWith("-failure.json")).get
+        val failure = ujson.read(Files.readString(failurePath))
+        val turnId = failure("turnId").str
+        assert(Files.exists(directory.resolve(s"$turnId-request.json")))
+        assertEquals(failure("model").str, "test-model")
+        assertEquals(failure("payload")("httpStatus").num.toInt, status.code)
+        assertEquals(
+          failure("reason").str,
+          if status == Status.Ok then "Provider sent response.failed" else "OpenAI Codex returned HTTP 429"
+        )
+        val evidence = ujson.write(failure)
+        assert(evidence.contains("PROVIDER_DETAIL"))
+        assert(!evidence.contains("SECRET_REASONING"))
+        assert(!evidence.contains(inferenceCredentials.accessToken))
+      } finally {
+        val files = Files.list(directory)
+        try files.iterator().asScala.foreach(Files.delete(_))
+        finally files.close()
+        Files.delete(directory)
+      }
+    }
+  }
+
   test("ChatGPTAgent binds hello as a Scalamode service by default, after explicit tool wiring") {
     run {
       for {

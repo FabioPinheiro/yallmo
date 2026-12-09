@@ -68,6 +68,25 @@ object LlmProviderPayloadDebug {
       )
     ).unit.catchAll(logFailure).whenZIO(CaptureEnabled.get).unit
 
+  /** Retains provider-specific, already bounded failure evidence locally, never in client-facing errors. Honors the
+    * same sensitive-workflow suppression as successful turn capture.
+    */
+  private[yallmo] def captureFailure(
+      turnId: String,
+      provider: String,
+      model: String,
+      reason: String,
+      payload: ujson.Value
+  ): UIO[Unit] =
+    write(
+      turnId,
+      "failure",
+      ujson.Obj("provider" -> provider, "model" -> model, "reason" -> reason, "payload" -> redact(payload))
+    ).flatMap(path => ZIO.logError(s"Provider response failure turnId=$turnId reason=$reason responseCapture=$path"))
+      .catchAll(logFailure)
+      .whenZIO(CaptureEnabled.get)
+      .unit
+
   private def write(turnId: String, kind: String, document: ujson.Obj): Task[Path] =
     for {
       directory <- LlmDebugCapture.directory

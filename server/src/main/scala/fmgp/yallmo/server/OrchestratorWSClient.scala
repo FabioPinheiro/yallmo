@@ -59,6 +59,9 @@ final class OrchestratorWSClient private (
       TurnSubmit.Params(target, agentId, task, actingAgentId, expectedHead, resetContinuation)
     )
 
+  override def setSessionArchived(params: SessionsArchive.Params): IO[Error, SessionState] =
+    request(SessionsArchive.method, params)
+
   override def renameSession(params: SessionsRename.Params): IO[Error, SessionState] =
     request(SessionsRename.method, params)
 

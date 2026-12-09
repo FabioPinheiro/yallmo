@@ -156,6 +156,8 @@ final class OrchestratorWSClient private[webharness] (
   }
 
   def sessionState(id: SessionId): Future[SessionState] = request(SessionsState.method, SessionsState.Params(id))
+  def setSessionArchived(params: SessionsArchive.Params): Future[SessionState] = request(SessionsArchive.method, params)
+
   def renameSession(params: SessionsRename.Params): Future[SessionState] = request(SessionsRename.method, params)
   def moveSessionHead(params: SessionsMoveHead.Params): Future[SessionState] = request(SessionsMoveHead.method, params)
   def createSession(params: SessionsCreate.Params): Future[SessionState] = request(SessionsCreate.method, params)

@@ -7,6 +7,10 @@ private[webharness] object SessionPresentation {
   def displayName(id: String, info: Option[SessionInfo]): String =
     info.flatMap(_.title).map(_.trim).filter(_.nonEmpty).getOrElse(id)
 
+  /** Sidebar-only filtering; retain the complete inventory for graph navigation and unarchiving. */
+  def visible(sessions: List[SessionSummary], includeArchived: Boolean): List[SessionSummary] =
+    sessions.filter(s => includeArchived || s.meta.flatMap(_.archivedAt).isEmpty)
+
   /** Most recently updated first, then creation date; unknown dates last, with IDs breaking ties consistently. */
   def sorted(sessions: List[SessionSummary]): List[SessionSummary] =
     sessions.sortWith { (left, right) =>

@@ -25,6 +25,63 @@ final class OrchestratorRpcSuite extends ZSuite {
       ZIO.dieMessage("Viewer presence must never execute an agent")
   }))
 
+  testZ("archive is operator-only, revision-checked, reversible and preserves history and info") {
+    ZIO.scoped(for {
+      configured <- backend
+      master = configured.application.master
+      id = SessionId.unsafe("archive-session")
+      _ <- master.createSession(
+        id,
+        Chunk(executable),
+        Some(fmgp.yallmo.orchestration.SessionInfo(title = Some("Keep me")))
+      )
+      original <- master.append(id, executable, Chunk(MessagePayload.Assistant("history")))
+      rpc = new OrchestratorRpc(configured)
+      operator <- rpc.openConnection
+      viewer <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(operator) *> rpc.disconnect(viewer))
+      wire = JsonRpc.Request(Json.Str("archive"), SessionsArchive.method, SessionsArchive.Params(id, 0L, true)).toJson
+      unauthorized <- rpc.handle(wire, operator).map(_.get)
+      initialized <- init(rpc, operator, Some(alice))
+      viewerInfo <- init(rpc, viewer, None)
+      forbidden <- rpc.handle(wire, viewer).map(_.get)
+      archived <- rpc.handle(wire, operator).map(_.get)
+      stale <- rpc.handle(wire, operator).map(_.get)
+      inventory <- master.listSessions
+      unarchived <- rpc
+        .handle(
+          JsonRpc.Request(Json.Str("unarchive"), SessionsArchive.method, SessionsArchive.Params(id, 1L, false)).toJson,
+          operator
+        )
+        .map(_.get)
+      invalid <- rpc
+        .handle(
+          JsonRpc.Request(Json.Str("invalid"), SessionsArchive.method, SessionsArchive.Params(id, -1L, true)).toJson,
+          operator
+        )
+        .map(_.get)
+      saved <- master.loadSession(id)
+    } yield {
+      assertEquals(error(unauthorized).code, ErrorCode.Unauthorized)
+      assert(success[Initialize.Result](initialized).methods.contains(SessionsArchive.method))
+      assert(!success[Initialize.Result](viewerInfo).methods.contains(SessionsArchive.method))
+      assertEquals(error(forbidden).code, ErrorCode.Forbidden)
+      val result = success[SessionState](archived)
+      assert(result.meta.flatMap(_.archivedAt).nonEmpty)
+      assertEquals(result.meta.map(_.revision), Some(1L))
+      assertEquals(result.head, original.messages.lastOption.map(_.id))
+      assertEquals(result.info, original.info)
+      assert(inventory.find(_.id == id).get.meta.flatMap(_.archivedAt).nonEmpty)
+      assertEquals(error(stale).code, ErrorCode.Conflict)
+      assertEquals(error(invalid), JsonRpc.Error.InvalidParams)
+      assertEquals(success[SessionState](unarchived).meta.flatMap(_.archivedAt), None)
+      assertEquals(saved.meta.map(_.revision), Some(2L))
+      assertEquals(saved.messages, original.messages)
+      assertEquals(saved.agentIds, original.agentIds)
+      assertEquals(saved.info, original.info)
+    })
+  }
+
   testZ("invalid params and registered-agent collisions never initialize or publish presence") {
     ZIO
       .scoped(for {
@@ -95,6 +152,7 @@ final class OrchestratorRpcSuite extends ZSuite {
             "sessions.get",
             "sessions.state",
             "sessions.rename",
+            "sessions.archive",
             "sessions.moveHead",
             "sessions.create",
             "messages.read",
@@ -125,7 +183,7 @@ final class OrchestratorRpcSuite extends ZSuite {
             "providers.login.cancel"
           )
         )
-        assertEquals(result.methods.size, 33)
+        assertEquals(result.methods.size, 34)
         assertEquals(result.notifications, List(EventsUpdate.method))
         assertEquals(error(changed).code, ErrorCode.Conflict)
         assertEquals(error(removed).code, ErrorCode.Conflict)

@@ -77,6 +77,7 @@ private[webharness] object ConversationGraphView {
       updateSummaries: List[SessionSummary] => Unit,
       busy: Signal[Boolean],
       titles: ConversationTitleModel,
+      archives: ConversationArchiveModel,
       heads: GraphSessionHeadModel,
       headUpdates: EventStream[SessionState],
       titleUpdates: EventStream[SessionState],
@@ -244,7 +245,7 @@ private[webharness] object ConversationGraphView {
                   body,
                   div(
                     child <-- selectedSession.signal.map(_.nonEmpty).distinct.map { session =>
-                      if session then GraphSessionReplyView(chat, busy)
+                      if session then GraphSessionReplyView(chat, busy, archives)
                       else GraphBranchView(branch, agent, busy)
                     }
                   )

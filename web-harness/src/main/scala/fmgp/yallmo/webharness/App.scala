@@ -86,6 +86,16 @@ object App {
       },
       notifications.publish
     )
+    val archives = new ConversationArchiveModel(
+      client.setSessionArchived,
+      client.sessionState,
+      () => client.connectionVersion,
+      snapshot => {
+        chat.acceptTitleInfo(snapshot)
+        titleUpdates.emit(snapshot)
+      },
+      notifications.publish
+    )
     val selectedAgent = chat.state.signal.map(_.current.agent).distinct
     val scalamode =
       new ScalamodeModel(client.invokeAgent, () => chat.state.now().current.agent, () => client.scalamodeCapabilities())
@@ -153,6 +163,7 @@ object App {
         ownAuthors.set(info.identity.agentIds.toList.map(AgentId.value))
         chat.configure(info, refreshSessions = !graphOwnsInventory)
         titles.configure(info)
+        archives.configure(info)
         heads.configure(info)
         sessionCreations.configure(info)
         scalamode.configure(info)
@@ -188,6 +199,7 @@ object App {
       connected.set(false)
       speech.stop()
       titles.disable()
+      archives.disable()
       heads.disable()
       sessionCreations.disable()
       chat.disable()
@@ -323,6 +335,7 @@ object App {
           liveVoice.disable()
           chat.disable()
           titles.disable()
+          archives.disable()
           heads.disable()
           sessionCreations.disable()
           providers.disable()
@@ -433,7 +446,17 @@ object App {
             tabIndex := -1,
             child <-- route.signal.distinct.map {
               case ViewRoute.Chat =>
-                ChatView(chat, client, speech, voice, titles, liveVoice, liveDictationStarts.events, getMessage)
+                ChatView(
+                  chat,
+                  client,
+                  speech,
+                  voice,
+                  titles,
+                  archives,
+                  liveVoice,
+                  liveDictationStarts.events,
+                  getMessage
+                )
               case ViewRoute.Scalamode => ScalamodeView(scalamode, selectedAgent)
               case ViewRoute.Providers => ProvidersView(providers, refreshes)
               case ViewRoute.Skills    =>
@@ -461,6 +484,7 @@ object App {
                     .combineWith(scalamode.state.signal.map(_.pending))
                     .map(_ || _),
                   titles,
+                  archives,
                   heads,
                   headUpdates.events,
                   titleUpdates.events,

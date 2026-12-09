@@ -285,6 +285,8 @@ code { display: block; overflow-wrap: anywhere; margin-top: .5rem; }
 .conversations > button { width: 100%; }
 .conversations details { margin: 0; }
 .conversations input { width: 100%; margin-top: .4rem; }
+.conversation-archive-filter { display: flex; align-items: center; gap: .5rem; min-block-size: 24px; }
+.conversations .conversation-archive-filter input { width: auto; margin: 0; }
 .conversation-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 .conversation-heading h2 { font-size: .85rem; margin: .5rem 0; }
 .conversation-heading button { padding: .3rem .5rem; font-size: .75rem; }
@@ -329,6 +331,9 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .conversation-layout { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; overflow: hidden; }
 .conversation-header { display: flex; align-items: center; flex-shrink: 0; gap: .7rem; padding: .6rem 1.2rem; border-bottom: 1px solid var(--border); }
 .chat-heading { justify-content: space-between; }
+.conversation-archive { display: inline-flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.conversation-archive button { min-block-size: 24px; min-inline-size: 24px; }
+.conversation-archive .error { flex-basis: 100%; }
 .chat-heading h2 { margin: 0; font-size: 1rem; }
 .chat-heading button { flex-shrink: 0; padding: .35rem .6rem; font-size: .8rem; }
 .conversation-title { min-width: 0; flex: 1; }
@@ -336,6 +341,7 @@ button:disabled { cursor: not-allowed; opacity: .55; }
 .conversation-title-display h2 { min-width: 0; }
 button.conversation-title-edit { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0; font-size: 1rem; line-height: 1; }
 @media (any-pointer: coarse) {
+  .conversation-archive button, .conversation-archive-filter { min-block-size: 44px; min-inline-size: 44px; }
   button.conversation-title-edit { width: 44px; height: 44px; min-width: 44px; min-height: 44px; }
 }
 .conversation-title-form { display: grid; gap: .5rem; min-width: 0; }

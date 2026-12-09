@@ -10,6 +10,17 @@ final class SessionPresentationSuite extends FunSuite {
   private def summary(id: String, meta: Option[SessionMetadata] = None): SessionSummary =
     SessionSummary(SessionId.unsafe(id), 0L, Nil, meta)
 
+  test("sidebar hides archived sessions by default without dropping them from the inventory") {
+    val legacy = summary("legacy")
+    val active = summary("active", Some(SessionMetadata()))
+    val archived = summary("archived", Some(SessionMetadata(archivedAt = Some(recent))))
+    val inventory = List(legacy, active, archived)
+    assertEquals(SessionPresentation.visible(inventory, false), List(legacy, active))
+    assertEquals(SessionPresentation.visible(inventory, true), inventory)
+    val restored = archived.copy(meta = Some(SessionMetadata(revision = 2L)))
+    assertEquals(SessionPresentation.visible(List(restored), false), List(restored))
+  }
+
   test("updated date wins over creation date; creation is the fallback and unknown dates come last") {
     val updated = summary("z-updated", Some(SessionMetadata(createdAt = Some(old), updatedAt = Some(recent))))
     val created = summary("a-created", Some(SessionMetadata(createdAt = Some(old))))

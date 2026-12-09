@@ -36,6 +36,33 @@ final class OrchestratorWebSocketSuite extends FunSuite {
 
   private def live = application.TestServerApplication.make(Chunk(agent))
 
+  test("archive metadata is durable, reversible and published to session inventory over WebSocket") {
+    run(ZIO.scoped(for {
+      backend <- live
+      master = backend.application.master
+      original <- master.createSession(sessionId, Chunk(author))
+      port <- fmgp.yallmo.server.TestWebSession.start(backend)
+      client <- fmgp.yallmo.server.TestWebSession.connect(s"ws://127.0.0.1:$port/rpc")
+      inventory <- client.subscribeEvents("archive-inventory", SubscriptionScope.Sessions())
+      archived <- client.setSessionArchived(SessionsArchive.Params(sessionId, 0L, true))
+      archiveUpdate <- client.nextEventUpdate(inventory.subscriptionId)
+      loaded <- client.sessionState(sessionId)
+      unarchived <- client.setSessionArchived(SessionsArchive.Params(sessionId, 1L, false))
+      unarchiveUpdate <- client.nextEventUpdate(inventory.subscriptionId)
+      saved <- master.loadSession(sessionId)
+    } yield {
+      assert(archived.meta.flatMap(_.archivedAt).nonEmpty)
+      assertEquals(loaded, archived)
+      val change = archiveUpdate.change.asInstanceOf[EventChange.Confirmed]
+      assert(change.messages.isEmpty)
+      assertEquals(change.sessions.head.meta, archived.meta)
+      assertEquals(unarchived.meta.flatMap(_.archivedAt), None)
+      assertEquals(unarchiveUpdate.change.asInstanceOf[EventChange.Confirmed].sessions.head.meta, unarchived.meta)
+      assertEquals(saved.messages, original.messages)
+      assertEquals(saved.agentIds, original.agentIds)
+    }))
+  }
+
   test("viewer subscriptions multiplex pending and canonical updates with replies; legacy clients receive none") {
     run(ZIO.scoped {
       for {

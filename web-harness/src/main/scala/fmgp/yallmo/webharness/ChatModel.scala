@@ -318,7 +318,8 @@ private[webharness] final class ChatModel(
     next.start()
   }
 
-  /** Merge metadata only: a rename response must not replace newer transcript, pending-work or composer state. */
+  /** Merge metadata only: a title/archive response must not replace newer transcript, pending-work or composer state.
+    */
   def acceptTitleInfo(snapshot: SessionState): Unit = {
     val id = snapshot.id.value
     def newer(meta: Option[fmgp.yallmo.orchestration.SessionMetadata]): Boolean =

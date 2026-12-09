@@ -238,7 +238,7 @@ final class ServerSubmissionSuite extends FunSuite {
             Chunk(human, UserId.websiteAgent(UserId(AgentId.value(human).stripPrefix("user-"))))
           )
         )
-        assertEquals(info.get.methods.size, 33)
+        assertEquals(info.get.methods.size, 34)
         assertEquals(info.get.configuredAgentIds, Some(Chunk(first, second)))
         assertEquals(count, 1)
         assertEquals(stored.messages.map(_.agentId), Chunk(human, first))
@@ -741,11 +741,12 @@ final class ServerSubmissionSuite extends FunSuite {
       } yield {
         val info = decode[JsonRpc.Success[Initialize.Result]](response.get).result
         assertEquals(
-          info.methods.takeRight(14),
+          info.methods.takeRight(15),
           List(
             TurnSubmit.method,
             TurnRecover.method,
             SessionsRename.method,
+            SessionsArchive.method,
             SessionsMoveHead.method,
             SessionsCreate.method,
             BranchesSubmit.method,
@@ -911,11 +912,12 @@ final class ServerSubmissionSuite extends FunSuite {
           )
         )
         assertEquals(
-          info.methods.takeRight(14),
+          info.methods.takeRight(15),
           List(
             TurnSubmit.method,
             TurnRecover.method,
             SessionsRename.method,
+            SessionsArchive.method,
             SessionsMoveHead.method,
             SessionsCreate.method,
             BranchesSubmit.method,

@@ -8,7 +8,7 @@ const newer = { ...root, id: id('c'), parentId: root.id, timestamp: '2026-12-03T
 
 async function setup(page, deferredRead = null, initialMessages = [root, older, newer]) {
   const requests = [], messages = [...initialMessages];
-  const sessions = new Map([['main', { id: 'main', head: older.id, agentIds: ['assistant'], info: { title: 'Main' }, revision: 1 }]]);
+  const sessions = new Map([['main', { id: 'main', head: older.id, agentIds: ['assistant'], info: { title: 'Main' }, revision: 1, meta: { revision: 0 } }]]);
   const subscriptions = new Map();
   const ancestry = head => {
     const result = [];
@@ -39,7 +39,7 @@ async function setup(page, deferredRead = null, initialMessages = [root, older, 
       case 'initialize': return reply({
         serverInstanceId: 'graph-sidebar-test',
         identity: { id: 'test', role: 'operator', agentIds: ['user-test', 'web-user-test'] },
-        methods: ['turn.submit', 'events.subscribe', 'events.unsubscribe', 'sessions.list', 'sessions.state', 'sessions.create', 'sessions.moveHead', 'sessions.rename', 'branches.submit', 'messages.read'],
+        methods: ['turn.submit', 'events.subscribe', 'events.unsubscribe', 'sessions.list', 'sessions.state', 'sessions.create', 'sessions.moveHead', 'sessions.rename', 'sessions.archive', 'branches.submit', 'messages.read'],
         notifications: ['events.update'], maxBlobChunkBytes: 16384, configuredAgentIds: ['assistant'],
       });
       case 'events.subscribe': {
@@ -56,6 +56,14 @@ async function setup(page, deferredRead = null, initialMessages = [root, older, 
       case 'events.unsubscribe': subscriptions.delete(request.params.subscriptionId); return reply({});
       case 'sessions.list': return reply([...sessions.keys()].map(session));
       case 'sessions.state': return reply(session(request.params.sessionId));
+      case 'sessions.archive': {
+        const target = sessions.get(request.params.sessionId);
+        expect(request.params.expectedRevision).toBe(target.meta.revision);
+        target.meta = { ...target.meta, revision: target.meta.revision + 1,
+          archivedAt: request.params.archived ? '2026-12-03T17:00:00Z' : null };
+        publish(target.id);
+        return reply(session(target.id));
+      }
       case 'sessions.create': {
         const { name, head } = request.params;
         expect(sessions.has(name)).toBe(false);
@@ -489,4 +497,42 @@ test('Auto-read has a stable label and the same pressed styling as DEBUG', async
   await expect(autoRead).toHaveText('🔊 Auto-read');
   await page.mouse.move(0, 0);
   expect(await colors(autoRead)).toEqual(inactive);
+});
+
+
+test('archive controls in Chat and Graph hide sessions by default and allow reopening and unarchiving', async ({ page }) => {
+  const requests = await setup(page);
+  const sidebar = page.locator('.graph-message-sidebar');
+  const conversations = page.locator('.conversation-list');
+  await search(page, 'Main');
+  await sidebar.locator('#graph-composer').fill('keep this draft');
+  const archive = sidebar.getByRole('button', { name: 'Archive', exact: true });
+  await expect(archive).toBeEnabled();
+  await expect(sidebar.getByRole('button', { name: 'Reload history', exact: true })).toBeVisible();
+  await archive.focus();
+  await page.keyboard.press('Enter');
+  await expect(sidebar.getByRole('button', { name: 'Unarchive', exact: true })).toBeEnabled();
+  await expect(conversations.getByRole('button')).toHaveCount(0);
+  await expect(sidebar.locator('#graph-composer')).toHaveValue('keep this draft');
+  await page.getByRole('checkbox', { name: 'Show archived', exact: true }).check();
+  await expect(conversations.getByRole('button')).toHaveCount(1);
+  await expect(conversations).toContainText('Archived');
+  await page.getByRole('checkbox', { name: 'Show archived', exact: true }).uncheck();
+  await page.getByRole('link', { name: 'Chat', exact: true }).click();
+  await expect(page.locator('.chat-main')).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Show archived', exact: true }).check();
+  await conversations.getByRole('button').click();
+  await expect(page.locator('#chat-composer')).toHaveValue('keep this draft');
+  const unarchive = page.locator('.chat-heading').getByRole('button', { name: 'Unarchive', exact: true });
+  await expect(unarchive).toBeEnabled();
+  await unarchive.click();
+  await page.getByRole('checkbox', { name: 'Show archived', exact: true }).uncheck();
+  await expect(conversations.getByRole('button')).toHaveCount(1);
+  await expect(conversations).not.toContainText('Archived');
+  await expect(page.locator('.chat-heading').getByRole('button', { name: 'Archive', exact: true })).toBeEnabled();
+  expect(requests.filter(r => r.method === 'sessions.archive').map(r => r.params)).toEqual([
+    { sessionId: 'main', expectedRevision: 0, archived: true },
+    { sessionId: 'main', expectedRevision: 1, archived: false },
+  ]);
+  expect(requests.filter(r => ['turn.submit', 'branches.submit', 'sessions.moveHead'].includes(r.method))).toHaveLength(0);
 });

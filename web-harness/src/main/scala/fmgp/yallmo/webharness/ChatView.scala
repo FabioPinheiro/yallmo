@@ -47,6 +47,7 @@ private[webharness] object ChatView {
       selectSession: String => Unit
   ): HtmlElement = {
     val state = model.state.signal
+    val includeArchived = Var(false)
     div(
       cls := "conversations",
       button(
@@ -74,25 +75,40 @@ private[webharness] object ChatView {
         hidden <-- state.map(_.listError.isEmpty),
         child.text <-- state.map(_.listError)
       ),
+      label(
+        cls := "conversation-archive-filter",
+        input(typ := "checkbox", checked <-- includeArchived.signal, onChange.mapToChecked --> includeArchived.writer),
+        " Show archived"
+      ),
       ul(
         cls := "session-list conversation-list",
-        children <-- state.map(_.sessions).split(_.id.value) { (id, _, summary) =>
-          li(
-            button(
-              typ := "button",
-              cls <-- selectedSession.map(selected => if selected.contains(id) then "session selected" else "session"),
+        children <-- state
+          .combineWith(includeArchived.signal)
+          .map((s, include) => SessionPresentation.visible(s.sessions, include))
+          .split(_.id.value) { (id, _, summary) =>
+            li(
+              button(
+                typ := "button",
+                cls <-- selectedSession
+                  .map(selected => if selected.contains(id) then "session selected" else "session"),
 
-              aria.current <-- selectedSession.map(selected => if selected.contains(id) then "true" else "false"),
-              title := id,
-              span(
-                cls := "session-name",
-                child.text <-- summary.map(s => SessionPresentation.displayName(id, s.info))
-              ),
-              span(cls := "muted", child.text <-- summary.map(s => s"${s.messageCount} messages")),
-              onClick --> (_ => selectSession(id))
+                aria.current <-- selectedSession.map(selected => if selected.contains(id) then "true" else "false"),
+                title := id,
+                span(
+                  cls := "session-name",
+                  child.text <-- summary.map(s => SessionPresentation.displayName(id, s.info))
+                ),
+                span(
+                  cls := "muted",
+                  child.text <-- summary.map(s =>
+                    s"${s.messageCount} messages" + (if s.meta.flatMap(_.archivedAt).nonEmpty then " · Archived"
+                                                     else "")
+                  )
+                ),
+                onClick --> (_ => selectSession(id))
+              )
             )
-          )
-        }
+          }
       )
     )
   }
@@ -195,6 +211,7 @@ private[webharness] object ChatView {
       speech: MessageSpeech,
       voice: VoiceModel,
       titles: ConversationTitleModel,
+      archives: ConversationArchiveModel,
       liveVoice: LiveVoiceModel,
       liveStarts: EventStream[Unit],
       getMessage: fmgp.yallmo.model.MessageId => scala.concurrent.Future[
@@ -275,7 +292,8 @@ private[webharness] object ChatView {
           idAttr := "reload-history",
           disabled <-- state.map(_.currentPending.nonEmpty),
           onClick --> (_ => model.reload())
-        )
+        ),
+        ConversationArchiveControl(model, archives)
       ),
       div(
         cls := "chat-history",

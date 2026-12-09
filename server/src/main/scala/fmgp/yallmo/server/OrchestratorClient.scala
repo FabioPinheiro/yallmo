@@ -29,6 +29,12 @@ trait OrchestratorClient {
     ZIO.fail(OrchestratorClient.Error.Remote(JsonRpc.Error.MethodNotFound))
   }
 
+  /** Optional revision-checked archive/unarchive; archived sessions remain readable and executable. */
+  def setSessionArchived(params: SessionsArchive.Params): IO[OrchestratorClient.Error, SessionState] = {
+    val _ = params
+    ZIO.fail(OrchestratorClient.Error.Remote(JsonRpc.Error.MethodNotFound))
+  }
+
   /** Optional checked move to an existing message, without executing an agent or rewriting history. */
   def moveSessionHead(params: SessionsMoveHead.Params): IO[OrchestratorClient.Error, SessionState] = {
     val _ = params

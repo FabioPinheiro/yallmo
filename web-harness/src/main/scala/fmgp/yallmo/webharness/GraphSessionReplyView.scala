@@ -4,7 +4,7 @@ import com.raquo.laminar.api.L.*
 
 /** Session replies use Chat's captured submissions, canonical feed, drafts and recovery; never the branch endpoint. */
 private[webharness] object GraphSessionReplyView {
-  def apply(model: ChatModel, busy: Signal[Boolean]): HtmlElement = {
+  def apply(model: ChatModel, busy: Signal[Boolean], archives: ConversationArchiveModel): HtmlElement = {
     val state = model.state.signal
     val blocked = state.combineWith(busy).map { (state, busy) =>
       state.sendBlockedReason.orElse(Option.when(busy)("Wait for other work before sending."))
@@ -50,7 +50,8 @@ private[webharness] object GraphSessionReplyView {
           "Reload history",
           disabled <-- state.map(_.pending.nonEmpty),
           onClick --> (_ => model.reload())
-        )
+        ),
+        ConversationArchiveControl(model, archives)
       ),
       p(
         cls := "muted",

@@ -207,6 +207,7 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
                     TurnSubmit.method,
                     TurnRecover.method,
                     SessionsRename.method,
+                    SessionsArchive.method,
                     SessionsMoveHead.method,
                     SessionsCreate.method,
                     BranchesSubmit.method,
@@ -322,6 +323,16 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
               session <- domain(master.loadSession(request.sessionId))
               info = session.info.getOrElse(SessionInfo()).copy(title = title)
               updated <- domain(master.updateSessionInfo(request.sessionId, request.expectedRevision, Some(info)))
+              result <- encode(SessionState.from(updated))
+            } yield result
+          case SessionsArchive.method =>
+            for {
+              _ <- operator(state)
+              request <- decode[SessionsArchive.Params](params)
+              _ <- ZIO.fail(JsonRpc.Error.InvalidParams).when(request.expectedRevision < 0)
+              updated <- domain(
+                master.setSessionArchived(request.sessionId, request.expectedRevision, request.archived)
+              )
               result <- encode(SessionState.from(updated))
             } yield result
           case SessionsCreate.method =>

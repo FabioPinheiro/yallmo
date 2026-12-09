@@ -39,6 +39,20 @@ final class YallmoProtocolSuite extends FunSuite {
   private val head = MessageId.unsafe("sha256:" + "a" * 64)
   private val blobId = BlobId.from("00000000-0000-0000-0000-000000000001").fold(fail(_), identity)
 
+  test("archive params require a boolean and revision and reject extra fields") {
+    for archived <- List(true, false) do {
+      val params = SessionsArchive.Params(sessionId, 7L, archived)
+      assertEquals(params.toJson.fromJson[SessionsArchive.Params], Right(params))
+    }
+    for json <- List(
+        """{"sessionId":"s1","expectedRevision":0}""",
+        """{"sessionId":"s1","archived":true}""",
+        """{"sessionId":"s1","expectedRevision":0,"archived":"true"}""",
+        """{"sessionId":"s1","expectedRevision":0,"archived":true,"status":"archived"}"""
+      )
+    do assert(json.fromJson[SessionsArchive.Params].isLeft)
+  }
+
   test("message headers expose loaded skill references without skill contents, including live events") {
     import fmgp.yallmo.skill.{SkillContent, SkillRef}
     import fmgp.yallmo.tool.{FunctionCallId, SkillLoaded}

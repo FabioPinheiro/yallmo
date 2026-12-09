@@ -479,6 +479,14 @@ object YallmoProtocol {
     type Result = SessionState
   }
 
+  /** Organizational archive state only; does not change history, participants or execution. */
+  object SessionsArchive {
+    val method: String = "sessions.archive"
+    @jsonNoExtraFields
+    final case class Params(sessionId: SessionId, expectedRevision: Long, archived: Boolean) derives JsonCodec
+    type Result = SessionState
+  }
+
   /** Operator-only compare-and-set of a session pointer to an existing message. No messages are rewritten. */
   object SessionsMoveHead {
     val method: String = "sessions.moveHead"

@@ -146,7 +146,15 @@ object App {
     val connected = Var(false)
     val ownAuthors = Var(List.empty[String])
     val sidebarOpen = Var(false)
+    val settingsOpen = Var(false)
     val route = Var(ViewRoute.parse(dom.window.location.hash))
+    val settings = new SettingsDrawer(settingsOpen, () => sidebarOpen.set(false))
+    val liveControls = new LiveVoiceControls(
+      chat,
+      liveVoice,
+      () => liveDictationStarts.emit(()),
+      route.signal.map(_ == ViewRoute.Chat)
+    )
     val refresh = new EventBus[Unit]
     val refreshes = refresh.events.startWith(())
     var intentionalClose = false
@@ -269,7 +277,7 @@ object App {
         ),
         WebCommand(
           ControlAction.Agents,
-          () => focus("#configured-agent")
+          () => settings.reveal("#configured-agent")
         ),
         WebCommand(
           ControlAction.Conversations,
@@ -309,17 +317,20 @@ object App {
           }
         ),
         WebCommand(ControlAction.ReloadConversations, () => chat.refresh()),
-        WebCommand(ControlAction.Username, () => focus("#username")),
-        WebCommand(ControlAction.Reconnect, () => activate("#reconnect")),
+        WebCommand(ControlAction.Username, () => settings.reveal("#username")),
+        WebCommand(ControlAction.Reconnect, () => connect()),
         WebCommand(ControlAction.Dictation, () => focusChat(".voice-record")),
         WebCommand(ControlAction.StopSpeech, () => speech.stop()),
         WebCommand(ControlAction.Content, () => focus("#content"))
       ),
-      () => sidebarOpen.set(false),
-      voice
+      () => { sidebarOpen.set(false); settings.close() },
+      voice,
+      () => settings.close()
     )
     div(
       cls := "app",
+      keyboard.view(),
+      sidebarOpen.signal.changes --> (expanded => if expanded then settings.close()),
       branchBusy --> (busy => { chat.setBranchBusy(busy); scalamode.setBranchBusy(busy) }),
       voice.state.signal
         .combineWith(liveVoice.state.signal)
@@ -358,24 +369,69 @@ object App {
         "Skip to content",
         onClick --> (_ => dom.document.getElementById("content").asInstanceOf[dom.HTMLElement].focus())
       ),
-      asideTag(
-        cls <-- sidebarOpen.signal.map(if _ then "app-sidebar expanded" else "app-sidebar"),
-        div(
-          cls := "sidebar-brand",
-          h1("YALLMO"),
-          button(
-            typ := "button",
-            cls := "sidebar-toggle",
-            "Menu",
-            aria.label := "Toggle navigation and conversations",
-            aria.expanded <-- sidebarOpen.signal,
-            aria.controls := "sidebar-content",
-            onClick --> (_ => sidebarOpen.update(!_))
+      settings.view(
+        Seq(
+          sectionTag(
+            cls := "settings-section",
+            h2("Agent"),
+            label(
+              "Chat agent",
+              ChatView.agentSelect(chat, scalamode.state.signal.map(_.pending).combineWith(branchBusy).map(_ || _))
+            ),
+            p(cls := "muted", "Changing agent resets provider continuation, not history.")
+          ),
+          liveControls.view(),
+          sectionTag(cls := "settings-section", h2("Playback"), speech.autoReadButton()),
+          sectionTag(
+            cls := "settings-section",
+            h2("Connection"),
+            span(
+              cls := "connection-status",
+              role := "status",
+              child.text <-- connection.signal
+                .combineWith(connected.signal)
+                .map((message, online) =>
+                  if message.nonEmpty then message else if online then "● Connected" else "Disconnected"
+                )
+            ),
+            button(
+              typ := "button",
+              "Reconnect",
+              idAttr := "reconnect",
+              disabled <-- connecting.signal
+                .combineWith(chat.state.signal, scalamode.state.signal, providers.state.signal, branchBusy)
+                .map { case (busy, state, scalaState, providerState, branchPending) =>
+                  busy || state.pending.exists(
+                    !_.recovering
+                  ) || state.voiceBusy || scalaState.pending || providerState.busy || branchPending
+                },
+              onClick --> (_ => connect())
+            )
+          ),
+          sectionTag(
+            cls := "settings-section",
+            h2("Interface"),
+            button(
+              typ := "button",
+              cls := "debug-toggle",
+              "DEBUG",
+              aria.pressed <-- UiSettings.DEBUG.signal.map(_.toString),
+              onClick --> (_ => UiSettings.DEBUG.update(!_))
+            ),
+            keyboard.helpButton()
+          ),
+          sectionTag(
+            cls := "settings-section",
+            h2("Account"),
+            span(cls := "username", idAttr := "username", tabIndex := 0, s"Signed in as $username"),
+            button(typ := "button", "Log out", onClick --> (_ => { close(); logout() }))
           )
-        ),
+        )
+      ),
+      ApplicationSidebar(
+        sidebarOpen,
         div(
-          idAttr := "sidebar-content",
-          cls := "sidebar-content",
+          cls := "sidebar-navigation",
           navTag(
             cls := "tabs",
             aria.label := "Views",
@@ -396,46 +452,11 @@ object App {
         cls := "main-column",
         div(
           cls := "toolbar",
-          span(cls := "username", idAttr := "username", tabIndex := 0, username),
-          button(typ := "button", "Log out", onClick --> (_ => { close(); logout() })),
-          keyboard.view(),
-          button(
-            typ := "button",
-            cls := "debug-toggle",
-            "DEBUG",
-            aria.pressed <-- UiSettings.DEBUG.signal.map(_.toString),
-            onClick --> (_ => UiSettings.DEBUG.update(!_))
-          ),
-          span(
-            cls := "connection-status",
-            role := "status",
-            hidden <-- connection.signal.map(_.isEmpty),
-            child.text <-- connection.signal
-          ),
+          span(cls := "toolbar-context", child.text <-- route.signal.map(_.title)),
           div(
             cls := "chat-toolbar-controls",
-            LiveVoiceControls(
-              chat,
-              liveVoice,
-              () => liveDictationStarts.emit(()),
-              route.signal.map(_ == ViewRoute.Chat)
-            ),
-            speech.autoReadButton(),
-            ChatView.agentSelect(chat, scalamode.state.signal.map(_.pending).combineWith(branchBusy).map(_ || _)),
-            button(
-              typ := "button",
-              "Reconnect",
-              idAttr := "reconnect",
-              disabled <-- connecting.signal
-                .combineWith(chat.state.signal, scalamode.state.signal, providers.state.signal, branchBusy)
-                .map { case (busy, state, scalaState, providerState, branchPending) =>
-                  busy || state.pending.exists(
-                    !_.recovering
-                  ) || state.voiceBusy || scalaState.pending || providerState.busy || branchPending
-                },
-              title := "Refresh connection state.",
-              onClick --> (_ => connect())
-            )
+            FloatingToolbarControl("floating-live", liveControls.quick(), liveControls.available),
+            FloatingToolbarControl("floating-settings", settings.trigger())
           )
         ),
         div(

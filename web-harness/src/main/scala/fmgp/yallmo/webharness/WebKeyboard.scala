@@ -12,7 +12,12 @@ private[webharness] final case class WebCommand(action: ControlAction, run: () =
 }
 
 /** Root-owned DOM adapter for shared keyboard policy. Native controls retain editing and activation behavior. */
-private[webharness] final class WebKeyboard(commands: List[WebCommand], onNormal: () => Unit, voice: VoiceModel) {
+private[webharness] final class WebKeyboard(
+    commands: List[WebCommand],
+    onNormal: () => Unit,
+    voice: VoiceModel,
+    beforeOpen: () => Unit = () => ()
+) {
   private val dictation = new DictationKeyboard(() => voice.keyboardMode, () => voice.stop(), () => voice.cancel())
   private val available = commands.map(_.action) ++
     List(ControlAction.Normal, ControlAction.Commands, ControlAction.Next, ControlAction.Previous)
@@ -70,6 +75,7 @@ private[webharness] final class WebKeyboard(commands: List[WebCommand], onNormal
   private def close(): Unit = dialog.close()
   private def execute(command: WebCommand): Unit = { close(); command.run() }
   private def open(): Unit = {
+    beforeOpen()
     query.set("")
     if !dialog.open then dialog.showModal()
   }
@@ -88,6 +94,20 @@ private[webharness] final class WebKeyboard(commands: List[WebCommand], onNormal
     case other                  => commands.find(_.action == other).foreach(_.run())
   }
 
+  def helpButton(): HtmlElement = button(
+    typ := "button",
+    cls := "keyboard-help",
+    aria.label := "Open website commands and keyboard shortcuts",
+    title := "Commands: ? or Ctrl/Cmd+K",
+    child.text <-- editing.signal.combineWith(voice.state.signal).map { (isEditing, state) =>
+      if state.phase == VoicePhase.Recording then "DICTATION · Space: stop · Esc: cancel"
+      else if state.busy then "DICTATION · Esc: cancel"
+      else if isEditing then "INSERT · Esc: NORMAL"
+      else "NORMAL · ?: commands"
+    },
+    onClick --> (_ => open())
+  )
+
   /** Place once at application root; Laminar owns and removes the window listeners with this element. */
   def view(): HtmlElement = div(
     cls := "keyboard-controls",
@@ -103,7 +123,7 @@ private[webharness] final class WebKeyboard(commands: List[WebCommand], onNormal
       if dictation.keyDown(input) then {
         event.preventDefault()
         event.stopPropagation()
-      } else if !event.defaultPrevented then {
+      } else if !event.defaultPrevented && !WebKeyboard.inOtherModal(event.target, palette.ref) then {
         val mode = if dialog.open then InputMode.Menu
         else if WebKeyboard.isEditing(event.target) then InputMode.Insert
         else InputMode.Normal
@@ -113,19 +133,6 @@ private[webharness] final class WebKeyboard(commands: List[WebCommand], onNormal
         }
       }
     },
-    button(
-      typ := "button",
-      cls := "keyboard-help",
-      aria.label := "Open website commands and keyboard shortcuts",
-      title := "Commands: ? or Ctrl/Cmd+K",
-      child.text <-- editing.signal.combineWith(voice.state.signal).map { (isEditing, state) =>
-        if state.phase == VoicePhase.Recording then "DICTATION · Space: stop · Esc: cancel"
-        else if state.busy then "DICTATION · Esc: cancel"
-        else if isEditing then "INSERT · Esc: NORMAL"
-        else "NORMAL · ?: commands"
-      },
-      onClick --> (_ => open())
-    ),
     palette,
     onUnmountCallback(_ => close())
   )
@@ -145,6 +152,13 @@ private[webharness] object WebKeyboard {
   def filter(commands: List[WebCommand], query: String): List[WebCommand] = {
     val matching = KeyboardControls.search(commands.map(_.action), query).toSet
     commands.filter(command => matching.contains(command.action))
+  }
+
+  private[webharness] def inOtherModal(target: dom.EventTarget, palette: dom.HTMLElement): Boolean = target match {
+    case element: dom.Element =>
+      val modal = element.closest("dialog:modal")
+      modal != null && modal != palette
+    case _ => false
   }
 
   def isEditing(target: dom.EventTarget): Boolean = target match {

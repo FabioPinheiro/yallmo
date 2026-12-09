@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openSettings, closeSettings, settingsPanel, selectAgent } from './settings-helpers.js';
 
 // Synthetic inventory and RPC only: no user sessions or configured providers are accessed.
 const id = letter => `sha256:${letter.repeat(64)}`;
@@ -158,7 +159,7 @@ test('session replies update the session while direct message replies remain unn
   await expect(sidebar.locator('.graph-session-metadata dd').nth(1)).toHaveText(newer.id);
   await expect(sidebar.locator('.graph-session-message-card .message')).toContainText(`Body of ${newer.id}`);
   await expect(sidebar.locator('#graph-composer')).toHaveValue('session reply draft');
-  await page.locator('#configured-agent').selectOption('assistant');
+  await selectAgent(page, 'assistant');
   await sidebar.getByRole('button', { name: 'Send reply', exact: true }).click();
   await expect.poll(() => requests.filter(r => r.method === 'turn.submit').length).toBe(1);
   expect(requests.find(r => r.method === 'turn.submit').params.target).toEqual({ kind: 'existing', sessionId: 'main' });
@@ -395,15 +396,17 @@ for (const width of [1280, 358]) {
     await setup(page);
     await search(page, 'Main');
     await page.evaluate(() => { location.hash = '#/chat'; });
-    const toggle = page.locator('.toolbar').getByRole('button', { name: 'DEBUG', exact: true });
+    const toggle = page.locator('.debug-toggle');
     const card = page.locator('.message-user').first();
     const identity = card.locator('.message-debug-identity');
     await expect(toggle).toHaveAttribute('aria-pressed', 'false');
     await expect(page.getByText('Message identity', { exact: true })).toHaveCount(0);
     await expect(identity).toBeHidden();
+    await openSettings(page);
     await toggle.focus();
     await page.keyboard.press('Space');
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await closeSettings(page);
     await expect(identity).toBeVisible();
     await expect(identity.locator('code')).toHaveText([`Message ID: ${root.id}`, 'Parent: (root)']);
     await expect(page.locator('.message-assistant .message-debug-identity code').nth(1)).toHaveText(`Parent: ${root.id}`);
@@ -424,18 +427,24 @@ for (const width of [1280, 358]) {
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
     await card.getByRole('button', { name: 'Expand message', exact: true }).click();
     await expect(identity).toBeVisible();
+    await openSettings(page);
     await toggle.click();
+    await closeSettings(page);
     await expect(identity).toBeHidden();
     await expect(card.locator('.message-body')).toBeVisible();
     // The global setting also reaches separately mounted graph message cards, without a reload.
+    await openSettings(page);
     await toggle.click();
+    await closeSettings(page);
     await page.evaluate(() => { location.hash = '#/graph'; });
     await search(page, older.id);
     const graphIdentity = page.locator('.graph-message-sidebar .message-debug-identity');
     await expect(toggle).toHaveAttribute('aria-pressed', 'true');
     await expect(graphIdentity).toBeVisible();
     await expect(graphIdentity.locator('code')).toHaveText([`Message ID: ${older.id}`, `Parent: ${root.id}`]);
+    await openSettings(page);
     await toggle.click();
+    await closeSettings(page);
     await expect(graphIdentity).toBeHidden();
   });
 }
@@ -476,6 +485,7 @@ test('graph identity values and actions fit a narrow docked pane without horizon
 
 test('Auto-read has a stable label and the same pressed styling as DEBUG', async ({ page }) => {
   await setup(page);
+  await openSettings(page);
   const autoRead = page.locator('#auto-read');
   const debug = page.getByRole('button', { name: 'DEBUG', exact: true });
   await expect(autoRead).toHaveText('🔊 Auto-read');
@@ -536,3 +546,35 @@ test('archive controls in Chat and Graph hide sessions by default and allow reop
   ]);
   expect(requests.filter(r => ['turn.submit', 'branches.submit', 'sessions.moveHead'].includes(r.method))).toHaveLength(0);
 });
+
+for (const width of [1280, 390]) {
+  test(`settings overlays Graph without replacing its selection, details or draft at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const requests = await setup(page);
+    await search(page, older.id);
+    const info = page.locator('.graph-message-sidebar');
+    await info.locator('#graph-composer').fill('keep graph reply');
+    await page.getByRole('combobox', { name: 'Branches', exact: true }).selectOption('all');
+    await page.getByLabel('Live', { exact: true }).uncheck();
+    const box = await page.locator('.graph-canvas').boundingBox();
+    await page.evaluate(() => {
+      window.originalGraphCanvas = document.querySelector('.graph-canvas');
+      window.originalGraphInfo = document.querySelector('.graph-message-sidebar');
+    });
+    const subscriptionCount = requests.filter(r => r.method === 'events.subscribe').length;
+    await openSettings(page);
+    await page.locator('#configured-agent').selectOption('assistant');
+    expect(await page.locator('.graph-canvas').boundingBox()).toEqual(box);
+    await closeSettings(page);
+    expect(await page.evaluate(() => document.querySelector('.graph-canvas') === window.originalGraphCanvas &&
+      document.querySelector('.graph-message-sidebar') === window.originalGraphInfo)).toBe(true);
+    await expect(info.locator('#graph-composer')).toHaveValue('keep graph reply');
+    await expect(info).toHaveAttribute('aria-hidden', 'false');
+    await expect(page.getByRole('combobox', { name: 'Branches', exact: true })).toHaveValue('all');
+    await expect(page.getByLabel('Live', { exact: true })).not.toBeChecked();
+    expect(requests.filter(r => r.method === 'events.subscribe')).toHaveLength(subscriptionCount);
+    await openSettings(page);
+    await expect(settingsPanel(page).getByRole('heading', { name: 'Live dictation', exact: true })).toBeHidden();
+    await closeSettings(page);
+  });
+}

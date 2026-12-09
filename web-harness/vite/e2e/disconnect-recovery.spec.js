@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { selectAgent } from './settings-helpers.js';
 
 for (const terminal of ['succeeded', 'failed', 'unknown']) {
   test(`closed RPC reconnects, preserves draft and recovers ${terminal} without resubmitting`, async ({ page }) => {
@@ -58,7 +59,7 @@ for (const terminal of ['succeeded', 'failed', 'unknown']) {
       });
     });
     await page.goto('/');
-    await page.locator('#configured-agent').selectOption('assistant');
+    await selectAgent(page, 'assistant');
     await page.locator('#chat-composer').fill('synthetic recovery prompt');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
     await page.locator('#chat-composer').fill('synthetic next draft');

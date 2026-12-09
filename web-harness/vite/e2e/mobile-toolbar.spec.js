@@ -1,0 +1,163 @@
+import { test, expect } from '@playwright/test';
+import { setup } from './settings-fixture.js';
+import { openSettings, closeSettings, settingsPanel, selectAgent } from './settings-helpers.js';
+
+test.use({ hasTouch: true });
+const liveAnchor = page => page.locator('.floating-live');
+const settingsAnchor = page => page.locator('.floating-settings');
+const preview = page => page.getByRole('region', { name: 'Live dictation preview', exact: true });
+async function keyboard(page) {
+  await page.evaluate(() => window.setTestVisualViewport({ offsetTop: 250, height: 300 }));
+  await expect(settingsAnchor(page)).toHaveClass(/is-floating/);
+}
+
+for (const width of [320, 390, 640]) {
+  test(`keyboard-open quick actions and right settings drawer fit ${width}px`, async ({ page }) => {
+    await setup(page, { width });
+    await selectAgent(page, 'assistant');
+    await page.locator('#chat-composer').fill('keep this draft');
+    await keyboard(page);
+    const controls = ['.sidebar-floating-toggle', '#live-dictation', '#open-settings'];
+    let right = 0;
+    for (const selector of controls) {
+      const box = await page.locator(selector).boundingBox();
+      expect(box.width).toBeGreaterThanOrEqual(44);
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.x).toBeGreaterThanOrEqual(right);
+      expect(box.x + box.width).toBeLessThan(width);
+      expect(box.y).toBeGreaterThanOrEqual(250);
+      expect(box.y + box.height).toBeLessThan(550);
+      right = box.x + box.width;
+    }
+    await expect(page.locator('.floating-agent')).toHaveCount(0);
+    await openSettings(page);
+    const box = await settingsPanel(page).boundingBox();
+    expect(box.x).toBeGreaterThan(0);
+    expect(box.x + box.width).toBeCloseTo(width);
+    expect(box.y).toBe(250);
+    expect(box.height).toBe(300);
+    expect(box.width).toBeLessThanOrEqual(width * .9);
+    await page.locator('#configured-agent').selectOption('alternate');
+    await expect(page.locator('#configured-agent')).toHaveValue('alternate');
+    await expect(page.locator('#chat-composer')).toHaveValue('keep this draft');
+    expect(await page.evaluate(() => document.querySelector('#configured-agent') === window.originalAgentPicker)).toBe(true);
+    expect(await page.evaluate(() => document.querySelector('#live-dictation') === window.originalLiveToggle)).toBe(true);
+    // One scroll container for all settings, including the full transcript preview.
+    const scrolling = await settingsPanel(page).evaluate(element => ({
+      overflow: element.scrollHeight > element.clientHeight,
+      previewOverflow: getComputedStyle(element.querySelector('.live-voice-preview')).overflowY,
+    }));
+    expect(scrolling.overflow).toBe(true);
+    expect(scrolling.previewOverflow).toBe('visible');
+    await page.getByRole('button', { name: 'Log out', exact: true }).scrollIntoViewIfNeeded();
+    await expect(page.getByRole('button', { name: 'Log out', exact: true })).toBeInViewport();
+    await page.touchscreen.tap(4, 300);
+    await expect(settingsPanel(page)).toBeHidden();
+    await expect(page.locator('#open-settings')).toBeFocused();
+    await page.evaluate(() => window.setTestVisualViewport({}));
+    await expect(settingsAnchor(page)).not.toHaveClass(/is-floating/);
+    await expect(liveAnchor(page)).not.toHaveClass(/is-floating/);
+    await openSettings(page);
+    await expect(page.locator('#configured-agent')).toHaveValue('alternate');
+    await closeSettings(page);
+  });
+}
+
+test('quick microphone and settings share one recording; closing settings preserves capture and preview', async ({ page }) => {
+  const requests = await setup(page);
+  await page.locator('#chat-composer').fill('before after');
+  await page.locator('#chat-composer').evaluate(element => { element.focus(); element.setSelectionRange(7, 7); });
+  await keyboard(page);
+  await openSettings(page);
+  await page.getByLabel('Live dictation language', { exact: true }).selectOption('pt-PT');
+  await closeSettings(page);
+  await page.locator('#live-dictation').click();
+  await expect(page.locator('#live-dictation')).toHaveAttribute('aria-pressed', 'true');
+  await expect(settingsPanel(page)).toBeHidden();
+  await expect(page.locator('#live-dictation')).toBeEnabled();
+  await openSettings(page);
+  await expect(page.locator('#live-dictation-settings')).toHaveAttribute('aria-pressed', 'true');
+  await expect(preview(page)).toBeVisible();
+  await expect(page.getByLabel('Live dictation language', { exact: true })).toBeDisabled();
+  expect(requests.filter(request => request.method === 'audio.start')).toHaveLength(1);
+  expect(requests.find(request => request.method === 'audio.start').params.language).toBe('pt-PT');
+  expect(await page.evaluate(() => window.captureStarts)).toBe(1);
+  await closeSettings(page);
+  expect(requests.filter(request => request.method === 'audio.cancel')).toHaveLength(0);
+  expect(requests.filter(request => request.method === 'audio.finish')).toHaveLength(0);
+  await page.locator('#live-dictation').click();
+  await expect(page.locator('#chat-composer')).toHaveValue(/before synthetic live transcript/);
+  expect(requests.filter(request => request.method === 'audio.finish')).toHaveLength(1);
+  expect(requests.filter(request => request.method === 'turn.submit')).toHaveLength(0);
+  expect(await page.evaluate(() => window.captureStops)).toBe(1);
+  await openSettings(page);
+  await expect(preview(page)).toContainText('synthetic live transcript');
+  await expect(page.locator('#live-dictation-settings')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('#live-dictation-preview')).toHaveCount(1);
+  await closeSettings(page);
+});
+
+test('transcription-agent selection and cancel are available in settings', async ({ page }) => {
+  const requests = await setup(page, { multipleTranscribers: true });
+  await keyboard(page);
+  await expect(page.locator('#live-dictation')).toBeDisabled();
+  await openSettings(page);
+  await page.getByLabel('Live transcription agent', { exact: true }).selectOption('other-transcriber');
+  await expect(page.getByLabel('Live dictation language', { exact: true })).toHaveValue('pt-PT');
+  await page.locator('#live-dictation-settings').click();
+  await expect(page.locator('#live-dictation-settings')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Cancel live dictation', exact: true }).click();
+  await expect(page.locator('#live-dictation-settings')).toHaveAttribute('aria-pressed', 'false');
+  expect(requests.filter(request => request.method === 'audio.cancel')).toHaveLength(1);
+});
+
+test('unavailable dictation is hidden and unsupported capture remains disabled', async ({ page }) => {
+  await setup(page, { live: false });
+  await keyboard(page);
+  await expect(liveAnchor(page)).toBeHidden();
+  await openSettings(page);
+  await expect(page.getByRole('heading', { name: 'Live dictation', exact: true })).toBeHidden();
+  await expect(page.locator('#configured-agent')).toBeVisible();
+});
+
+test('unsupported microphone leaves its settings accessible but cannot start capture', async ({ page }) => {
+  const requests = await setup(page, { supported: false });
+  await keyboard(page);
+  await expect(page.locator('#live-dictation')).toBeDisabled();
+  await openSettings(page);
+  await expect(preview(page)).toBeVisible();
+  await expect(page.locator('#live-dictation-settings')).toBeDisabled();
+  expect(requests.filter(request => request.method === 'audio.start')).toHaveLength(0);
+});
+
+test('recording survives drawer changes and returning to inline controls', async ({ page }) => {
+  const requests = await setup(page);
+  await page.locator('#chat-composer').fill('retained draft ');
+  await page.locator('#live-dictation').click();
+  await expect(page.locator('#live-dictation')).toBeEnabled();
+  await keyboard(page);
+  await page.locator('.sidebar-floating-toggle').click();
+  await expect(page.locator('.main-column')).toHaveAttribute('inert');
+  expect(await page.locator('#live-dictation').evaluate(element => {
+    element.focus({ preventScroll: true }); return document.activeElement === element;
+  })).toBe(false);
+  await page.touchscreen.tap(380, 300);
+  await expect(page.locator('#sidebar-content')).toBeHidden();
+  await openSettings(page);
+  await closeSettings(page);
+  await page.evaluate(() => window.setTestVisualViewport({}));
+  await expect(liveAnchor(page)).not.toHaveClass(/is-floating/);
+  await expect(page.locator('#live-dictation')).toHaveAttribute('aria-pressed', 'true');
+  expect(requests.filter(request => request.method === 'audio.start')).toHaveLength(1);
+  expect(await page.evaluate(() => window.captureStarts)).toBe(1);
+  await page.locator('#live-dictation').click();
+  await expect(page.locator('#chat-composer')).toHaveValue(/synthetic live transcript/);
+  expect(requests.filter(request => request.method === 'turn.submit')).toHaveLength(0);
+});
+
+test('partially clipped toolbar controls become floating quick actions', async ({ page }) => {
+  await setup(page);
+  const box = await settingsAnchor(page).boundingBox();
+  await page.evaluate(top => window.setTestVisualViewport({ offsetTop: top, height: 300 }), box.y + box.height / 2);
+  await expect(settingsAnchor(page)).toHaveClass(/is-floating/);
+});

@@ -386,6 +386,13 @@ object App {
           span(cls := "username", idAttr := "username", tabIndex := 0, username),
           button(typ := "button", "Log out", onClick --> (_ => { close(); logout() })),
           keyboard.view(),
+          button(
+            typ := "button",
+            cls := "debug-toggle",
+            "DEBUG",
+            aria.pressed <-- UiSettings.DEBUG.signal.map(_.toString),
+            onClick --> (_ => UiSettings.DEBUG.update(!_))
+          ),
           span(
             cls := "connection-status",
             role := "status",
@@ -571,13 +578,12 @@ object App {
       client: OrchestratorWSClient,
       speech: MessageSpeech,
       pending: Signal[Boolean] = Val(false),
-      getMessage: Option[MessageId => Future[MessageSnapshot]] = None,
-      showIdentity: Boolean = true
+      getMessage: Option[MessageId => Future[MessageSnapshot]] = None
   ): HtmlElement = {
     val loaded = Var(Option.empty[MessageSnapshot])
     val message = updates.combineWith(loaded.signal).map { (header, full) => full.getOrElse(header) }
     val collapsed = Var(
-      (initial.role != "assistant" && initial.content.isEmpty) ||
+      (initial.role != "assistant" && initial.role != "user" && initial.content.isEmpty) ||
         MessageText.startsCollapsed(initial.role, initial.content.getOrElse(""))
     )
     val loadError = Var(Option.empty[String])
@@ -620,22 +626,18 @@ object App {
           title := "UTC",
           child.text <-- message.map(value => MessageText.formatTimestamp(value.timestamp))
         ),
-        if showIdentity then
-          detailsTag(
-            cls := "message-identity",
-            summaryTag("Message identity"),
-            div(
-              cls := "message-identity-panel",
-              code(child.text <-- message.map(value => s"ID: ${value.id}")),
-              code(child.text <-- message.map(value => s"Parent: ${value.parentId.getOrElse("(root)")}"))
-            )
-          )
-        else emptyNode,
         span(role := "status", hidden <-- pending.map(!_), "Pending publication"),
         speech.buttonFor(message.map(_.content.getOrElse("")))
       ),
       div(
+        cls := "message-body",
         hidden <-- collapsed.signal,
+        div(
+          cls := "message-debug-identity",
+          hidden <-- UiSettings.DEBUG.signal.map(!_),
+          code(child.text <-- message.map(value => s"Message ID: ${MessageId.value(value.id)}")),
+          code(child.text <-- message.map(value => s"Parent: ${value.parentId.fold("(root)")(MessageId.value)}"))
+        ),
         child <-- message.combineWith(pending, loadError.signal).map { (value, provisional, error) =>
           if value.content.nonEmpty then messageBody(value)
           else if provisional || getMessage.isEmpty then

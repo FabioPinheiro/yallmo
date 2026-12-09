@@ -380,3 +380,113 @@ test('shared sidebar resizes by pointer and keyboard and remains contained on mo
   await expect(sidebar).toHaveAttribute('aria-hidden', 'true');
   await expect(page.getByRole('searchbox', { name: 'Search graph metadata (not message content)' })).toBeFocused();
 });
+
+for (const width of [1280, 358]) {
+  test(`global DEBUG shows IDs only inside expanded message bodies at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 740 });
+    await setup(page);
+    await search(page, 'Main');
+    await page.evaluate(() => { location.hash = '#/chat'; });
+    const toggle = page.locator('.toolbar').getByRole('button', { name: 'DEBUG', exact: true });
+    const card = page.locator('.message-user').first();
+    const identity = card.locator('.message-debug-identity');
+    await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.getByText('Message identity', { exact: true })).toHaveCount(0);
+    await expect(identity).toBeHidden();
+    await toggle.focus();
+    await page.keyboard.press('Space');
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(identity).toBeVisible();
+    await expect(identity.locator('code')).toHaveText([`Message ID: ${root.id}`, 'Parent: (root)']);
+    await expect(page.locator('.message-assistant .message-debug-identity code').nth(1)).toHaveText(`Parent: ${root.id}`);
+    const layout = await identity.evaluate(panel => {
+      const body = panel.parentElement, card = panel.closest('.message');
+      const r = panel.getBoundingClientRect(), c = card.getBoundingClientRect();
+      return { position: getComputedStyle(panel).position, firstInBody: body.firstElementChild === panel,
+        left: r.left, right: r.right, cardLeft: c.left, cardRight: c.right,
+        overflow: panel.scrollWidth > panel.clientWidth };
+    });
+    expect(layout.position).toBe('static');
+    expect(layout.firstInBody).toBe(true);
+    expect(layout.left).toBeGreaterThanOrEqual(layout.cardLeft);
+    expect(layout.right).toBeLessThanOrEqual(Math.min(layout.cardRight, width));
+    expect(layout.overflow).toBe(false);
+    await card.getByRole('button', { name: 'Collapse message', exact: true }).click();
+    await expect(identity).toBeHidden();
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await card.getByRole('button', { name: 'Expand message', exact: true }).click();
+    await expect(identity).toBeVisible();
+    await toggle.click();
+    await expect(identity).toBeHidden();
+    await expect(card.locator('.message-body')).toBeVisible();
+    // The global setting also reaches separately mounted graph message cards, without a reload.
+    await toggle.click();
+    await page.evaluate(() => { location.hash = '#/graph'; });
+    await search(page, older.id);
+    const graphIdentity = page.locator('.graph-message-sidebar .message-debug-identity');
+    await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(graphIdentity).toBeVisible();
+    await expect(graphIdentity.locator('code')).toHaveText([`Message ID: ${older.id}`, `Parent: ${root.id}`]);
+    await toggle.click();
+    await expect(graphIdentity).toBeHidden();
+  });
+}
+
+test('graph identity values and actions fit a narrow docked pane without horizontal scrolling', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await setup(page);
+  await search(page, newer.id);
+  const sidebar = page.locator('.graph-message-sidebar');
+  await page.getByRole('separator', { name: 'Resize information panel' }).focus();
+  await page.keyboard.press('Home');
+  await expect(sidebar).toHaveCSS('width', '320px');
+  for (const width of [1280, 358, 280]) {
+    await page.setViewportSize({ width, height: 740 });
+    const fields = sidebar.locator('.graph-message-info dl');
+    await fields.scrollIntoViewIfNeeded();
+    const layout = await fields.evaluate(dl => {
+      const label = dl.querySelector('dt').getBoundingClientRect(), value = dl.querySelector('dd').getBoundingClientRect();
+      const body = dl.closest('.graph-info-body'), panel = dl.closest('.graph-message-sidebar');
+      const r = panel.getBoundingClientRect();
+      return { labelBottom: label.bottom, valueTop: value.top, left: r.left, right: r.right,
+        overflow: body.scrollWidth > body.clientWidth,
+        contentFits: [...dl.querySelectorAll('dd')].every(dd => dd.scrollWidth <= dd.clientWidth) };
+    });
+    expect(layout.valueTop).toBeGreaterThanOrEqual(layout.labelBottom);
+    expect(layout.left).toBeGreaterThanOrEqual(0);
+    expect(layout.right).toBeLessThanOrEqual(width);
+    expect(layout.overflow).toBe(false);
+    expect(layout.contentFits).toBe(true);
+    const action = sidebar.getByRole('button', { name: 'New Session', exact: true });
+    await action.scrollIntoViewIfNeeded();
+    const box = await action.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(layout.left);
+    expect(box.x + box.width).toBeLessThanOrEqual(layout.right);
+  }
+});
+
+
+test('Auto-read has a stable label and the same pressed styling as DEBUG', async ({ page }) => {
+  await setup(page);
+  const autoRead = page.locator('#auto-read');
+  const debug = page.getByRole('button', { name: 'DEBUG', exact: true });
+  await expect(autoRead).toHaveText('🔊 Auto-read');
+  await expect(autoRead).toHaveAttribute('aria-pressed', 'false');
+  const colors = button => button.evaluate(node => {
+    const style = getComputedStyle(node);
+    return [style.backgroundColor, style.borderColor, style.color];
+  });
+  const inactive = await colors(autoRead);
+  await autoRead.focus();
+  await page.keyboard.press('Space');
+  await expect(autoRead).toHaveAttribute('aria-pressed', 'true');
+  await expect(autoRead).toHaveText('🔊 Auto-read');
+  await debug.click();
+  expect(await colors(autoRead)).toEqual(await colors(debug));
+  expect(await colors(autoRead)).not.toEqual(inactive);
+  await autoRead.click();
+  await expect(autoRead).toHaveAttribute('aria-pressed', 'false');
+  await expect(autoRead).toHaveText('🔊 Auto-read');
+  await page.mouse.move(0, 0);
+  expect(await colors(autoRead)).toEqual(inactive);
+});

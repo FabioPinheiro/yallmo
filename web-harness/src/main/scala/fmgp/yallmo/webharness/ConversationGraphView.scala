@@ -166,7 +166,7 @@ private[webharness] object ConversationGraphView {
                 child <-- EventStream
                   .fromFuture(
                     getMessage(messageId)
-                      .map(value => App.messageCard(value, Val(value), client, speech, showIdentity = false))
+                      .map(value => App.messageCard(value, Val(value), client, speech))
                       .recover { case NonFatal(error) => p(cls := "error", role := "alert", error.getMessage) }
                   )
                   .startWith(p(role := "status", "Loading message…"))
@@ -181,7 +181,7 @@ private[webharness] object ConversationGraphView {
         val confirmed = model.isConfirmed(message.id) || branch.state.now().messages.exists(_.id == message.id)
         val content = Var[HtmlElement](
           if confirmed then p(role := "status", "Loading message…")
-          else App.messageCard(message, Val(message), client, speech, showIdentity = false)
+          else App.messageCard(message, Val(message), client, speech)
         )
         var active = true
         val root = render(
@@ -203,7 +203,7 @@ private[webharness] object ConversationGraphView {
         if confirmed then
           getMessage(message.id).onComplete {
             case Success(value) if active =>
-              content.set(App.messageCard(value, Val(value), client, speech, showIdentity = false))
+              content.set(App.messageCard(value, Val(value), client, speech))
             case Failure(error) if active => content.set(p(cls := "error", role := "alert", error.getMessage))
             case _                        => ()
           }

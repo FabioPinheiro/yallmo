@@ -49,7 +49,7 @@ final class ChatGPTAgent(
             s"OpenAI Codex turn failed model=${request.model}: ${Option(error.getMessage).getOrElse(error.getClass.getSimpleName)}"
           ),
         turn =>
-          ZIO.logInfo(
+          ZIO.logDebug(
             s"OpenAI Codex turn completed model=${request.model} stopReason=${turn.stopReason} toolCalls=${turn.output.count(_.isInstanceOf[MessagePayload.ToolCall])}"
           )
       )

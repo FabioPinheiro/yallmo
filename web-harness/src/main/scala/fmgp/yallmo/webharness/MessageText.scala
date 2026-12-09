@@ -12,7 +12,7 @@ object MessageText {
   def formatTimestamp(timestamp: Instant): String = timestampFormat.format(timestamp)
 
   def startsCollapsed(role: String, text: String): Boolean =
-    role == "tool_call" || role == "tool_result" || (role != "assistant" && isLong(text))
+    role == "tool_call" || role == "tool_result" || (role != "assistant" && role != "user" && isLong(text))
 
   def format(role: String, text: String): String =
     if role == "tool_call" || role == "tool_result" then text.fromJson[Json].map(_.toJsonPretty).getOrElse(text)

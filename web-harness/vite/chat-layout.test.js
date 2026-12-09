@@ -34,3 +34,21 @@ test("chat transcript uses compact vertical spacing without changing shared card
     dom.window.close();
   }
 });
+
+test("debug identity stays compact and wraps long IDs in normal body flow", () => {
+  const dom = new JSDOM(`<!doctype html><style>${stylesheet}</style>
+    <article class="message"><div class="message-body">
+      <div class="message-debug-identity"><code>Message ID: sha256:${"a".repeat(64)}</code><code>Parent: (root)</code></div>
+    </div></article>`);
+  try {
+    const panel = dom.window.document.querySelector(".message-debug-identity");
+    const style = dom.window.getComputedStyle(panel);
+    assert(!["absolute", "fixed"].includes(style.position));
+    const code = dom.window.getComputedStyle(panel.querySelector("code"));
+    assert.equal(code.marginTop, "0px");
+    assert.equal(code.overflowWrap, "anywhere");
+    assert.equal(code.whiteSpace, "normal");
+  } finally {
+    dom.window.close();
+  }
+});

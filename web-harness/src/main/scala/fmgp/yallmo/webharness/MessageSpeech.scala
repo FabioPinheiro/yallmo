@@ -35,7 +35,7 @@ private[webharness] final class MessageSpeech(
       cls := "auto-read",
       aria.label := "Automatically read new assistant replies aloud",
       aria.pressed <-- autoReadEnabled.signal.map(_.toString),
-      child.text <-- autoReadEnabled.signal.map(if _ then "🔊 Auto-read: On" else "🔊 Auto-read: Off"),
+      "🔊 Auto-read",
       disabled := !playback.available,
       title := (if playback.available then
                   "Read new completed replies in the active chat. Turning off stops playback. Saved in this browser."

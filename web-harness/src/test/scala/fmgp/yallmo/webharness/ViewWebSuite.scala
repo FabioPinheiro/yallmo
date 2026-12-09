@@ -60,19 +60,18 @@ final class ViewWebSuite extends FunSuite {
     }
   }
 
-  test("tool cards always start collapsed; ordinary short messages stay open") {
+  test("tool cards always start collapsed") {
     List("tool_call", "tool_result").foreach { role =>
       assert(MessageText.startsCollapsed(role, "ok"))
       assert(MessageText.startsCollapsed(role, ""))
     }
-    assert(!MessageText.startsCollapsed("user", "short text"))
-    assert(MessageText.startsCollapsed("user", "x" * 1201))
-    assert(MessageText.startsCollapsed("user", List.fill(17)("line").mkString("\n")))
   }
 
-  test("assistant messages start expanded regardless of content length") {
-    List("", "short text", "x" * 1201, List.fill(17)("line").mkString("\n")).foreach { text =>
-      assert(!MessageText.startsCollapsed("assistant", text))
+  List("user", "assistant").foreach { role =>
+    test(s"$role messages start expanded regardless of content length") {
+      List("", "short text", "x" * 1201, List.fill(17)("line").mkString("\n")).foreach { text =>
+        assert(!MessageText.startsCollapsed(role, text))
+      }
     }
   }
 

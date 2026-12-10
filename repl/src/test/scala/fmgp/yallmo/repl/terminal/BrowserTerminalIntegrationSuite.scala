@@ -192,7 +192,8 @@ final class BrowserTerminalIntegrationSuite extends FunSuite {
         run(ReplLoggers.initialize(storage))
         val logFile = ReplLoggers.replFilePath(storage)
         def logs: String = java.nio.file.Files.readString(logFile)
-        val fixture = new Fixture(ReplState(RunContext(Chunk(MessagePayload.Assistant(privateText)))))
+        val fixture =
+          new Fixture(ReplState(RunContext(Chunk(MessagePayload.Assistant(privateText)), executionId = None)))
         val terminal = new TerminalHarness(fixture, logger = Some(ReplLoggers.filesAt(storage)))
         try {
           terminal.send(command)
@@ -295,7 +296,7 @@ final class BrowserTerminalIntegrationSuite extends FunSuite {
   }
 
   test("disconnected browser actions print setup URL and fail locally without submission") {
-    val initial = ReplState(RunContext(Chunk(MessagePayload.Assistant("reply"))))
+    val initial = ReplState(RunContext(Chunk(MessagePayload.Assistant("reply")), executionId = None))
     val fixture = new Fixture(initial)
     val terminal = new TerminalHarness(fixture)
     try {
@@ -418,7 +419,8 @@ final class BrowserTerminalIntegrationSuite extends FunSuite {
             MessagePayload.ToolOutput(
               FunctionGenericOutput(FunctionCallId.unsafe("call-x"), FunctionKey.unsafe("x"), "private tool")
             )
-          )
+          ),
+          executionId = None
         )
       )
     )

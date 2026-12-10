@@ -177,7 +177,7 @@ final class OrchestratorSubmitSuite extends FunSuite {
                 task: AgentTask,
                 history: ManagedHistory
             ): IO[YallmoError, AgentTurnResult] =
-              ZIO.succeed(AgentTurnResult(AgentResult(userId, "bad"), RunContext()))
+              ZIO.succeed(AgentTurnResult(AgentResult(userId, "bad"), RunContext(executionId = None)))
           }
           failed <- orchestrator.submit(sessionId, userId, AgentTask("preserve"), invalid).either
           stored <- orchestrator.loadSession(sessionId)
@@ -201,7 +201,7 @@ final class OrchestratorSubmitSuite extends FunSuite {
                 task: AgentTask,
                 history: ManagedHistory
             ): IO[YallmoError, AgentTurnResult] =
-              ZIO.succeed(AgentTurnResult(AgentResult(assistantId, "done"), RunContext()))
+              ZIO.succeed(AgentTurnResult(AgentResult(assistantId, "done"), RunContext(executionId = None)))
           }
           result <- orchestrator.submit(sessionId, userId, AgentTask("no response message"), execution)
         } yield assertEquals(result.newMessages, result.session.messages.map(_.payload))

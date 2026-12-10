@@ -109,7 +109,7 @@ final class ReplSuite extends FunSuite {
     val existing = ReplState(
       sessionId = Some("keep-selected-session"),
       logLevel = LogLevel.Debug,
-      runContext = RunContext(messages = Chunk(Message.User("keep transcript"))),
+      runContext = RunContext(messages = Chunk(Message.User("keep transcript")), executionId = None),
       lastProviderRequest = Some(Path.of("keep-request.json"))
     )
     assertEquals(

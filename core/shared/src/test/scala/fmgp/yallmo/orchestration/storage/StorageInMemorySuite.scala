@@ -7,6 +7,38 @@ import zio.*
 
 /** Exercises shared storage on both JVM and JS, including hashing, time and UUID generation. */
 final class StorageInMemorySuite extends ZSuite {
+  testZ("inference survives replay, batch publication, detachment and fork without metadata replacement") {
+    val author = AgentId("native")
+    val session = SessionId.unsafe("usage")
+    val metadata = InferenceMetadata(
+      RequestId.fresh,
+      ExecutionId.fresh,
+      None,
+      "test",
+      Some(ModelUsage(Some(24576L), Some(12288L), Some(500L)))
+    )
+    val message = Message(MessageData(author, None, java.time.Instant.EPOCH, Message.Assistant("done")))
+      .copy(inference = Some(metadata))
+    for {
+      storage <- StorageInMemory.make
+      _ <- storage.createSession(session, Seq(author))
+      _ <- storage.putMessage(message)
+      replay <- storage.putMessage(message.copy(inference = None))
+      replaced <- storage.putMessage(message.copy(inference = Some(metadata.copy(requestId = RequestId.fresh))))
+      saved <- storage.putMessagesAndUpdateSession(session, None, Seq(message.copy(inference = None)))
+      fork <- storage.fork(session, SessionId.unsafe("fork"))
+      _ <- storage.compareAndSetSessionHead(session, Some(message.id), None)
+      loaded <- storage.getMessage(message.id)
+    } yield {
+      assertEquals(replay, message)
+      assertEquals(replaced, message)
+      assertEquals(saved.messages, Seq(message))
+      assertEquals(fork.messages, Seq(message))
+      assertEquals(loaded, Some(message))
+      assertEquals(message.id, MessageId.from(message.data))
+    }
+  }
+
   testZ("appending and forking preserve authored messages and content addresses")(ZIO.suspendSucceed {
     val human = AgentId("operator")
     val assistant = AgentId("assistant")

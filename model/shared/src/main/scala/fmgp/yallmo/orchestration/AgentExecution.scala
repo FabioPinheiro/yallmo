@@ -1,6 +1,6 @@
 package fmgp.yallmo.orchestration
 
-import fmgp.yallmo.model.{AgentId, Message, MessageId, MessagePayload, YallmoError}
+import fmgp.yallmo.model.{AgentId, Message, InferenceMetadata, MessageId, MessagePayload, YallmoError}
 import zio.{Chunk, ZIO}
 
 /** A configured recipient of one message, not an agent loop. Payload support belongs to the recipient, not storage.
@@ -8,8 +8,13 @@ import zio.{Chunk, ZIO}
   */
 trait AgentInvocation[-R] {
   def agentId: AgentId
-  private[orchestration] def invoke(input: MessagePayload): ZIO[R, YallmoError, MessagePayload]
+
+  /** Returns the response payload and optional inference metadata for orchestrator-owned persistence. */
+  private[orchestration] def invoke(input: MessagePayload): ZIO[R, YallmoError, InvocationOutput]
 }
+
+/** One invocation's output envelope; explicit tool invocations have no inference. */
+final case class InvocationOutput(payload: MessagePayload, inference: Option[InferenceMetadata] = None)
 
 /** An opaque configured agent loop, executable only by orchestration through [[Orchestrator.submit]] or
   * [[Orchestrator.submitBranch]].

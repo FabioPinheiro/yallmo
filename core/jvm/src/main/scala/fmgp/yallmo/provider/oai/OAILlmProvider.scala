@@ -150,7 +150,10 @@ final case class OAILlmProvider private[yallmo] (
       complete(body)
   }
 
-  private[oai] def complete(body: ujson.Obj): IO[YallmoError, OAIResponse] =
+  private[oai] def complete(
+      body: ujson.Obj,
+      inference: Option[fmgp.yallmo.model.InferenceMetadata] = None
+  ): IO[YallmoError, OAIResponse] =
     val containsAudio = body("messages").arr.exists(message =>
       message.obj
         .get("content")
@@ -173,16 +176,21 @@ final case class OAILlmProvider private[yallmo] (
       .mapError(transportFailure)
       .flatMap { response =>
         response.body.asString.mapError(transportFailure).flatMap { body =>
-          if response.status.isSuccess then
-            ZIO.fromEither(OAIChatCompletionsMapper.parseResponse(body)).mapError(YallmoError.ProtocolFailure.apply)
-          else
-            ZIO.fail(
-              YallmoError.HttpFailure(
-                s"OpenAI-compatible endpoint returned HTTP ${response.status.code}: ${
-                    if containsAudio then "<response body omitted for audio privacy>" else safeErrorBody(body)
-                  }"
-              )
-            )
+          val accounting = fmgp.yallmo.provider.OpenAiUsage.chat(body)
+          accounting.logDiagnostics *> (if response.status.isSuccess then
+                                          ZIO
+                                            .fromEither(OAIChatCompletionsMapper.parseResponse(body))
+                                            .mapError(YallmoError.ProtocolFailure.apply)
+                                        else
+                                          ZIO.fail(
+                                            YallmoError.HttpFailure(
+                                              s"OpenAI-compatible endpoint returned HTTP ${response.status.code}: ${
+                                                  if containsAudio then "<response body omitted for audio privacy>"
+                                                  else safeErrorBody(body)
+                                                }"
+                                            )
+                                          )
+          ).tapError(_ => accounting.logUnstored(inference))
         }
       }
       .timeoutFail(YallmoError.HttpFailure("OpenAI-compatible endpoint request timed out"))(RequestTimeout)
@@ -293,5 +301,6 @@ private[oai] final case class OAIResponse(
     functionCalls: Vector[OAIFunctionCall],
     content: Option[String],
     finishReason: Option[String] = None,
-    responseId: Option[String] = None
+    responseId: Option[String] = None,
+    usage: Option[fmgp.yallmo.model.ModelUsage] = None
 )

@@ -53,14 +53,18 @@ final case class MessageMissing(id: MessageId) extends MessageMaybe derives Json
 
 object MessageMaybe {
   // Encoding only: omit unavailable data without adding an ADT tag or changing the full Message envelope.
-  private final case class Envelope(id: MessageId, data: Option[MessageData]) derives JsonEncoder
+  private final case class Envelope(
+      id: MessageId,
+      data: Option[MessageData],
+      inference: Option[InferenceMetadata] = None
+  ) derives JsonEncoder
 
   /** Preserve Message's id/data wire format and hash validation. Only an absent data field denotes a missing message;
     * present but null, malformed or hash-mismatched data must never silently become MessageMissing.
     */
   given JsonCodec[MessageMaybe] = JsonCodec(
     summon[JsonEncoder[Envelope]].contramap[MessageMaybe] {
-      case message: Message   => Envelope(message.id, Some(message.data))
+      case message: Message   => Envelope(message.id, Some(message.data), message.inference)
       case MessageMissing(id) => Envelope(id, None)
     },
     summon[JsonDecoder[Json]].mapOrFail[MessageMaybe] {
@@ -72,7 +76,8 @@ object MessageMaybe {
   )
 }
 
-final case class Message(id: MessageId, data: MessageData) extends MessageMaybe {
+final case class Message(id: MessageId, data: MessageData, inference: Option[InferenceMetadata] = None)
+    extends MessageMaybe {
   def agentId: AgentId = data.agentId
   def parentId: Option[MessageId] = data.parentId
   def timestamp: Instant = data.timestamp

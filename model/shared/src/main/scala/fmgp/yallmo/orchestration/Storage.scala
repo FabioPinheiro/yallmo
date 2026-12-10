@@ -23,7 +23,8 @@ private[orchestration] trait Storage extends BlobOps {
   def listMessages: IO[YallmoError, Chunk[Message]]
 
   /** Stores an immutable, content-addressed message without creating or advancing a session. Identical writes are
-    * idempotent; the content address and any parent reference must be valid.
+    * idempotent; the content address and any parent reference must be valid. The first stored outer envelope wins:
+    * replaying content without inference (or with different inference) must not overwrite previously stored metadata.
     */
   def putMessage(message: Message): IO[YallmoError, Message]
 

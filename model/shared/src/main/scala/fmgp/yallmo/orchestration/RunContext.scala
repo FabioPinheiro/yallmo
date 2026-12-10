@@ -6,8 +6,11 @@ import fmgp.yallmo.tool.SkillLoaded
 
 /** Temporary payload snapshot for one turn's provider rendering, not an independent transcript owner. Ordinary
   * execution derives a fresh snapshot from ManagedHistory each turn. Invocation uses only its temporary input.
+  *
+  * Callers must explicitly supply executionId: Some(existingId) during execution, or None for contextless fixtures and
+  * idle/restored client snapshots. Copies and refreshed snapshots retain the same execution identity across turns.
   */
-final case class RunContext(messages: Seq[MessagePayload] = Vector.empty) {
+final case class RunContext(messages: Seq[MessagePayload] = Vector.empty, executionId: Option[ExecutionId]) {
 
   /** Distinct skill and section references carried by successful loads in this snapshot, sorted by canonical reference.
     * Main instructions and sections are independent. This is derived from messages, not the available catalog or a

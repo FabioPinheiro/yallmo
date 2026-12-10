@@ -26,7 +26,7 @@ private[orchestration] class ConfiguredAgent(
         case _ => false
       }
       if forbidden then
-        ZIO.fail(
+        InferenceMetadata.logUnstored(response.inference) *> ZIO.fail(
           YallmoError.InvalidConfig(
             s"Agent '${AgentId.value(id)}' returned a tool call forbidden by its configured capability policy"
           )

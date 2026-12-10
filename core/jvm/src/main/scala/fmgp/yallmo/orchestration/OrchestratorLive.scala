@@ -222,18 +222,25 @@ final class OrchestratorLive[-R] private[orchestration] (
           private def ensureOpen: IO[YallmoError, Unit] = closed.get.flatMap(value =>
             ZIO.fail(YallmoError.InvalidAgentDecision("Managed history submission is closed")).when(value).unit
           )
-          private def allocate(payloads: Seq[MessagePayload], parent: Option[MessageId]): UIO[Chunk[Message]] =
+          private def allocate(
+              payloads: Seq[MessagePayload],
+              parent: Option[MessageId],
+              inference: Option[InferenceMetadata]
+          ): UIO[Chunk[Message]] =
             ZIO.foldLeft(payloads)(Chunk.empty[Message]) { (batch, payload) =>
               Clock.instant.map(timestamp =>
                 batch :+ Message(
                   MessageData(execution.agentId, batch.lastOption.map(_.id).orElse(parent), timestamp, payload)
-                )
+                ).copy(inference = if batch.isEmpty then inference else None)
               )
             }
-          private def appendLocked(payloads: Seq[MessagePayload]): IO[YallmoError, Option[MessageId]] = for {
+          private def appendLocked(
+              payloads: Seq[MessagePayload],
+              inference: Option[InferenceMetadata] = None
+          ): IO[YallmoError, Option[MessageId]] = for {
             _ <- ensureOpen
             current <- active.get
-            batch <- allocate(payloads, current.lastOption.map(_.id))
+            batch <- allocate(payloads, current.lastOption.map(_.id), inference)
             next = current ++ batch
             _ <- journal.update(_ ++ batch)
             _ <- audit.update(_ ++ batch)
@@ -245,16 +252,21 @@ final class OrchestratorLive[-R] private[orchestration] (
           override private[orchestration] def appendAt(
               payloads: Seq[MessagePayload],
               expectedParent: Option[MessageId]
+          ): IO[YallmoError, Option[MessageId]] = appendInferenceAt(payloads, expectedParent, None)
+          override private[orchestration] def appendInferenceAt(
+              payloads: Seq[MessagePayload],
+              expectedParent: Option[MessageId],
+              inference: Option[InferenceMetadata]
           ): IO[YallmoError, Option[MessageId]] = gate.withPermit {
             (for {
               _ <- ensureOpen
               current <- active.get
               head <-
-                if current.lastOption.map(_.id) == expectedParent then appendLocked(payloads)
+                if current.lastOption.map(_.id) == expectedParent then appendLocked(payloads, inference)
                 else
                   for {
                     // Preserve actual stale execution under the parent it used; never attach it to a new context.
-                    batch <- allocate(payloads, expectedParent)
+                    batch <- allocate(payloads, expectedParent, inference)
                     _ <- journal.update(_ ++ batch)
                     _ <- audit.update(_ ++ batch)
                     _ <- queue.offer(Some(checkpoint(current, false)))
@@ -324,8 +336,11 @@ final class OrchestratorLive[-R] private[orchestration] (
         ) *>
           queue.offer(None) *> writer.join *> journal.get.zip(storedCount.get).flatMap { case (all, count) =>
             ZIO
-              .logWarning(s"$label submission has ${all.size - count} generated message(s) not stored")
-              .when(count < all.size)
+              .when(count < all.size) {
+                ZIO.logWarning(s"$label submission has ${all.size - count} generated message(s) not stored") *>
+                  // An earlier write can fail before the metadata-bearing message is even attempted.
+                  ZIO.foreachDiscard(all.drop(count))(message => InferenceMetadata.logUnstored(message.inference))
+              }
               .unit
           }
         turn <- (for {
@@ -369,13 +384,16 @@ final class OrchestratorLive[-R] private[orchestration] (
       scalamodeOverride: Option[ScalaExecutor]
   ): IO[YallmoError, Message] =
     catalog.validateAuthor(message.agentId, scalamodeOverride) *>
-      storage.putMessage(message).mapError(YallmoError.StorageFailed.apply)
+      storage
+        .putMessage(message)
+        .tapError(_ => InferenceMetadata.logUnstored(message.inference))
+        .mapError(YallmoError.StorageFailed.apply)
 
   private def isReasoning(message: Message): Boolean = message.payload.isInstanceOf[MessagePayload.Reasoning]
 
   private def replayMessages(originals: Chunk[Message]): Chunk[Message] =
     originals.foldLeft(Chunk.empty[Message]) { (chain, original) =>
-      chain :+ Message(original.data.copy(parentId = chain.lastOption.map(_.id)))
+      chain :+ Message(original.data.copy(parentId = chain.lastOption.map(_.id))).copy(inference = original.inference)
     }
 
   /** Complete independent exchanges only. Call IDs are unique throughout each validated chain. */
@@ -472,8 +490,12 @@ final class OrchestratorLive[-R] private[orchestration] (
       // All validation precedes the first put. A failed/interrupted put may leave a saved prefix, never a ref change.
       rewritten <- ZIO.foldLeft(source.drop(baseIndex + 1))(Chunk.empty[Message]) { (saved, original) =>
         val parent = saved.lastOption.map(_.id).orElse(onto)
-        val message = Message(original.data.copy(parentId = parent))
-        storage.putMessage(message).mapError(YallmoError.StorageFailed.apply).as(saved :+ message)
+        val message = Message(original.data.copy(parentId = parent)).copy(inference = original.inference)
+        storage
+          .putMessage(message)
+          .tapError(_ => InferenceMetadata.logUnstored(message.inference))
+          .mapError(YallmoError.StorageFailed.apply)
+          .as(saved :+ message)
       }
     } yield rewritten
 
@@ -491,9 +513,10 @@ final class OrchestratorLive[-R] private[orchestration] (
         .fail(YallmoError.InvalidMessage("Message id does not match data"))
         .unless(input.id == MessageId.from(input.data))
       _ <- catalog.getAgent(execution.agentId, scalamodeOverride)
-      accepted <- persistMessage(input)
+      // Incoming content is not authority to manufacture an inference record. Storage replay keeps trusted originals.
+      accepted <- persistMessage(input.copy(inference = None))
       _ <- ZIO.foreachDiscard(accepted.payload.blobIds.distinct)(id => readBlob(id, BlobUploadLimits.AwaitTimeout))
-      payload <- execution.invoke(accepted.payload)
+      output <- execution.invoke(accepted.payload)
       timestamp <- Clock.instant
       response <- persistMessage(
         Message(
@@ -501,9 +524,9 @@ final class OrchestratorLive[-R] private[orchestration] (
             execution.agentId,
             Some(accepted.id),
             timestamp,
-            payload
+            output.payload
           )
-        ),
+        ).copy(inference = output.inference),
         scalamodeOverride
       )
     } yield response)

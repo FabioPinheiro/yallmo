@@ -59,6 +59,7 @@ final class CoachAgent private (delegate: Agent[Any], fs: FsRead, notebook: Chun
             !prepared.tools.exists(_.name == call.name)
           case _ => false
         })
+        .tapError(_ => fmgp.yallmo.model.InferenceMetadata.logUnstored(response.inference))
     } yield response
 }
 

@@ -94,7 +94,8 @@ final class AgentCatalogSuite extends FunSuite {
         AgentTask("latest"),
         resolved.context,
         RunContext(
-          Seq(MessagePayload.User("old"), MessagePayload.Assistant("old answer"), MessagePayload.User("latest"))
+          Seq(MessagePayload.User("old"), MessagePayload.Assistant("old answer"), MessagePayload.User("latest")),
+          executionId = None
         )
       )
     } yield (adapter, cachedAdapter, direct, resolved, cached, answer, turn))
@@ -107,7 +108,7 @@ final class AgentCatalogSuite extends FunSuite {
     assertEquals(result._4.filesystem, None)
     assertEquals(result._4.context.functions.to(Seq), Seq.empty)
     assertEquals(result._4.context.skills.to(Seq), Seq.empty)
-    assertEquals(result._6, MessagePayload.Assistant("ECHO:   Olá 👋\n "))
+    assertEquals(result._6, InvocationOutput(MessagePayload.Assistant("ECHO:   Olá 👋\n ")))
     assertEquals(result._7.decision, AgentDecision.FinalAnswer("ECHO: latest"))
   }
 
@@ -142,7 +143,7 @@ final class AgentCatalogSuite extends FunSuite {
       } yield {
         assertEquals(resolved.context.functions.to(Seq), Seq.empty)
         assertEquals(resolved.functions.to(Seq), Seq.empty)
-        assert(result.contentStr.contains("ToolUnavailableToAgent"))
+        assert(result.payload.contentStr.contains("ToolUnavailableToAgent"))
         assertEquals(count, 0)
       }
     }
@@ -433,7 +434,10 @@ final class AgentCatalogSuite extends FunSuite {
           .next(
             AgentTask("Describe"),
             StaticContext("System"),
-            RunContext(Chunk(AudioAttachment(fmgp.yallmo.model.BlobId.fresh(), fmgp.yallmo.model.AudioFormat.Wav)))
+            RunContext(
+              Chunk(AudioAttachment(fmgp.yallmo.model.BlobId.fresh(), fmgp.yallmo.model.AudioFormat.Wav)),
+              executionId = None
+            )
           )
           .provideEnvironment(ZEnvironment[fmgp.yallmo.model.llm.LlmProvider](connection))
       case _ => ZIO.dieMessage("Expected OAI provider")
@@ -795,8 +799,10 @@ final class AgentCatalogSuite extends FunSuite {
       _ <- catalog.updateChatGptCredentials(chatId, credentials("new-login"))
       fresh <- catalog.resolve(eve)
       again <- catalog.resolve(eve)
-      _ <- old.program.next(AgentTask("old"), old.context, RunContext(Chunk(MessagePayload.User("old"))))
-      _ <- fresh.program.next(AgentTask("new"), fresh.context, RunContext(Chunk(MessagePayload.User("new"))))
+      _ <- old.program
+        .next(AgentTask("old"), old.context, RunContext(Chunk(MessagePayload.User("old")), executionId = None))
+      _ <- fresh.program
+        .next(AgentTask("new"), fresh.context, RunContext(Chunk(MessagePayload.User("new")), executionId = None))
       invalid <- catalog.updateChatGptCredentials(chatId, credentials("bad").copy(accessToken = "bad token")).either
       preserved <- catalog.resolve(eve)
       sent <- seen.get
@@ -1035,7 +1041,8 @@ final class AgentCatalogSuite extends FunSuite {
             fmgp.yallmo.tool
               .SkillLoaded(fmgp.yallmo.tool.FunctionCallId.unsafe("loaded"), Map(skill.ref -> skill.instructions))
           )
-        )
+        ),
+        executionId = None
       )
       call = ExternalFunctionCall(SkillsToolDefinition.SearchSkills, """{"query":"guidance"}""")
       _ <- old.functions
@@ -1049,7 +1056,7 @@ final class AgentCatalogSuite extends FunSuite {
         .find(_.definition.name == SkillsToolDefinition.SearchSkills)
         .get
         .execute(call)
-        .provideEnvironment(ZEnvironment(RunContext()))
+        .provideEnvironment(ZEnvironment(RunContext(executionId = None)))
       seen <- observed.get
     } yield {
       assert(cached eq old)

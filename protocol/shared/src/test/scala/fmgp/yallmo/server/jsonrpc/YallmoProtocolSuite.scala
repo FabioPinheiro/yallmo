@@ -39,6 +39,31 @@ final class YallmoProtocolSuite extends FunSuite {
   private val head = MessageId.unsafe("sha256:" + "a" * 64)
   private val blobId = BlobId.from("00000000-0000-0000-0000-000000000001").fold(fail(_), identity)
 
+  test("message event and snapshot projections retain normalized inference without private output") {
+    val metadata = InferenceMetadata(
+      RequestId.fresh,
+      ExecutionId.fresh,
+      Some(fmgp.yallmo.orchestration.config.ProviderId.unsafe("local")),
+      "fixture",
+      Some(ModelUsage(Some(24576L), Some(12288L), Some(500L)))
+    )
+    val message = Message(
+      MessageData(
+        agentId,
+        None,
+        Instant.EPOCH,
+        MessagePayload.Reasoning(None, ProviderContinuation(ProviderId.unsafe("dialect"), None, "PRIVATE_REASONING"))
+      )
+    )
+      .copy(inference = Some(metadata))
+    assertEquals(EventMessage.from(message).inference, Some(metadata))
+    val snapshot = MessageSnapshot.from(message)
+    assertEquals(snapshot.inference, Some(metadata))
+    assertEquals(snapshot.toJson.fromJson[MessageSnapshot], Right(snapshot))
+    assert(!snapshot.toJson.contains("PRIVATE_REASONING"))
+    assertEquals(snapshot.copy(inference = None).toJson.fromJson[MessageSnapshot].map(_.inference), Right(None))
+  }
+
   test("archive params require a boolean and revision and reject extra fields") {
     for archived <- List(true, false) do {
       val params = SessionsArchive.Params(sessionId, 7L, archived)

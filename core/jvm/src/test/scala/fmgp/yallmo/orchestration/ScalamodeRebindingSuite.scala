@@ -19,7 +19,7 @@ final class ScalamodeRebindingSuite extends FunSuite {
   private def run[A](effect: ZIO[fmgp.yallmo.orchestration.RunContext, Any, A]): A =
     Unsafe.unsafe { unsafe ?=>
       Runtime.default.unsafe
-        .run(effect.provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext())))
+        .run(effect.provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext(executionId = None))))
         .getOrThrowFiberFailure()
     }
   private val executor = new ScalaExecutor {

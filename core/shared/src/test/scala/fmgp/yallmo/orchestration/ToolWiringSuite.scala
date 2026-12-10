@@ -113,10 +113,11 @@ final class ToolWiringSuite extends FunSuite {
       } yield {
         assertEquals(stageCount, 1)
         assertEquals(loop, AgentResult(id, "replacement:probe"))
-        assertEquals(reply, MessagePayload.Assistant("done"))
+        assertEquals(reply, InvocationOutput(MessagePayload.Assistant("done")))
         assertEquals(advertised.get.tools, Chunk(replacement.functions.head.definition))
         assertEquals(advertised.get.toolGroups, Chunk(replacement.definition))
-        assertEquals(output.contentStr, "replacement:probe")
+        assertEquals(output.payload.contentStr, "replacement:probe")
+        assertEquals(output.inference, None)
         assertEquals(resolved.tools.map(_.definition), advertised.get.toolGroups)
       }
     }

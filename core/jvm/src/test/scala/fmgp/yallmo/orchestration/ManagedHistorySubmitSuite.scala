@@ -101,7 +101,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                   for {
                     _ <- captured.succeed(history)
                     fresh <- SystemOneHistoryDecision("jev-latest")
-                      .prepare(history) { active =>
+                      .prepare(history, current.executionId) { active =>
                         if scenario == "no-candidate" then None
                         else
                           active
@@ -119,6 +119,8 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                             )
                       }
                       .provideEnvironment(ZEnvironment[SOMProvider](advisor))
+                    _ <- ZIO.succeed(assertEquals(fresh.executionId, current.executionId))
+                    _ <- ZIO.succeed(assert(current.executionId.nonEmpty))
                     result <- native.nextManaged(task, context, fresh, history)
                   } yield result
               }
@@ -227,7 +229,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                 for {
                   _ <- captured.succeed(history)
                   _ <- SystemOneHistoryDecision("jev-latest")
-                    .prepare(gated)(active =>
+                    .prepare(gated, current.executionId)(active =>
                       Some((active(1).id, active.last.id, Some(active.head.id), "Drop a superseded temporary note."))
                     )
                     .provideEnvironment(ZEnvironment[SOMProvider](advisor))
@@ -319,7 +321,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                   active <- history.messages
                   _ <- before.set(active)
                   _ <- SystemOneHistoryDecision("jev-latest")
-                    .prepare(history)(active =>
+                    .prepare(history, current.executionId)(active =>
                       Some(
                         (
                           active(1).id,
@@ -582,7 +584,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                   if shape == "repeat" then history.rebase(next.head.id, next.last.id, Some(next.head.id)).unit
                   else ZIO.unit
                 _ <- history.append(Chunk(MessagePayload.Assistant("after")))
-              } yield AgentTurnResult(AgentResult(agentId, "after"), RunContext())
+              } yield AgentTurnResult(AgentResult(agentId, "after"), RunContext(executionId = None))
             }
             turn <- orchestrator.submit(sessionId, userId, AgentTask("prompt"), run)
             history <- captured.await
@@ -626,7 +628,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                 _ <- competitor.set(Some(external))
                 _ <- history.rebase(seed.messages.head.id, current.last.id, None)
                 _ <- history.append(Chunk(MessagePayload.Assistant("continued")))
-              } yield AgentTurnResult(AgentResult(agentId, "continued"), RunContext())
+              } yield AgentTurnResult(AgentResult(agentId, "continued"), RunContext(executionId = None))
             }
             turn <- orchestrator.submit(sessionId, userId, AgentTask("ours"), execution)
             history <- captured.await
@@ -679,7 +681,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
               fresh <- history.messages
               _ <- ZIO.succeed { assert(old.isFailure); assertEquals(fresh, copies) }
               _ <- history.append(Chunk(MessagePayload.Assistant("new")))
-            } yield AgentTurnResult(AgentResult(agentId, "new"), RunContext())
+            } yield AgentTurnResult(AgentResult(agentId, "new"), RunContext(executionId = None))
           }
           turn <- orchestrator.submit(sessionId, userId, AgentTask("prompt"), execution)
           history <- captured.await
@@ -794,7 +796,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                   _ <- pointerFailed.await.when(point.contains("pointer"))
                   _ <- fail.set(false)
                   _ <- history.append(Chunk(MessagePayload.Assistant("after")))
-                } yield AgentTurnResult(AgentResult(agentId, "after"), RunContext())
+                } yield AgentTurnResult(AgentResult(agentId, "after"), RunContext(executionId = None))
               }
               turn <- orchestrator.submit(sessionId, userId, AgentTask("prompt"), execution)
               history <- captured.await
@@ -953,7 +955,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                   assert(rejected.isFailure)
                   assertEquals(after, current)
                 }
-              } yield AgentTurnResult(AgentResult(agentId, "done"), RunContext())
+              } yield AgentTurnResult(AgentResult(agentId, "done"), RunContext(executionId = None))
             }
             _ <- orchestrator.submit(sessionId, userId, AgentTask("prompt"), execution)
             original <- originals.get
@@ -993,7 +995,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                 assert(rejected.causeOption.flatMap(_.failureOption).exists(_.isInstanceOf[YallmoError.InvalidMessage]))
                 assertEquals(after, current)
               }
-            } yield AgentTurnResult(AgentResult(agentId, "done"), RunContext())
+            } yield AgentTurnResult(AgentResult(agentId, "done"), RunContext(executionId = None))
           }
           turn <- orchestrator.submit(sessionId, userId, AgentTask("prompt"), execution)
           written <- writes.get
@@ -1040,7 +1042,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                   assertEquals(saved.messages, current)
                 }
                 _ <- failWrites.set(false)
-              } yield AgentTurnResult(AgentResult(agentId, "done"), RunContext())
+              } yield AgentTurnResult(AgentResult(agentId, "done"), RunContext(executionId = None))
             }
             // Keep prompt in selected range so the source-write failure follows a saved sanitized destination.
             seed <- orchestrator.append(sessionId, userId, Chunk(MessagePayload.User("seed")))
@@ -1127,7 +1129,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                     assert(!refreshed.exists(_.payload.isInstanceOf[MessagePayload.Reasoning]))
                     assertEquals(rewritten.size, if reasoningOnly then 0 else 5)
                   }
-                } yield AgentTurnResult(AgentResult(agentId, "done"), RunContext())
+                } yield AgentTurnResult(AgentResult(agentId, "done"), RunContext(executionId = None))
               }
               turn <- orchestrator.submit(sessionId, userId, AgentTask("prompt"), execution)
               history <- captured.await
@@ -1241,7 +1243,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                           _ <- retained.set(copies)
                           fresh <-
                             history.messages // Explicitly refresh/rebuild before next inference, in this submission.
-                        } yield RunContext(fresh.map(_.payload))
+                        } yield RunContext(fresh.map(_.payload), executionId = current.executionId)
                       else ZIO.succeed(current)
                     result <- native.next(task, context, refreshed)
                   } yield result
@@ -1268,6 +1270,8 @@ final class ManagedHistorySubmitSuite extends FunSuite {
             } yield {
               assertEquals(count, 3) // Failed attempt, successful retry, continued tool; rebase never executes tools.
               assertEquals(seen.size, 4)
+              assert(seen.forall(_.executionId.nonEmpty))
+              assertEquals(seen.map(_.executionId).distinct.size, 1)
               assert(seen(1).input.exists(_.contentStr.contains("first attempt failed")))
               val failurePair = original.filter(_.payload match {
                 case MessagePayload.ToolCall(call)     => call.id == FunctionCallId.unsafe("failed")
@@ -1327,7 +1331,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                 stopped
                   .set(error.isInstanceOf[YallmoError.InvalidAgentDecision])
                   .as(
-                    AgentTurnResult(AgentResult(agentId, "stopped"), RunContext())
+                    AgentTurnResult(AgentResult(agentId, "stopped"), RunContext(executionId = None))
                   )
               }
           }
@@ -1390,7 +1394,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                   assertEquals(unchanged, current)
                   assertEquals(copies, current.drop(1))
                 }
-              } yield AgentTurnResult(AgentResult(agentId, "done"), RunContext())
+              } yield AgentTurnResult(AgentResult(agentId, "done"), RunContext(executionId = None))
             }
             _ <- orchestrator.submit(sessionId, userId, AgentTask("prompt"), execution)
           } yield ()
@@ -1426,7 +1430,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                 assertEquals(active.dropRight(1), copies)
                 assertEquals(active.last.parentId, Some(copies.last.id))
               }
-            } yield AgentTurnResult(AgentResult(agentId, "done"), RunContext())
+            } yield AgentTurnResult(AgentResult(agentId, "done"), RunContext(executionId = None))
           }
           _ <- orchestrator.submit(sessionId, userId, AgentTask("prompt"), execution)
         } yield ()
@@ -1461,8 +1465,10 @@ final class ManagedHistorySubmitSuite extends FunSuite {
           active <- captured.await.flatMap(_.messages)
         } yield {
           assertEquals(count, 1)
-          val calls = active.collect { case Message(_, MessageData(_, _, _, MessagePayload.ToolCall(call))) => call.id }
-          val outputs = active.collect { case Message(_, MessageData(_, _, _, MessagePayload.ToolOutput(output))) =>
+          val calls = active.collect { case Message(_, MessageData(_, _, _, MessagePayload.ToolCall(call)), _) =>
+            call.id
+          }
+          val outputs = active.collect { case Message(_, MessageData(_, _, _, MessagePayload.ToolOutput(output)), _) =>
             output.callId
           }
           assertEquals(calls, outputs)
@@ -1616,7 +1622,10 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                 assertEquals(last, finalMessages.lastOption.map(_.id))
                 assertEquals(finalMessages.map(_.parentId), Chunk(None, first))
               }
-            } yield AgentTurnResult(AgentResult(agentId, "last"), RunContext(finalMessages.map(_.payload)))
+            } yield AgentTurnResult(
+              AgentResult(agentId, "last"),
+              RunContext(finalMessages.map(_.payload), executionId = None)
+            )
           }
           turn <- orchestrator.submit(sessionId, userId, AgentTask("prompt"), execution)
           history <- captured.await
@@ -1683,7 +1692,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
               }
               _ <- retained.set(original ++ firstActive ++ intermediate ++ secondActive)
               _ <- history.append(Chunk(MessagePayload.Assistant("after")))
-            } yield AgentTurnResult(AgentResult(agentId, "after"), RunContext())
+            } yield AgentTurnResult(AgentResult(agentId, "after"), RunContext(executionId = None))
           }
           turn <- orchestrator.submit(sessionId, userId, AgentTask("prompt"), execution)
           active <- captured.await.flatMap(_.messages)
@@ -1756,7 +1765,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
               private[orchestration] def run(task: AgentTask, history: ManagedHistory) =
                 history
                   .append(Chunk(MessagePayload.Assistant("only generated message")))
-                  .as(AgentTurnResult(AgentResult(agentId, "done"), RunContext()))
+                  .as(AgentTurnResult(AgentResult(agentId, "done"), RunContext(executionId = None)))
             }
             turn <- orchestrator.submit(sessionId, userId, AgentTask("final retry"), execution)
             attempts <- publicationAttempts.get
@@ -2088,7 +2097,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                     case "replaced" => Chunk(MessagePayload.User("replacement"))
                     case _          => active ++ active
                   }
-                } yield AgentTurnResult(AgentResult(agentId, "done"), RunContext(returned))
+                } yield AgentTurnResult(AgentResult(agentId, "done"), RunContext(returned, executionId = None))
             }
             result <- orchestrator.submit(sessionId, userId, AgentTask("accepted"), execution)
             stored <- storage.loadSession(sessionId)
@@ -2121,7 +2130,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                   task: AgentTask,
                   history: ManagedHistory
               ): IO[YallmoError, AgentTurnResult] = history.messages.flatMap { messages =>
-                val accepted = RunContext(messages.map(_.payload))
+                val accepted = RunContext(messages.map(_.payload), executionId = None)
                 val extended = accepted.append(MessagePayload.Assistant(task.prompt))
                 val invalidContext = invalid match {
                   case "truncated" => accepted

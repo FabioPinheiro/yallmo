@@ -10,6 +10,25 @@ import munit.FunSuite
 import zio.Chunk
 
 final class OAISuite extends FunSuite:
+  test("bad accounting does not reject valid output or leak host correlation into request JSON") {
+    for invalid <- List("9223372036854775808", "9007199254740992.1", "-1", "1e999") do {
+      val parsed = OAIChatCompletionsMapper.parseResponse(
+        s"""{"usage":{"prompt_tokens":$invalid,"completion_tokens":0},"choices":[{"message":{"content":"done"}}]}"""
+      )
+      assertEquals(parsed.map(_.content), Right(Some("done")), invalid)
+      assertEquals(parsed.map(_.usage), Right(Some(fmgp.yallmo.model.ModelUsage(outputTokens = Some(0L)))))
+    }
+    val plain = AgentTurnRequest("test", Chunk(MessagePayload.Instructions("System")))
+    val correlated = plain.copy(
+      executionId = Some(fmgp.yallmo.model.ExecutionId.fresh),
+      providerId = Some(fmgp.yallmo.orchestration.config.ProviderId.unsafe("local"))
+    )
+    assertEquals(
+      OAIChatCompletionsMapper.turnRequestBody("test", plain),
+      OAIChatCompletionsMapper.turnRequestBody("test", correlated)
+    )
+  }
+
   test("builds an OpenAI-compatible chat-completions request") {
     val tool = LlmTool[Any](
       LlmToolDefinition(
@@ -63,6 +82,7 @@ final class OAISuite extends FunSuite:
         |}""".stripMargin
     )
 
+    assertEquals(response.map(_.usage), Right(Some(fmgp.yallmo.model.ModelUsage(Some(8L), Some(2L), Some(3L)))))
     assertEquals(response.map(_.content), Right(Some("working")))
     assertEquals(response.map(_.responseId), Right(Some("chatcmpl-1")))
     assertEquals(

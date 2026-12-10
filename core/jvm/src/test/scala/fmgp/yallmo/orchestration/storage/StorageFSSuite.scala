@@ -186,7 +186,7 @@ final class StorageFSSuite extends FunSuite:
           store = new StorageStore {
             override def listMessages: UIO[Chunk[Message]] = delegate.listMessages
             override def get(id: MessageId): UIO[Option[DecodedArtifact]] = delegate.get(id)
-            override def put(value: MessageData): IO[YallmoError, StoredArtifact[MessageData]] =
+            override def put(value: Message): IO[YallmoError, StoredArtifact[MessageData]] =
               for {
                 stored <- delegate.put(value)
                 _ <- written.succeed(())
@@ -231,7 +231,7 @@ final class StorageFSSuite extends FunSuite:
             override def listMessages: UIO[Chunk[Message]] = delegate.listMessages
             override def get(id: MessageId): UIO[Option[DecodedArtifact]] =
               ZIO.checkInterruptible(status => reads.update(_ :+ status.isInterruptible)) *> delegate.get(id)
-            override def put(value: MessageData): IO[YallmoError, StoredArtifact[MessageData]] =
+            override def put(value: Message): IO[YallmoError, StoredArtifact[MessageData]] =
               ZIO.checkInterruptible(status => writes.update(_ :+ status.isInterruptible)) *> delegate.put(value)
           }
           lock <- Semaphore.make(1)
@@ -365,7 +365,7 @@ final class StorageFSSuite extends FunSuite:
           store = new StorageStore {
             def listMessages: UIO[Chunk[Message]] = delegate.listMessages
             def get(id: MessageId): UIO[Option[DecodedArtifact]] = delegate.get(id)
-            def put(value: MessageData): IO[YallmoError, StoredArtifact[MessageData]] =
+            def put(value: Message): IO[YallmoError, StoredArtifact[MessageData]] =
               delegate.put(value).tap(_ => written.succeed(()) *> release.await)
           }
           lock <- Semaphore.make(1)
@@ -419,7 +419,7 @@ final class StorageFSSuite extends FunSuite:
               first.getAndSet(false).flatMap { pause =>
                 (reading.succeed(()) *> release.await).when(pause) *> delegate.get(id)
               }
-            def put(value: MessageData): IO[YallmoError, StoredArtifact[MessageData]] = delegate.put(value)
+            def put(value: Message): IO[YallmoError, StoredArtifact[MessageData]] = delegate.put(value)
           }
           lock <- Semaphore.make(1)
           uploads <- BlobOpsUtils.registry

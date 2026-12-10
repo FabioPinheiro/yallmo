@@ -61,7 +61,7 @@ final class OrchestratorListingSuite extends FunSuite {
       run(for {
         storage <- StorageFS.open(root)
         objects <- StorageStore.open(root)
-        orphan <- objects.put(MessageData(author, None, Instant.EPOCH, MessagePayload.User("no session")))
+        orphan <- objects.put(Message(MessageData(author, None, Instant.EPOCH, MessagePayload.User("no session"))))
         blobId = BlobId.fresh()
         _ <- storage.putBlob(Blob(blobId, Chunk.empty))
         _ <- ZIO.attemptBlocking {

@@ -2,7 +2,14 @@ package fmgp.yallmo.orchestration
 
 import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 
-import fmgp.yallmo.tool.{FunctionCallId, FunctionKey, FunctionToolDefinition, ScalaModeResult, ToolDefinition}
+import fmgp.yallmo.tool.{
+  FunctionCall,
+  FunctionCallId,
+  FunctionKey,
+  FunctionToolDefinition,
+  ScalaModeResult,
+  ToolDefinition
+}
 
 import fmgp.yallmo.model.YallmoError
 import fmgp.yallmo.skill.{Skill, SkillContent, SkillRef}
@@ -33,16 +40,48 @@ final case class AgentResult(
     text: String
 )
 
-/** One completed agent turn: an optional textual assistant reply and its next decision.
+/** One completed turn's generated messages, in output order, and its next execution decision.
   *
-  * A provider may request function calls without producing text. In that case `assistant` is `None`; the calls are
-  * retained as [[MessagePayload.ToolCall]] messages rather than fabricating an empty assistant message.
+  * Native output is retained verbatim: text, reasoning and calls may interleave. Calls already present in output must
+  * match the decision exactly; decision-only agents instead let the runner materialize their calls after output.
+  * Inference belongs to the first generated message, once. No empty assistant is needed for call-only output.
   */
 final case class AgentTurn(
-    assistant: Option[MessagePayload.Assistant],
+    output: Seq[MessagePayload],
     decision: AgentDecision,
-    additionalMessages: Seq[MessagePayload] = Seq.empty
-)
+    inference: Option[InferenceMetadata] = None
+) {
+
+  /** Compatibility view for text-only callers, never used to reconstruct the transcript. */
+  def assistant: Option[MessagePayload.Assistant] = output.collectFirst { case text: MessagePayload.Assistant => text }
+
+  /** Validate native call/action correspondence before persistence or execution. Only decision-only calls are appended.
+    * Provider item IDs remain on original output calls; executable actions correlate by call ID, name and arguments.
+    */
+  def messagesWithCalls(calls: Chunk[FunctionCall]): Either[YallmoError, Seq[MessagePayload]] = {
+    val outputCalls = output.collect { case MessagePayload.ToolCall(call) => call }
+    val validIds = calls.forall(_.id.value.trim.nonEmpty) && calls.map(_.id).distinct.size == calls.size
+    val matching = outputCalls.map(_.copy(providerItemId = None)) == calls.map(_.copy(providerItemId = None))
+    if !validIds then Left(YallmoError.InvalidAgentDecision("Function call IDs must be non-blank and unique"))
+    else if outputCalls.nonEmpty && !matching then
+      Left(YallmoError.InvalidAgentDecision("Output function calls must match executable actions in order"))
+    else if outputCalls.nonEmpty then Right(output)
+    else Right(output ++ calls.map(MessagePayload.ToolCall.apply))
+  }
+}
+
+object AgentTurn {
+
+  /** Source compatibility for decision agents. The ordered output is the only stored representation. */
+  def apply(assistant: Option[MessagePayload.Assistant], decision: AgentDecision): AgentTurn =
+    new AgentTurn(assistant.toSeq, decision)
+
+  def apply(
+      assistant: Option[MessagePayload.Assistant],
+      decision: AgentDecision,
+      additionalMessages: Seq[MessagePayload]
+  ): AgentTurn = new AgentTurn(assistant.toSeq ++ additionalMessages, decision)
+}
 
 /** Compatibility output containing the terminal answer and a payload snapshot. Never reapplied to managed history. */
 final case class AgentTurnResult(

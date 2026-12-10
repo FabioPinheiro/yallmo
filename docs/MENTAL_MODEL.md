@@ -172,7 +172,7 @@ of crash transactions/exactly-once guarantees remain limitations.
 
 ## Opt-in System One history preparation (step 6)
 
-An agent program can call `SystemOneHistoryDecision.prepare(history)(select)` before delegating its managed turn.
+An agent program can call `SystemOneHistoryDecision.prepare(history, current.executionId)(select)` before delegating its managed turn.
 Trusted deterministic code selects existing active base/head/onto IDs and explicitly bounded, sanitized text evidence;
 a closed typed System One question may advise only Keep/Rebase, never arbitrary IDs or authorization. Invalid/uncertain
 answers or typed provider failures KEEP; cancellation and real rebase failures propagate. The captured source

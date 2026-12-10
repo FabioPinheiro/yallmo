@@ -15,6 +15,28 @@ final class MessageSuite extends FunSuite {
   private val expectedId = "sha256:cbcecc2b605fad64ba60f50e4b0e0bf1953d32543978e720a8cdbd236b4c0b44"
   private val messageJson = s"""{"id":"$expectedId","data":$dataJson}"""
 
+  test("inference survives Message and MessageMaybe JSON without changing hashes, data or parent links") {
+    val inference = InferenceMetadata(
+      RequestId.fresh,
+      ExecutionId.fresh,
+      Some(fmgp.yallmo.orchestration.config.ProviderId.unsafe("local")),
+      "test-model",
+      Some(ModelUsage(Some(24576L), Some(12288L), Some(500L)))
+    )
+    val accounted = message.copy(inference = Some(inference))
+    assertEquals(accounted.id, message.id)
+    assertEquals(accounted.data.toJson, dataJson)
+    assertEquals(accounted.toJson.fromJson[Message], Right(accounted))
+    val maybe: MessageMaybe = accounted
+    assertEquals(maybe.toJson, accounted.toJson)
+    assertEquals(maybe.toJson.fromJson[MessageMaybe], Right(maybe))
+    assertEquals(messageJson.fromJson[Message].map(_.inference), Right(None))
+    assertEquals(
+      ModelUsage(inputTokens = Some(0L)).toJson.fromJson[ModelUsage],
+      Right(ModelUsage(inputTokens = Some(0L)))
+    )
+  }
+
   test("message preserves the id/data wire shape and UTF-8 content address across platforms") {
     assertEquals(data.toJson, dataJson)
     assertEquals(MessageId.value(message.id), expectedId)

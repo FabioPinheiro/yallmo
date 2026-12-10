@@ -77,7 +77,7 @@ final class AgentRunnerSuite extends FunSuite:
           agent,
           AgentTask("What time is it?"),
           StaticContext[Any](systemPrompt = "Tool context", functions = Chunk(tool.definition)),
-          RunContext()
+          RunContext(executionId = None)
         )
         recordedCalls <- calls.get
       yield answer -> recordedCalls
@@ -131,7 +131,7 @@ final class AgentRunnerSuite extends FunSuite:
         .invoke(Message.ToolCall(call))
     }) { outputs =>
       assertEquals(
-        outputs,
+        outputs.map(_.payload),
         results.map(result =>
           Message.ToolOutput(
             ScalaModeOutput(
@@ -171,7 +171,8 @@ final class AgentRunnerSuite extends FunSuite:
         Message.ToolCall(FunctionCall(FunctionCallId.unsafe("scala-error"), FunctionKey.scalamode, arguments))
       )
     }) { outputs =>
-      outputs.foreach {
+      assert(outputs.forall(_.inference.isEmpty))
+      outputs.map(_.payload).foreach {
         case Message.ToolOutput(output: ScalaModeOutput) =>
           assert(output.result.isInstanceOf[ScalaModeResult.Executed])
           assertEquals(output.name, FunctionKey.scalamode)
@@ -180,8 +181,8 @@ final class AgentRunnerSuite extends FunSuite:
           assertEquals(output.logs, Seq.empty)
         case other => fail(s"Expected ScalaModeOutput, got $other")
       }
-      assert(outputs.head.contentStr.contains("CLI unavailable"))
-      assert(outputs.last.contentStr.contains("InvalidToolArguments"))
+      assert(outputs.head.payload.contentStr.contains("CLI unavailable"))
+      assert(outputs.last.payload.contentStr.contains("InvalidToolArguments"))
     }
   }
 
@@ -233,7 +234,7 @@ final class AgentRunnerSuite extends FunSuite:
               )
             )
           ),
-          RunContext()
+          RunContext(executionId = None)
         )
         executed <- executions.get
       yield run -> executed

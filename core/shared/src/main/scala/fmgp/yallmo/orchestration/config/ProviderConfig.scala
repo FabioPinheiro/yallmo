@@ -1,21 +1,6 @@
 package fmgp.yallmo.orchestration.config
 
-import zio.json.{JsonCodec, JsonFieldDecoder, JsonFieldEncoder, jsonDiscriminator, jsonHint}
-
-opaque type ProviderId = String
-
-object ProviderId {
-  def from(value: String): Either[String, ProviderId] =
-    Either.cond(value.trim.nonEmpty, value, "provider configuration id must not be blank")
-
-  def unsafe(value: String): ProviderId = value
-
-  def value(id: ProviderId): String = id
-
-  given JsonCodec[ProviderId] = JsonCodec.string.transformOrFail(from, value)
-  given JsonFieldEncoder[ProviderId] = JsonFieldEncoder.string.contramap(value)
-  given JsonFieldDecoder[ProviderId] = JsonFieldDecoder.string.mapOrFail(from)
-}
+import zio.json.{JsonCodec, jsonDiscriminator, jsonHint}
 
 /** A named connection/account configuration, shared independently of agent identity.
   *

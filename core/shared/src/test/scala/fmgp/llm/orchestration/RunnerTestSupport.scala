@@ -12,7 +12,7 @@ private[orchestration] object RunnerTestSupport {
         staticContext: StaticContext[R],
         budget: AgentBudget = AgentBudget.default
     ): ZIO[R, YallmoError, AgentResult] =
-      runWithContext(agent, task, staticContext, RunContext(), budget).map(_.result)
+      runWithContext(agent, task, staticContext, RunContext(executionId = None), budget).map(_.result)
 
     def runWithContext(
         agent: AgentInstance[R],
@@ -57,7 +57,9 @@ private[orchestration] object RunnerTestSupport {
             task,
             history
           )
-        transcript <- history.messages.map(messages => RunContext(messages.map(_.payload)))
+        transcript <- history.messages.map(messages =>
+          RunContext(messages.map(_.payload), executionId = turn.runContext.executionId)
+        )
         _ <- ZIO.dieMessage("Runner did not save its final transcript").unless(transcript == turn.runContext)
       } yield turn
   }

@@ -340,7 +340,7 @@ final class ConnectedReplApplicationSuite extends FunSuite {
       assertEquals(first.events, Chunk(ReplEvent.SnapshotDelta(Chunk(message, client.reply))))
       assertEquals(second.events, Chunk(ReplEvent.SnapshotDelta(Chunk(next))))
       assertEquals(second.state.sessionId, Some("one")); assertEquals(second.state.remoteHeadMessageId, Some(next.id))
-      assertEquals(second.state.runContext, RunContext())
+      assertEquals(second.state.runContext, RunContext(executionId = None))
       assert(help.events.toString.contains("/new")); assert(!help.events.toString.contains("/tools"))
     })
   }
@@ -380,7 +380,7 @@ final class ConnectedReplApplicationSuite extends FunSuite {
     } yield {
       assertEquals(failed.state.sessionId, Some("one"));
       assertEquals(failed.state.remoteHeadMessageId, Some(message.id))
-      assertEquals(failed.state.runContext, RunContext())
+      assertEquals(failed.state.runContext, RunContext(executionId = None))
       assertEquals(failed.events.head, ReplEvent.SnapshotTranscript(Chunk(message), Some("one")))
       assert(failed.events.last.toString.contains("prompt remains"));
       assert(!failed.events.toString.contains("PRIVATE"))
@@ -461,7 +461,8 @@ final class ConnectedReplApplicationSuite extends FunSuite {
       assert(history.state.remoteResetContinuation)
       assertEquals(client.turns.map(_._4), Vector.fill(2)(Some(client.reply.id)))
       assertEquals(client.turns.map(_._5), Vector(true, false))
-      assertEquals(submitted.state.continuationStart, 42); assertEquals(submitted.state.runContext, RunContext())
+      assertEquals(submitted.state.continuationStart, 42);
+      assertEquals(submitted.state.runContext, RunContext(executionId = None))
     })
   }
 

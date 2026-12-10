@@ -14,6 +14,7 @@ final class SystemOneHistoryDecisionSuite extends FunSuite {
     Message(MessageData(AgentId("user"), None, Instant.EPOCH, MessagePayload.User("seed")))
   )
   private val helper = SystemOneHistoryDecision("jev-latest")
+  private val executionId = ExecutionId.fresh
   private val evidence = "A temporary research note is superseded by the final summary."
 
   private final class History(calls: Ref[Int]) extends ManagedHistory {
@@ -74,13 +75,16 @@ final class SystemOneHistoryDecisionSuite extends FunSuite {
           requests <- Ref.make(Chunk.empty[String])
           provider = recording(requests, ZIO.succeed(result))
           fresh <- helper
-            .prepare(new History(calls))(messages => Some((messages.head.id, messages.last.id, None, evidence)))
+            .prepare(new History(calls), executionId = Some(executionId))(messages =>
+              Some((messages.head.id, messages.last.id, None, evidence))
+            )
             .provideEnvironment(ZEnvironment[SOMProvider](provider))
           count <- calls.get
           wire <- requests.get
         } yield {
           assertEquals(count, if expected then 1 else 0)
           assertEquals(fresh.messages, original.map(_.payload))
+          assertEquals(fresh.executionId, Some(executionId))
           assertEquals(wire.size, 1)
           val decoded = wire.head.fromJson[SystemOneRequest[Evidence]]
           assert(decoded.isRight, s"$decoded wire=${wire.head}")
@@ -106,7 +110,7 @@ final class SystemOneHistoryDecisionSuite extends FunSuite {
           requests <- Ref.make(Chunk.empty[String])
           provider = recording(requests, ZIO.dieMessage("Must not call System One"))
           fresh <- helper
-            .prepare(new History(calls)) { messages =>
+            .prepare(new History(calls), executionId = Some(executionId)) { messages =>
               val id = messages.head.id
               val missing = MessageId.unsafe("missing")
               scenario match {
@@ -123,6 +127,7 @@ final class SystemOneHistoryDecisionSuite extends FunSuite {
           assertEquals(seen, Chunk.empty)
           assertEquals(count, 0)
           assertEquals(fresh.messages, original.map(_.payload))
+          assertEquals(fresh.executionId, Some(executionId))
         }
       }
     }
@@ -139,12 +144,15 @@ final class SystemOneHistoryDecisionSuite extends FunSuite {
             else ZIO.fail(YallmoError.ProtocolFailure("SECRET provider error"))
           provider = recording(requests, failure)
           fresh <- helper
-            .prepare(new History(calls))(messages => Some((messages.head.id, messages.last.id, None, evidence)))
+            .prepare(new History(calls), executionId = Some(executionId))(messages =>
+              Some((messages.head.id, messages.last.id, None, evidence))
+            )
             .provideEnvironment(ZEnvironment[SOMProvider](provider))
           count <- calls.get
         } yield {
           assertEquals(count, 0)
           assertEquals(fresh.messages, original.map(_.payload))
+          assertEquals(fresh.executionId, Some(executionId))
         }
       }
     }
@@ -157,7 +165,7 @@ final class SystemOneHistoryDecisionSuite extends FunSuite {
           requests <- Ref.make(Chunk.empty[String])
           provider = recording(requests, ZIO.dieMessage("Must not call System One"))
           result <- SystemOneHistoryDecision("jev-latest", threshold)
-            .prepare(new History(calls))(_ => None)
+            .prepare(new History(calls), executionId = Some(executionId))(_ => None)
             .provideEnvironment(ZEnvironment[SOMProvider](provider))
             .exit
           seen <- requests.get
@@ -176,7 +184,9 @@ final class SystemOneHistoryDecisionSuite extends FunSuite {
         entered <- Promise.make[Nothing, Unit]
         provider = recording(requests, entered.succeed(()) *> ZIO.never)
         fiber <- helper
-          .prepare(new History(calls))(messages => Some((messages.head.id, messages.last.id, None, evidence)))
+          .prepare(new History(calls), executionId = Some(executionId))(messages =>
+            Some((messages.head.id, messages.last.id, None, evidence))
+          )
           .provideEnvironment(ZEnvironment[SOMProvider](provider))
           .fork
         _ <- entered.await

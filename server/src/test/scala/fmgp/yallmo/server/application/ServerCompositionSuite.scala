@@ -271,7 +271,7 @@ final class ServerCompositionSuite extends FunSuite {
           .execute(
             ExternalFunctionCall(ScalamodeToolDefinition.Execute, """{"code":"fs.readUtf8(\"note.txt\")"}""")
           )
-          .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext()))
+          .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext(executionId = None)))
       }
       narrowed <- runtime.resolve(partial)
       noScala <- runtime.resolve(disabled)

@@ -31,7 +31,7 @@ final class ScalamodeServiceSuite extends FunSuite {
   private def run[E, A](effect: ZIO[fmgp.yallmo.orchestration.RunContext, E, A]): A =
     Unsafe.unsafe { unsafe ?=>
       Runtime.default.unsafe
-        .run(effect.provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext())))
+        .run(effect.provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext(executionId = None))))
         .getOrThrowFiberFailure()
     }
 
@@ -875,7 +875,9 @@ final class ScalamodeServiceSuite extends FunSuite {
         outputs <- ZIO.foreachPar(List("session-A", "session-B"))(label =>
           rebound
             .execute(call("reads.readFile(\"allowed\")"))
-            .provideEnvironment(ZEnvironment(RunContext(Chunk(fmgp.yallmo.model.MessagePayload.User(label)))))
+            .provideEnvironment(
+              ZEnvironment(RunContext(Chunk(fmgp.yallmo.model.MessagePayload.User(label)), executionId = None))
+            )
         )
         count <- approvals.get
         nativeCount <- reads.get

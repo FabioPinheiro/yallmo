@@ -32,21 +32,24 @@ private[orchestration] final class StorageInMemory private (
         .sortBy(message => (message.timestamp.getEpochSecond, message.timestamp.getNano, MessageId.value(message.id)))
     }
 
-  override def putMessage(message: Message): IO[YallmoError, Message] =
+  override def putMessage(message: Message): IO[YallmoError, Message] = publication.withPermit {
     for {
       _ <- ZIO
         .fail(YallmoError.InvalidMessage("Message id does not match data"))
         .unless(message.id == MessageId.from(message.data))
       // Messages are append-only: a validated parent cannot disappear while publishing this child.
-      existing <- listMessages
+      existing <- standalone.get.map(_.values.toVector)
       _ <- ZIO
         .fail(YallmoError.InvalidMessage("Message parent is missing"))
         .unless(message.parentId.forall(parent => existing.exists(_.id == parent)))
       _ <- ZIO
         .fail(YallmoError.InvalidMessage("Conflicting message id"))
-        .when(existing.exists(stored => stored.id == message.id && stored != message))
-      _ <- standalone.update(_.updated(message.id, message))
-    } yield message
+        .when(existing.exists(stored => stored.id == message.id && stored.data != message.data))
+      canonical = existing.find(_.id == message.id).getOrElse(message)
+      _ <- InferenceMetadata.logUnstored(message.inference.filterNot(canonical.inference.contains))
+      _ <- standalone.update(_.updated(message.id, canonical))
+    } yield canonical
+  }
 
   override def listBlobIds: IO[YallmoError, Chunk[BlobId]] =
     blobs.get.map(values => Chunk.fromIterable(values.keys.toList.sortBy(_.value)))
@@ -138,20 +141,24 @@ private[orchestration] final class StorageInMemory private (
       messages: Seq[Message]
   ): IO[YallmoError, Session] =
     publication.withPermit(
-      (sessions
-        .modify { current =>
-          current.get(id).toRight(YallmoError.SessionNotFound(id)).flatMap { session =>
-            StoreageUtils.validateMessageBatch(id, expectedHead, session.messages.lastOption.map(_.id), messages).map {
-              _ =>
-                session.copy(messages = session.messages ++ messages)
-            }
-          } match
-            case Left(error)    => (Left(error), current)
-            case Right(updated) => (Right(updated), current.updated(id, updated))
-        }
-        .flatMap(ZIO.fromEither)
-        .tap(saved => standalone.update(_ ++ saved.messages.map(m => m.id -> m))))
-        .uninterruptible
+      (standalone.get.flatMap { inventory =>
+        sessions
+          .modify { current =>
+            current.get(id).toRight(YallmoError.SessionNotFound(id)).flatMap { session =>
+              StoreageUtils
+                .validateMessageBatch(id, expectedHead, session.messages.lastOption.map(_.id), messages)
+                .map { _ =>
+                  session.copy(messages = session.messages ++ messages.map(m => inventory.getOrElse(m.id, m)))
+                }
+            } match
+              case Left(error)    => (Left(error), current)
+              case Right(updated) => (Right(updated), current.updated(id, updated))
+          }
+          .flatMap(ZIO.fromEither)
+          .tap(saved =>
+            standalone.update(current => current ++ saved.messages.map(m => m.id -> current.getOrElse(m.id, m)))
+          )
+      }).uninterruptible
     )
 
   override def compareAndSetSessionHead(

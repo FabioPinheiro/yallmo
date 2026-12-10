@@ -100,7 +100,7 @@ final class ReplPromptPersistenceSuite extends FunSuite {
       val failed = run(app.submit(before, "fail"))
       assertEquals(
         failed.state,
-        before.copy(runContext = RunContext(first.state.runContext.messages :+ MessagePayload.User("fail")))
+        before.copy(runContext = first.state.runContext.append(MessagePayload.User("fail")))
       )
       assertEquals(Files.readAllLines(root.resolve("objects.jsonl")).size(), 3)
       assertEquals(

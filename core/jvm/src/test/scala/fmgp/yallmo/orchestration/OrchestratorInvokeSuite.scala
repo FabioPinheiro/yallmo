@@ -149,7 +149,7 @@ final class OrchestratorInvokeSuite extends FunSuite {
           manualResults <- ZIO.foreach(invalid)(live.invoke(_, execution, Some(executor)).either)
           unknown = new AgentInvocation[Any] {
             val agentId = AgentId("unknown")
-            def invoke(input: MessagePayload): IO[YallmoError, MessagePayload] = ZIO.never
+            def invoke(input: MessagePayload): IO[YallmoError, InvocationOutput] = ZIO.never
           }
           invalidAgent <- live.invoke(input, unknown).either
           invalidManualAgent <- live.invoke(input, unknown, Some(executor)).either
@@ -187,10 +187,10 @@ final class OrchestratorInvokeSuite extends FunSuite {
             val request = Message(input.data.copy(parentId = Some(parent.id), payload = payload))
             val recipient = new AgentInvocation[Any] {
               val agentId = assistant
-              def invoke(received: MessagePayload): IO[YallmoError, MessagePayload] =
+              def invoke(received: MessagePayload): IO[YallmoError, InvocationOutput] =
                 ZIO.succeed {
                   assertEquals(received, payload)
-                  received
+                  InvocationOutput(received)
                 }
             }
             live.invoke(request, recipient).map(result => (request, result))

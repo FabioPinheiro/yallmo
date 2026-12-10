@@ -64,10 +64,11 @@ final class ResolvedAgentSuite extends ZSuite {
         count <- calls.get
       } yield {
         assertEquals(invocation.agentId, id)
-        assertEquals(answer, MessagePayload.Assistant("cached"))
-        assert(invalid.contentStr.contains("InvalidToolArguments"))
-        assert(denied.contentStr.contains("ToolUnavailableToAgent"))
-        assertEquals(valid.contentStr, "ok")
+        assertEquals(answer, InvocationOutput(MessagePayload.Assistant("cached")))
+        assert(invalid.payload.contentStr.contains("InvalidToolArguments"))
+        assert(denied.payload.contentStr.contains("ToolUnavailableToAgent"))
+        assertEquals(valid.payload.contentStr, "ok")
+        assertEquals(valid.inference, None)
         assertEquals(count, 1)
       }
     }

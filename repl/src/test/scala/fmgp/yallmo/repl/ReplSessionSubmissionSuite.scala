@@ -133,7 +133,8 @@ final class ReplSessionSubmissionSuite extends ZSuite {
               assertEquals(available.functions, Chunk.empty)
               val continuation =
                 ProviderContinuation(ProviderId.unsafe("test"), None, s"continuation-${history.size}")
-              answer("ok").copy(additionalMessages = Chunk(MessagePayload.Reasoning(None, continuation)))
+              answer("ok")
+                .copy(output = Chunk(MessagePayload.Assistant("ok"), MessagePayload.Reasoning(None, continuation)))
             }
       }
       sessions = configuredSessions(
@@ -247,7 +248,12 @@ final class ReplSessionSubmissionSuite extends ZSuite {
               _ <- release.await
               _ <- history.rebase(initial(initial.size - 2).id, initial.last.id, None)
               rebuilt <- history.messages
-              turn <- native.nextManaged(task, context, RunContext(rebuilt.map(_.payload)), history)
+              turn <- native.nextManaged(
+                task,
+                context,
+                RunContext(rebuilt.map(_.payload), executionId = current.executionId),
+                history
+              )
             } yield turn
       }
       effects <- Ref.make(0)

@@ -51,7 +51,11 @@ Reasoning records sometimes appear after the final assistant reply in the web-ha
 - [ ] A agents shoud have the option to not store the messages. Like in the case of Transcriber-SherpaOnnx
 - [ ] Just one tasks each time ...? Why do I need to way for a replay?
 - [ ] ReadSkill - If we read the skill two two in a context it should log a warning
-- [ ] Handel error "OpenAI Codex returned HTTP 429" in mgp.yallmo.provider.openai.ChatGPTAgent.turn - (quota/billing limit) 
+- [ ] Handel error "OpenAI Codex returned HTTP 429" in mgp.yallmo.provider.openai.ChatGPTAgent.turn - (quota/billing limit)
+- [ ] In YallmoProtocol's MessageSnapshot loadedSkills: use Seq type instead of Chunk
+- [ ] rename fmgp.yallmo.orchestration.config.ProviderId to fmgp.yallmo.model.ProviderId
+- [ ] question InvocationOutput(payload: MessagePayload, inference: Option[InferenceMetadata] = None) be a more geral class for everyone in model?
+  - [ ] then in ManagedHistory merge appendAt appendInferenceAt
 
 ### REPL
 

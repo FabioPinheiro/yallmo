@@ -452,8 +452,9 @@ final class AgentCatalog[-R] private (
         for {
           provider <- singleProvider(definition, "OAI")
           agent <- provider match {
-            case connection: OAILlmProvider => ZIO.succeed(OAIAgent.make(id, connection))
-            case _                          => ZIO.fail(YallmoError.InvalidConfig("OAIAgent requires an OAI provider"))
+            case connection: OAILlmProvider =>
+              ZIO.succeed(OAIAgent.make(id, connection, definition.providerIds.headOption))
+            case _ => ZIO.fail(YallmoError.InvalidConfig("OAIAgent requires an OAI provider"))
           }
         } yield agent
       case "ChatGPTAgent" => // TODO make it type safe
@@ -467,7 +468,8 @@ final class AgentCatalog[-R] private (
                   connection,
                   scalaCodeExecutor = executor,
                   filesystem = filesystem.orElse(workspaceFilesystem),
-                  filesystemWrite = if filesystem.nonEmpty then filesystem else workspaceFilesystemWrite
+                  filesystemWrite = if filesystem.nonEmpty then filesystem else workspaceFilesystemWrite,
+                  providerId = definition.providerIds.headOption
                 )
               )
             case _ => ZIO.fail(YallmoError.InvalidConfig("ChatGPTAgent requires a ChatGPT provider"))
@@ -480,7 +482,8 @@ final class AgentCatalog[-R] private (
             case _                 => ZIO.fail(YallmoError.InvalidConfig("CoachAgent requires exactly one provider id"))
           }
           delegate <- provider match {
-            case connection: OAILlmProvider    => ZIO.succeed(OAIAgent.make(id, connection))
+            case connection: OAILlmProvider =>
+              ZIO.succeed(OAIAgent.make(id, connection, definition.providerIds.headOption))
             case connection: OpenAiCodexClient =>
               ZIO.succeed(
                 new ChatGPTAgent(
@@ -488,7 +491,8 @@ final class AgentCatalog[-R] private (
                   connection,
                   scalaCodeExecutor = executor,
                   filesystem = filesystem.orElse(workspaceFilesystem),
-                  filesystemWrite = if filesystem.nonEmpty then filesystem else workspaceFilesystemWrite
+                  filesystemWrite = if filesystem.nonEmpty then filesystem else workspaceFilesystemWrite,
+                  providerId = definition.providerIds.headOption
                 )
               )
             case _ => ZIO.fail(YallmoError.InvalidConfig("CoachAgent requires an OAI or ChatGPT provider"))

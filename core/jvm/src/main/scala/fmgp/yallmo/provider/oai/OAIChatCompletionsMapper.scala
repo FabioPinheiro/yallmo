@@ -180,7 +180,8 @@ private[oai] object OAIChatCompletionsMapper {
           functionCalls,
           content,
           choice.get("finish_reason").flatMap(_.strOpt),
-          root.get("id").flatMap(_.strOpt)
+          root.get("id").flatMap(_.strOpt),
+          fmgp.yallmo.provider.OpenAiUsage.chat(body).usage
         )
       }
       .toEither

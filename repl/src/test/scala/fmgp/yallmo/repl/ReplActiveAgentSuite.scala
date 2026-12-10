@@ -26,7 +26,9 @@ final class ReplActiveAgentSuite extends ZSuite {
         )
         val feedback = ReplActiveAgent.fromNative(profile, native)
         for {
-          _ <- native.bind[Any](client).next(AgentTask("test"), StaticContext[Any]("test"), RunContext())
+          _ <- native
+            .bind[Any](client)
+            .next(AgentTask("test"), StaticContext[Any]("test"), RunContext(executionId = None))
         } yield {
           assertEquals(feedback.agentId, "bob")
           assertEquals(feedback.provider, ProviderId.value(profile))

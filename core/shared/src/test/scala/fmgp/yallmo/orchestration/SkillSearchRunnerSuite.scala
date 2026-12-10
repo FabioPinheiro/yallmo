@@ -52,8 +52,8 @@ final class SkillSearchRunnerSuite extends ZSuite {
       )
       resolved = ResolvedAgent(program, context, Chunk(reader, tool), adapter, None, None, None)
       runner = new AgentRunner[Any](resolved.functions.map(f => f.definition.name -> f).toMap)
-      a <- runner.runWithContext(program, AgentTask("A"), context, RunContext())
-      b <- runner.runWithContext(program, AgentTask("B"), context, RunContext())
+      a <- runner.runWithContext(program, AgentTask("A"), context, RunContext(executionId = None))
+      b <- runner.runWithContext(program, AgentTask("B"), context, RunContext(executionId = None))
       direct <- AgentRunner.invocation(resolved).invoke(MessagePayload.ToolCall(search))
       observed <- seen.get
     } yield {
@@ -67,7 +67,7 @@ final class SkillSearchRunnerSuite extends ZSuite {
         assertEquals(outputs.count(_.isInstanceOf[FunctionGenericOutput]), 3)
       }
       assertEquals(
-        direct,
+        direct.payload,
         MessagePayload.ToolOutput(FunctionGenericOutput(search.id, search.name, """{"results":[],"truncated":false}"""))
       )
     }
@@ -108,7 +108,7 @@ final class SkillSearchRunnerSuite extends ZSuite {
         .find(_.definition.name == SkillsToolDefinition.SearchSkills)
         .get
         .execute(ExternalFunctionCall(SkillsToolDefinition.SearchSkills, """{"query":"hello"}"""))
-        .provideEnvironment(ZEnvironment(RunContext()))
+        .provideEnvironment(ZEnvironment(RunContext(executionId = None)))
     } yield {
       assert(denied.functions.isEmpty && denied.context.functions.isEmpty)
       assertEquals(output.text, """{"results":[],"truncated":false}""")
@@ -174,7 +174,7 @@ final class SkillSearchRunnerSuite extends ZSuite {
             .find(_.definition.name == SkillsToolDefinition.SearchSkills)
             .get
             .execute(ExternalFunctionCall(SkillsToolDefinition.SearchSkills, """{"query":"hello"}"""))
-            .provideEnvironment(ZEnvironment(RunContext()))
+            .provideEnvironment(ZEnvironment(RunContext(executionId = None)))
             .map { result =>
               assertEquals(result.text, """{"results":[],"truncated":false}""")
               tools

@@ -32,11 +32,11 @@ final class SessionSuite extends FunSuite {
     val first = MessagePayload.User("First")
     val second = MessagePayload.Assistant("Second")
     val last = MessagePayload.Instructions("System")
-    val context = RunContext(List(first)).append(second).appendAll(Vector(last))
+    val context = RunContext(List(first), executionId = None).append(second).appendAll(Vector(last))
     assertEquals(context.messages, List(first, second, last))
     val request = AgentTurnRequest("test-model", context.messages)
     assertEquals(request.validate, Right(request))
-    assertEquals(RunContext().appendAll(List(first, second)).messages, Vector(first, second))
+    assertEquals(RunContext(executionId = None).appendAll(List(first, second)).messages, Vector(first, second))
   }
 
   test("session info validates parent IDs when decoding persistence") {

@@ -51,7 +51,8 @@ object YallmoProtocol {
       blobIds: Chunk[BlobId],
       toolName: Option[FunctionKey] = None,
       executionEnvironment: Option[ScalaExecutionEnvironment] = None,
-      loadedSkills: Chunk[fmgp.yallmo.skill.SkillRef] = Chunk.empty
+      loadedSkills: Chunk[fmgp.yallmo.skill.SkillRef] = Chunk.empty,
+      inference: Option[fmgp.yallmo.model.InferenceMetadata] = None
   ) derives JsonCodec
 
   object MessageSnapshot {
@@ -65,7 +66,8 @@ object YallmoProtocol {
       message.blobIds,
       message.toolName,
       message.executionEnvironment,
-      message.loadedSkills
+      message.loadedSkills,
+      message.inference
     )
 
     def from(message: Message): MessageSnapshot = from(EventMessage.from(message))

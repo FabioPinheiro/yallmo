@@ -58,7 +58,7 @@ final class ConfiguredProgramSuite extends ZSuite {
       )
       bound = program.bind[Any](adapter, readBlob)
       configured <- bound.configuredContext(context)
-      turn <- bound.next(AgentTask("Review this"), context, RunContext(input))
+      turn <- bound.next(AgentTask("Review this"), context, RunContext(input, executionId = None))
       request <- requests.get.map(_.head)
       stored <- request.readBlob(blob.id)
     } yield {
@@ -93,7 +93,7 @@ final class ConfiguredProgramSuite extends ZSuite {
       policy = AgentCapabilities()
       bound = ProviderFreeAgentProgram(adapter, policy, readBlob)
       configured <- bound.configuredContext(context)
-      turn <- bound.next(AgentTask("Review this"), context, RunContext(input))
+      turn <- bound.next(AgentTask("Review this"), context, RunContext(input, executionId = None))
       request <- requests.get.map(_.head)
       stored <- request.readBlob(blob.id)
     } yield {
@@ -202,7 +202,7 @@ final class ConfiguredProgramSuite extends ZSuite {
           ZIO.succeed(AgentTurnResponse(output, LlmStopReason.Stop))
       }
       ProviderFreeAgentProgram(adapter, AgentCapabilities(), readBlob)
-        .next(AgentTask("Review this"), context, RunContext(input))
+        .next(AgentTask("Review this"), context, RunContext(input, executionId = None))
         .either
         .map(result =>
           assertEquals(

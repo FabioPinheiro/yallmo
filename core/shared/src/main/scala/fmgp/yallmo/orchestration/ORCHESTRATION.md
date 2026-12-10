@@ -38,7 +38,15 @@ flowchart TD
 ```
 
 A native tool-only response has no fabricated empty assistant message. Function-call requests and outputs retain their
-call IDs. Provider reasoning/continuations remain typed payloads, separate from visible assistant text.
+call IDs, provider item IDs, arguments and declaration order. `AgentTurn.output` is the single ordered sequence of
+newly generated messages: interleaved assistant text, reasoning/continuations and function calls are stored unchanged
+and rendered in that order on subsequent provider requests. Only `AgentResult.text` may combine assistant text.
+Inference metadata is attached once to the first generated/stored message, even when it is reasoning or a call;
+other response messages and function results have none. Existing histories are not rewritten.
+
+Before persistence/execution, output calls must match executable actions by ID, name, exact arguments and order,
+with unique non-blank IDs not already used in active history. The runner does not append native calls twice.
+Decision-only programs without output calls still get host-prepared calls appended after their generated output.
 
 ## Core contracts
 
@@ -54,9 +62,9 @@ trait AgentInstance[R] {
 }
 
 final case class AgentTurn(
-    assistant: Option[MessagePayload.Assistant],
+    output: Seq[MessagePayload],
     decision: AgentDecision,
-    additionalMessages: Chunk[MessagePayload] = Chunk.empty
+    inference: Option[InferenceMetadata] = None
 )
 
 enum AgentDecision {
@@ -69,6 +77,11 @@ enum LlmAction {
 }
 ```
 
+This is a deliberate source-level change: `output` replaces the partitioned `assistant`/`additionalMessages`
+case-class fields (including `copy`/pattern matching). A derived first-`assistant` view and legacy two/three-argument
+constructors remain for decision agents; they do not store a second representation. Invocation still produces one
+final-answer payload, not a multi-message native transcript.
+
 `AgentRunner.execution` builds an opaque handle for `Orchestrator.submit`, which supplies managed history and owns
 persistence. `AgentRunner.invocation` builds a single-message handle for `Orchestrator.invoke`, not a model/tool loop. A non-LLM program can propose these values directly for deterministic
 policies/tests; it need not construct a provider request.
@@ -79,7 +92,7 @@ policies/tests; it need not construct a provider request.
   `.functions` is the flat `FunctionToolDefinition` catalog; `.tools` contains `ToolDefinition`s exposing
   `name: ToolKey` and `functions: Set[FunctionToolDefinition]`.
   Each callable has a distinct `FunctionKey`. Tool-group and function allowlists are conjunctive.
-- `RunContext` contains ordered `MessagePayload` values, not persisted envelopes. Appends produce a new context.
+- `RunContext` contains ordered `MessagePayload` values, not persisted envelopes. Appends produce a new context while preserving execution identity. Construction requires an explicit `executionId`: `Some(existingId)` for execution, or `None` for contextless/idle snapshots; `messages` still defaults to `Vector.empty`.
 - Omitted capability allowlists inherit the application's catalog; explicit empty lists disable a category.
 - Native program and configured adapter restrictions intersect. Direct configured-adapter requests also filter tools.
 - The runner requires both an effective advertised definition and a registered implementation before execution.

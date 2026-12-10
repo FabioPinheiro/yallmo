@@ -67,6 +67,10 @@ private[orchestration] final class StorageEvents(base: Storage, updates: Orchest
   override def listSessions = base.listSessions
   override def loadSession(id: SessionId) = base.loadSession(id)
 
+  // Metadata is outside the content address; replay observations must retain the first stored envelope too.
+  private def canonicalMessage(message: Message, inventory: Seq[Message]): Message =
+    inventory.find(stored => stored.id == message.id && stored.data == message.data).getOrElse(message)
+
   override def putMessage(message: Message): IO[YallmoError, Message] =
     for {
       inventory <- base.listMessages
@@ -74,9 +78,10 @@ private[orchestration] final class StorageEvents(base: Storage, updates: Orchest
         .fail(YallmoError.InvalidMessage("Invalid immutable message"))
         .unless(
           message.id == MessageId.from(message.data) && message.parentId.forall(id => inventory.exists(_.id == id)) &&
-            !inventory.exists(stored => stored.id == message.id && stored != message)
+            !inventory.exists(stored => stored.id == message.id && stored.data != message.data)
         )
-      saved <- dispatch[Message](Chunk(message), None, _ => Chunk.empty)(base.putMessage(message))
+      canonical = canonicalMessage(message, inventory)
+      saved <- dispatch[Message](Chunk(canonical), None, _ => Chunk.empty)(base.putMessage(message))
     } yield saved
 
   override def createSession(id: SessionId, agentIds: Seq[AgentId]) = session(id)(base.createSession(id, agentIds))
@@ -118,7 +123,9 @@ private[orchestration] final class StorageEvents(base: Storage, updates: Orchest
       _ <- ZIO.fromEither(
         StoreageUtils.validateMessageBatch(id, expectedHead, previous.messages.lastOption.map(_.id), messages)
       )
-      saved <- dispatch[Session](messages, Some(id), saved => Chunk(saved), Some(previous.messages))(
+      inventory <- base.listMessages
+      canonical = messages.map(message => canonicalMessage(message, inventory))
+      saved <- dispatch[Session](canonical, Some(id), saved => Chunk(saved), Some(previous.messages))(
         base.putMessagesAndUpdateSession(id, expectedHead, messages)
       )
     } yield saved

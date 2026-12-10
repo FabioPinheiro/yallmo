@@ -1,6 +1,6 @@
 package fmgp.yallmo.orchestration.storage
 
-import fmgp.yallmo.model.{Message, MessageData, MessageId}
+import fmgp.yallmo.model.{Message, MessageData, MessageId, InferenceMetadata}
 import fmgp.yallmo.model.YallmoError
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
@@ -18,7 +18,7 @@ import zio.*
 private[storage] trait StorageStore {
   def listMessages: UIO[Chunk[Message]]
   def get(id: MessageId): UIO[Option[DecodedArtifact]]
-  def put(value: MessageData): IO[YallmoError, StoredArtifact[MessageData]]
+  def put(message: Message): IO[YallmoError, StoredArtifact[MessageData]]
 }
 
 private[storage] object StorageStore {
@@ -38,28 +38,31 @@ private[storage] object StorageStore {
         Chunk
           .fromIterable(values.values)
           .map { case DecodedArtifact.Msg(stored) =>
-            Message(stored.id, stored.value)
+            Message(stored.id, stored.value, stored.inference)
           }
           .sortBy(message => (message.timestamp.getEpochSecond, message.timestamp.getNano, MessageId.value(message.id)))
       }
 
     override def get(id: MessageId): UIO[Option[DecodedArtifact]] = index.get.map(_.get(id))
 
-    override def put(value: MessageData): IO[YallmoError, StoredArtifact[MessageData]] = {
-      val stored = CanonicalArtifactHash.store(value)
+    override def put(message: Message): IO[YallmoError, StoredArtifact[MessageData]] = {
+      val stored = CanonicalArtifactHash.store(message.data).copy(inference = message.inference)
       withWriterChannel(root) { channel =>
         for {
           loaded <- load(root)
           _ <- validateInsert(loaded, DecodedArtifact.Msg(stored))
           _ <- loaded.get(stored.id) match
-            case Some(_) => index.set(loaded)
-            case None    =>
+            case Some(DecodedArtifact.Msg(existing)) =>
+              index.set(loaded) *> InferenceMetadata.logUnstored(
+                stored.inference.filterNot(existing.inference.contains)
+              )
+            case None =>
               for {
                 line <- ZIO.fromEither(StorageJson.envelopeJson(DecodedArtifact.Msg(stored)).left.map(invalid))
                 _ <- appendLine(channel, line, objectsPath(root))
                 _ <- index.set(loaded.updated(stored.id, DecodedArtifact.Msg(stored)))
               } yield ()
-        } yield stored
+        } yield loaded.get(stored.id).map { case DecodedArtifact.Msg(existing) => existing }.getOrElse(stored)
       }
     }
   }
@@ -107,7 +110,7 @@ private[storage] object StorageStore {
                     case Right(_) =>
                       validateInsert(index, artifact)
                         .mapError(error => YallmoError.StorageFailure(s"$location: ${error.getMessage}", error))
-                        .as(index.updated(artifact.id, artifact))
+                        .as(if index.contains(artifact.id) then index else index.updated(artifact.id, artifact))
                 }
         }
       }
@@ -117,9 +120,12 @@ private[storage] object StorageStore {
       artifact: DecodedArtifact
   ): IO[YallmoError, Unit] =
     index.get(artifact.id) match
-      case Some(existing) if existing == artifact => ZIO.unit
-      case Some(_)                                => ZIO.fail(invalid(s"conflicting object ${artifact.id}"))
-      case None                                   =>
+      case Some(DecodedArtifact.Msg(existing)) if (artifact match {
+            case DecodedArtifact.Msg(stored) => existing.value == stored.value
+          }) =>
+        ZIO.unit
+      case Some(_) => ZIO.fail(invalid(s"conflicting object ${artifact.id}"))
+      case None    =>
         artifact match
           case DecodedArtifact.Msg(stored) =>
             ZIO

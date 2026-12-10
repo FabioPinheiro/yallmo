@@ -11,6 +11,7 @@ Current behavior belongs in the user and architecture guides, not historical tas
 
 | Plan | Disposition |
 | --- | --- |
+| [OpenAI usage persistence and cache UI](OPENAI_USAGE_IMPLEMENTATION_PLAN.md) | Phase 1 implemented. [Behavior/UI reference](OPENAI_PROMPT_CACHE_AND_USAGE.md). |
 | [Scalamode backend parity](tools/SCALAMODE-BACKEND-PARITY-PLAN.md) | Implemented in working tree; independent code-level review accepted after transport-ordering fixes. Minimum-Node and opt-in production-route tests passed. Deployment/manual acceptance, complete selected-agent runtime matrix and broad-core SDLC failures remain open. |
 | [Debug by message ID](transcriber/DEBUG_BY_MESSAGE_ID_PLAN.md) | Future work. `/debug message <hash>` is not implemented; connected `/debug request` is a different delivered feature. |
 | [MCP / UTCP architecture and roadmap](tools/MCP_UTCP_IMPLEMENTATION_PLAN.md) | Reviewed proposal; MCP Streamable HTTP only (no stdio), restricted UTCP HTTP/JSON, optional MCP publication later. UTCP-backed MCP integration is an explicit implementation choice, not universal compatibility. No implementation yet. |

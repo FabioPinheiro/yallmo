@@ -1,18 +1,23 @@
 package fmgp.yallmo.orchestration.storage
 
-import fmgp.yallmo.model.{MessageData, MessageId}
+import fmgp.yallmo.model.{MessageData, MessageId, InferenceMetadata}
 import zio.json.*
 import zio.json.ast
 
 /** Message JSONL contains references, not blob content. */
 private[storage] object StorageJson {
-  private final case class RawEnvelope(id: String, kind: String, value: ast.Json) derives JsonCodec
+  private final case class RawEnvelope(
+      id: String,
+      kind: String,
+      value: ast.Json,
+      inference: Option[InferenceMetadata] = None
+  ) derives JsonCodec
 
   def envelopeJson(artifact: DecodedArtifact): Either[String, String] =
     artifact match
       case DecodedArtifact.Msg(stored) =>
         stored.value.toJson.fromJson[ast.Json].left.map(_.toString).map { value =>
-          RawEnvelope(MessageId.value(stored.id), ArtifactKind.Msg.value, value).toJson
+          RawEnvelope(MessageId.value(stored.id), ArtifactKind.Msg.value, value, stored.inference).toJson
         }
 
   def decodeEnvelope(json: String): Either[String, DecodedArtifact] =
@@ -44,6 +49,6 @@ private[storage] object StorageJson {
               .map(_ =>
                 s"message ${MessageId.value(id)}: invalid message data; check agentId, parentId, timestamp and payload schema"
               )
-              .map(value => DecodedArtifact.Msg(StoredArtifact(id, value)))
+              .map(value => DecodedArtifact.Msg(StoredArtifact(id, value, envelope.inference)))
     } yield artifact
 }

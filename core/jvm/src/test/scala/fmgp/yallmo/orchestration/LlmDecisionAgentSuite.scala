@@ -26,7 +26,10 @@ final class LlmDecisionAgentSuite extends FunSuite {
     val rendering = LlmDecisionAgent.renderTask(
       AgentTask("Continue"),
       StaticContext[Any]("System"),
-      RunContext(Chunk(MessagePayload.User("Before"), audio, MessagePayload.Assistant("After"), audio))
+      RunContext(
+        Chunk(MessagePayload.User("Before"), audio, MessagePayload.Assistant("After"), audio),
+        executionId = None
+      )
     )
     assert(logs.isEmpty)
     val prompt = run {
@@ -75,7 +78,7 @@ final class LlmDecisionAgentSuite extends FunSuite {
       LlmDecisionAgent.renderPrompt(
         AgentTask("Continue"),
         context,
-        RunContext(Chunk(MessagePayload.User("Hello"), MessagePayload.Assistant("Hi"))),
+        RunContext(Chunk(MessagePayload.User("Hello"), MessagePayload.Assistant("Hi")), executionId = None),
         codec
       )
     }
@@ -115,7 +118,8 @@ final class LlmDecisionAgentSuite extends FunSuite {
     test(s"$label decision catalog adds neither wrapper nor duplicate task advertisement") {
       val available = StaticContext[Any]("System", skills = skills)
       val context = policy.resolve(AgentId("decision"), available).toOption.get
-      val prompt = run(LlmDecisionAgent.renderPrompt(AgentTask("Continue"), context, RunContext(), codec))
+      val prompt =
+        run(LlmDecisionAgent.renderPrompt(AgentTask("Continue"), context, RunContext(executionId = None), codec))
       assertEquals(prompt.systemInstruction, "System\n\nDecide")
       assertEquals(prompt.prompt, "Task: Continue")
     }

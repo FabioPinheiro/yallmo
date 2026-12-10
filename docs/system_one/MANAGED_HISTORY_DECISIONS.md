@@ -28,7 +28,7 @@ val program = new AgentInstance[SOMProvider] {
   override def nextManaged(task: AgentTask, context: StaticContext[SOMProvider],
       current: RunContext, history: ManagedHistory) =
     for {
-      fresh <- advisor.prepare(history) { active =>
+      fresh <- advisor.prepare(history, current.executionId) { active =>
         val noteIndex = active.indexWhere(_.payload match {
           case MessagePayload.Context("temporary-research", _) => true
           case _ => false
@@ -76,7 +76,8 @@ real range/object errors propagate, and the delegate is not called on failure.
   External session-pointer changes do not invalidate immutable source/rebase:
   independent publication conflicts still log ERROR, preserving the competing head.
 - Return a fresh canonical `RunContext` and refresh the runner's program fence via
-  `history.messages`. Pass it **and the same history capability** to the delegate's
+  `history.messages`. The required `executionId` argument retains `current.executionId` across refresh/rebase;
+  it is not recovered from historical message metadata. Pass it **and the same history capability** to the delegate's
   `nextManaged`; do not reuse the incoming snapshot or append advisory messages.
   Ordinary author/capability/action checks, async checkpointing and submission
   lifetime remain unchanged.

@@ -89,24 +89,24 @@ final case class NativeFunctionAgent[R <: Agent[Any]](
         skills = context.skills,
         toolGroups = context.tools,
         parallelToolCalls = parallelToolCalls,
-        options = options
+        options = options,
+        executionId = runContext.executionId
       )
       send(policy.filterRequest(request))
         .mapError(error => YallmoError.AgentExecutionFailed(id, error.getMessage, error))
         .flatMap { response =>
           val toolCalls = response.output.collect { case MessagePayload.ToolCall(call) => call }
           val text = response.output.collect { case MessagePayload.Assistant(value) => value }.mkString
-          val assistant = Option.when(text.nonEmpty)(MessagePayload.Assistant(text))
           if toolCalls.nonEmpty then
             ZIO.succeed(
               AgentTurn(
-                assistant,
+                response.output,
                 AgentDecision.Actions(
                   toolCalls.map(call =>
                     LlmAction.CallExternalFunction(ExternalFunctionCall(call.name, call.argumentsJson, Some(call.id)))
                   )
                 ),
-                NativeFunctionAgent.reasoningMessages(response.output)
+                response.inference
               )
             )
           else
@@ -115,11 +115,12 @@ final case class NativeFunctionAgent[R <: Agent[Any]](
               .orElseFail(
                 YallmoError.InvalidAgentDecision("provider returned neither final text nor function calls")
               )
+              .tapError(_ => InferenceMetadata.logUnstored(response.inference))
               .map(text =>
                 AgentTurn(
-                  Some(MessagePayload.Assistant(text)),
+                  response.output,
                   AgentDecision.FinalAnswer(text),
-                  NativeFunctionAgent.reasoningMessages(response.output)
+                  response.inference
                 )
               )
         }
@@ -145,6 +146,4 @@ object NativeFunctionAgent {
       case _: MessagePayload.Instructions  => Chunk.empty
     } :+ MessagePayload.Instructions(instructions(staticContext))
 
-  private[orchestration] def reasoningMessages(output: Chunk[MessagePayload]): Chunk[MessagePayload] =
-    output.collect { case reasoning: MessagePayload.Reasoning => reasoning }
 }

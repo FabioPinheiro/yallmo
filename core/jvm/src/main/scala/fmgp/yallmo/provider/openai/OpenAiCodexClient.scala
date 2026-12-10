@@ -133,12 +133,13 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
   /** Completes a provider-native wire request without accepting or returning agent turn types. */
   private[openai] def complete(
       body: ujson.Obj,
-      turnId: String
+      turnId: String,
+      inference: Option[fmgp.yallmo.model.InferenceMetadata] = None
   ): IO[YallmoError, OpenAiCodexResponse] =
     (for {
       credentials <- auth.validCredentials
       account <- requestAccountId(credentials)
-      response <- completeAuthenticated(credentials.accessToken, account, body, turnId)
+      response <- completeAuthenticated(credentials.accessToken, account, body, turnId, inference)
     } yield response).mapError(YallmoError.fromThrowable)
 
   /** Only the exact public sentinel pair bypasses JWT decoding; ordinary credentials retain account validation. */
@@ -150,7 +151,8 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
       accessToken: String,
       accountId: Option[String],
       body: ujson.Obj,
-      turnId: String
+      turnId: String,
+      inference: Option[fmgp.yallmo.model.InferenceMetadata] = None
   ): Task[OpenAiCodexResponse] = {
     val request = Request
       .post(CodexResponsesUrl, Body.fromString(ujson.write(body)))
@@ -175,15 +177,19 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
               responseBody,
               Seq(accessToken) ++ accountId.toSeq
             )
-          if response.status.isSuccess then
-            ZIO
-              .fromEither(parseSseResponseDetailed(responseBody))
-              .tapError(capture)
-              .mapError(_ => YallmoError.ProtocolFailure("Invalid or failed OpenAI Codex response stream"))
-          else {
-            val message = s"OpenAI Codex returned HTTP ${response.status.code}"
-            capture(message) *> ZIO.fail(YallmoError.HttpFailure(message))
-          }
+          val accounting = fmgp.yallmo.provider.OpenAiUsage.sse(responseBody)
+          accounting.logDiagnostics *> (if response.status.isSuccess then
+                                          ZIO
+                                            .fromEither(parseSseResponseDetailed(responseBody))
+                                            .tapError(capture)
+                                            .mapError(_ =>
+                                              YallmoError
+                                                .ProtocolFailure("Invalid or failed OpenAI Codex response stream")
+                                            )
+                                        else {
+                                          val message = s"OpenAI Codex returned HTTP ${response.status.code}"
+                                          capture(message) *> ZIO.fail(YallmoError.HttpFailure(message))
+                                        }).tapError(_ => accounting.logUnstored(inference))
         }
       }
       .timeoutFail(YallmoError.HttpFailure("OpenAI Codex request timed out"))(RequestTimeout)
@@ -362,7 +368,7 @@ object OpenAiCodexClient {
             items.values.toVector
         }
         terminal("output") = ujson.Arr.from(output)
-        decodeResponse(terminal)
+        decodeResponse(terminal).copy(usage = fmgp.yallmo.provider.OpenAiUsage.sse(body).usage)
       }
       .toEither
       .left
@@ -370,7 +376,11 @@ object OpenAiCodexClient {
   }
 
   private[openai] def parseResponse(body: String): Either[String, OpenAiCodexResponse] =
-    scala.util.Try(decodeResponse(ujson.read(body))).toEither.left.map(_ => "Invalid or failed OpenAI Codex response")
+    scala.util
+      .Try(decodeResponse(ujson.read(body)).copy(usage = fmgp.yallmo.provider.OpenAiUsage.responses(body).usage))
+      .toEither
+      .left
+      .map(_ => "Invalid or failed OpenAI Codex response")
 
   private def decodeResponse(value: ujson.Value): OpenAiCodexResponse = {
     val root = value.obj
@@ -450,5 +460,6 @@ private[openai] final case class OpenAiCodexResponse(
     functionCalls: Vector[OpenAiCodexFunctionCall],
     text: Option[String],
     responseId: Option[String] = None,
-    status: Option[String] = None
+    status: Option[String] = None,
+    usage: Option[fmgp.yallmo.model.ModelUsage] = None
 )

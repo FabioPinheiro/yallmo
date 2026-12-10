@@ -15,7 +15,7 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
   private def run[A](effect: Task[A]): A =
     Unsafe.unsafe { unsafe ?=>
       Runtime.default.unsafe
-        .run(effect.provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext())))
+        .run(effect.provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext(executionId = None))))
         .getOrThrowFiberFailure()
     }
 
@@ -517,7 +517,7 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
         hello = tools.head.functions.head
         result <- hello
           .execute(ExternalFunctionCall(hello.definition.name, """{"code":"hello.helloWorld"}"""))
-          .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext()))
+          .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext(executionId = None)))
         compositionCount <- compositions.get
         afterUtility <- calls.get
         turn <- injected.turn(

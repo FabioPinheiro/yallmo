@@ -12,6 +12,22 @@ import java.nio.charset.StandardCharsets
 import java.util.Base64
 import scala.compiletime.testing.typeCheckErrors
 final class OpenAiCodexSuite extends FunSuite:
+  test("terminal usage is retained once without changing incomplete output or provider request bodies") {
+    val terminal =
+      """data: {"type":"response.incomplete","response":{"status":"incomplete","usage":{"input_tokens":24576,"input_tokens_details":{"cached_tokens":12288},"output_tokens":500},"output":[{"type":"function_call","call_id":"call-1","name":"clock","arguments":"{}"}]}}
+      |
+      |""".stripMargin
+    val parsed = OpenAiCodexClient.parseSseResponse(terminal + terminal)
+    assertEquals(parsed.map(_.usage), Right(Some(fmgp.yallmo.model.ModelUsage(Some(24576L), Some(12288L), Some(500L)))))
+    assertEquals(parsed.map(_.functionCalls.size), Right(1))
+    val plain = AgentTurnRequest("test", Chunk(MessagePayload.Instructions("System")))
+    val correlated = plain.copy(
+      executionId = Some(fmgp.yallmo.model.ExecutionId.fresh),
+      providerId = Some(fmgp.yallmo.orchestration.config.ProviderId.unsafe("account"))
+    )
+    assertEquals(OpenAiCodexTurnMapper.requestBody(plain), OpenAiCodexTurnMapper.requestBody(correlated))
+  }
+
   test("provider connections are not agents and expose no turn method") {
     val noTurn = typeCheckErrors("""
       def call(

@@ -2,7 +2,7 @@ package fmgp.yallmo.orchestration
 
 import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 
-import fmgp.yallmo.model.{AgentId, BlobId, Message, MessageId, MessagePayload}
+import fmgp.yallmo.model.{AgentId, BlobId, Message, InferenceMetadata, MessageId, MessagePayload}
 import fmgp.yallmo.tool.FunctionKey
 import java.time.Instant
 import zio.Chunk
@@ -55,7 +55,8 @@ final case class EventMessage(
     blobIds: Chunk[BlobId],
     toolName: Option[FunctionKey],
     executionEnvironment: Option[ScalaExecutionEnvironment] = None,
-    loadedSkills: Chunk[fmgp.yallmo.skill.SkillRef] = Chunk.empty
+    loadedSkills: Chunk[fmgp.yallmo.skill.SkillRef] = Chunk.empty,
+    inference: Option[InferenceMetadata] = None
 )
 
 object EventMessage {
@@ -80,7 +81,8 @@ object EventMessage {
       case MessagePayload.ToolOutput(loaded: fmgp.yallmo.tool.SkillLoaded) =>
         Chunk.fromIterable(loaded.skills.keys.toVector.sortBy(_.value))
       case _ => Chunk.empty
-    }
+    },
+    message.inference
   )
 }
 

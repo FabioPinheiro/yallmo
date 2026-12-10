@@ -83,8 +83,9 @@ final class AgentRunner[R](
   ): AgentInvocation[R] =
     new AgentInvocation[R] {
       override val agentId: AgentId = agent.id
-      override private[orchestration] def invoke(input: MessagePayload): ZIO[R, YallmoError, MessagePayload] =
+      override private[orchestration] def invoke(input: MessagePayload): ZIO[R, YallmoError, InvocationOutput] =
         (for {
+          executionId <- ZIO.succeed(ExecutionId.fresh)
           _ <- ZIO.fromEither(budget.validate)
           _ <- ZIO
             .fail(YallmoError.InvalidMessage("Backend-selected execution requires an explicit Scalamode ToolCall"))
@@ -98,8 +99,14 @@ final class AgentRunner[R](
                 _ <- ZIO.fromEither(call.validate.left.map(YallmoError.InvalidMessage.apply))
                 context <- if resolved then ZIO.succeed(staticContext) else agent.configuredContext(staticContext)
                 executable = ReadSkillTool.executableContext(context, functions.values)
-                result <- executeAction(agent, call, executable, RunContext(Chunk(input)), scalamodeExecutor)
-              } yield result
+                result <- executeAction(
+                  agent,
+                  call,
+                  executable,
+                  RunContext(Chunk(input), executionId = Some(executionId)),
+                  scalamodeExecutor
+                )
+              } yield InvocationOutput(result)
             case _: MessagePayload.Reasoning =>
               ZIO.fail(
                 YallmoError.InvalidMessage("Provider continuations are server-owned; submit a Context summary instead")
@@ -108,15 +115,15 @@ final class AgentRunner[R](
               for {
                 context <- if resolved then ZIO.succeed(staticContext) else agent.configuredContext(staticContext)
                 executable = ReadSkillTool.executableContext(context, functions.values)
-                turn <- agent.next(AgentTask(input.contentStr), executable, RunContext(Chunk(input)))
-                result <- turn.decision match {
+                turn <- agent.next(AgentTask(input.contentStr), executable, RunContext(Chunk(input), Some(executionId)))
+                result <- (turn.decision match {
                   case AgentDecision.FinalAnswer(text) if text.trim.nonEmpty =>
-                    ZIO.succeed(MessagePayload.Assistant(text))
+                    ZIO.succeed(InvocationOutput(MessagePayload.Assistant(text), turn.inference))
                   case AgentDecision.FinalAnswer(_) =>
                     ZIO.fail(YallmoError.InvalidAgentDecision("Agent invocation must return a non-blank answer"))
                   case AgentDecision.Actions(_) =>
                     ZIO.fail(YallmoError.InvalidAgentDecision("Agent actions require Orchestrator.submit"))
-                }
+                }).tapError(_ => InferenceMetadata.logUnstored(turn.inference))
               } yield result
           }
         } yield result).timeoutFail(YallmoError.AgentTimedOut(budget.timeout))(budget.timeout)
@@ -138,6 +145,7 @@ final class AgentRunner[R](
             for
               effectiveContext <-
                 if resolved then ZIO.succeed(staticContext) else agent.configuredContext(staticContext)
+              executionId <- ZIO.succeed(ExecutionId.fresh)
               turnCount <- Ref.make(0)
               actionCount <- Ref.make(0)
               agentRun <- runLoop(
@@ -147,7 +155,8 @@ final class AgentRunner[R](
                 budget,
                 turnCount,
                 actionCount,
-                history
+                history,
+                executionId
               )
             yield agentRun
           }
@@ -167,13 +176,14 @@ final class AgentRunner[R](
       budget: AgentBudget,
       turnCount: Ref[Int],
       actionCount: Ref[Int],
-      history: ManagedHistory
+      history: ManagedHistory,
+      executionId: ExecutionId
   ): ZIO[R, YallmoError, AgentTurnResult] =
     for
       turn <- turnCount.updateAndGet(_ + 1)
       _ <- ZIO.fail(YallmoError.TurnLimitExceeded(budget.maxTurns)).when(turn > budget.maxTurns)
       original <- history.snapshot
-      snapshot = RunContext(original.map(_.payload))
+      snapshot = RunContext(original.map(_.payload), Some(executionId))
       initialHead = original.lastOption.map(_.id)
       work <- Ref.make(initialHead)
       // Only explicit reads by THIS program refresh its work fence; tools retain their own fence.
@@ -196,22 +206,49 @@ final class AgentRunner[R](
       _ <- checkHead(history, initialHead)
       agentTurn <- agent.nextManaged(task, staticContext, snapshot, view)
       fence <- work.get
-      generated = Chunk.fromIterable(agentTurn.assistant) ++ agentTurn.additionalMessages
       result <- agentTurn.decision match
         case AgentDecision.FinalAnswer(text) =>
           for
-            _ <- history.appendAt(generated, fence)
-            finalSnapshot <- history.messages.map(messages => RunContext(messages.map(_.payload)))
+            generated <- ZIO
+              .fromEither(agentTurn.messagesWithCalls(Chunk.empty))
+              .tapError(_ => InferenceMetadata.logUnstored(agentTurn.inference))
+            _ <- history.appendInferenceAt(generated, fence, agentTurn.inference)
+            finalSnapshot <- history.messages.map(messages =>
+              RunContext(messages.map(_.payload), executionId = Some(executionId))
+            )
           yield AgentTurnResult(AgentResult(agent.id, text), finalSnapshot)
         case AgentDecision.Actions(actions) =>
           if actions.isEmpty then ZIO.fail(YallmoError.EmptyActionBatch(agent.id))
           else
             for
               preparedActions <- prepareActions(actions)
-              calls = preparedActions.map(MessagePayload.ToolCall.apply)
-              actionHead <- history.appendAt(generated ++ calls, fence)
-              _ <- executeActions(agent, preparedActions, staticContext, budget, actionCount, history, actionHead)
-              result <- runLoop(agent, task, staticContext, budget, turnCount, actionCount, history)
+              generated <- ZIO
+                .fromEither(agentTurn.messagesWithCalls(preparedActions))
+                .tapError(_ => InferenceMetadata.logUnstored(agentTurn.inference))
+              current <- history.snapshot
+              _ <- ZIO
+                .fail(YallmoError.InvalidAgentDecision("Function call ID already exists in history"))
+                .when(current.exists(_.payload match {
+                  case MessagePayload.ToolCall(call) => preparedActions.exists(_.id == call.id)
+                  case _                             => false
+                }))
+                .tapError(_ => InferenceMetadata.logUnstored(agentTurn.inference))
+              actionHead <- history.appendInferenceAt(
+                generated,
+                fence,
+                agentTurn.inference
+              )
+              _ <- executeActions(
+                agent,
+                preparedActions,
+                staticContext,
+                budget,
+                actionCount,
+                history,
+                actionHead,
+                executionId
+              )
+              result <- runLoop(agent, task, staticContext, budget, turnCount, actionCount, history, executionId)
             yield result
     yield result
 
@@ -231,7 +268,8 @@ final class AgentRunner[R](
       budget: AgentBudget,
       actionCount: Ref[Int],
       history: ManagedHistory,
-      expectedHead: Option[MessageId]
+      expectedHead: Option[MessageId],
+      executionId: ExecutionId
   ): ZIO[R, YallmoError, Unit] =
     ZIO
       .foldLeft(actions)(expectedHead) { (head, action) =>
@@ -240,7 +278,12 @@ final class AgentRunner[R](
           count <- actionCount.updateAndGet(_ + 1)
           _ <- ZIO.fail(YallmoError.ActionLimitExceeded(budget.maxActions)).when(count > budget.maxActions)
           current <- history.snapshot
-          message <- executeAction(agent, action, staticContext, RunContext(current.map(_.payload)))
+          message <- executeAction(
+            agent,
+            action,
+            staticContext,
+            RunContext(current.map(_.payload), executionId = Some(executionId))
+          )
           // Advance only from our own atomic append; stale completed work keeps its original parent.
           next <- history.appendAt(Chunk(message), head)
         yield next

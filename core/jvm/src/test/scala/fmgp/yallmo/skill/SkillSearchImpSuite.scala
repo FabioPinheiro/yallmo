@@ -23,7 +23,8 @@ final class SkillSearchImpSuite extends ZSuite {
     val context = RunContext(
       refs.toVector.map(ref =>
         MessagePayload.ToolOutput(SkillLoaded(FunctionCallId.unsafe("load"), Map(ref -> SkillContent("loaded"))))
-      )
+      ),
+      executionId = None
     )
     tool
       .execute(call)
@@ -135,7 +136,7 @@ final class SkillSearchImpSuite extends ZSuite {
       output <- imp
         .tool(catalog)
         .execute(call.copy(argumentsJson = """{"query":"main","limit":2}"""))
-        .provideEnvironment(ZEnvironment(RunContext()))
+        .provideEnvironment(ZEnvironment(RunContext(executionId = None)))
       result <- ZIO.fromEither(output.text.fromJson[SkillSearchResult])
     } yield {
       assert(output.text.length > 16384)

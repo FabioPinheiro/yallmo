@@ -23,7 +23,8 @@ final class ChatGPTAgent(
     toolWiring: ToolWiring = tools => ZIO.succeed(tools),
     scalaCodeExecutor: ScalaExecutor = ScalaCodeExecutors.make(),
     filesystem: Option[FsRead] = None,
-    filesystemWrite: Option[FsWrite] = None
+    filesystemWrite: Option[FsWrite] = None,
+    providerId: Option[fmgp.yallmo.orchestration.config.ProviderId] = None
 ) extends Agent[Any] {
   override def toolWirings(tools: Seq[AgentTool[RunContext]]): IO[YallmoError, Seq[AgentTool[RunContext]]] =
     for {
@@ -39,10 +40,21 @@ final class ChatGPTAgent(
       _ <- ZIO.logInfo(
         s"Calling OpenAI Codex model=${request.model} turnId=$turnId inputItems=${request.input.size} tools=${request.tools.map(_.name).mkString("[", ",", "]")}"
       )
-      response <- provider.complete(body, turnId)
-      turn <- ZIO.fromEither(OpenAiCodexTurnMapper.response(response).left.map(YallmoError.ProtocolFailure.apply))
+      inference = fmgp.yallmo.model.InferenceMetadata(
+        fmgp.yallmo.model.RequestId.fresh,
+        request.executionId.getOrElse(fmgp.yallmo.model.ExecutionId.fresh),
+        providerId.orElse(request.providerId),
+        request.model,
+        None
+      )
+      response <- provider.complete(body, turnId, Some(inference))
+      metadata = Some(inference.copy(usage = response.usage))
+      turn <- ZIO
+        .fromEither(OpenAiCodexTurnMapper.response(response).left.map(YallmoError.ProtocolFailure.apply))
+        .tapError(_ => fmgp.yallmo.model.InferenceMetadata.logUnstored(metadata))
+      accounted = turn.copy(inference = metadata)
       _ <- LlmProviderPayloadDebug.captureResponse(turnId, "OpenAI Codex", request.model, turn)
-    } yield turn)
+    } yield accounted)
       .tapBoth(
         error =>
           ZIO.logError(

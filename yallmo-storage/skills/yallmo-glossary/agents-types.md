@@ -66,7 +66,9 @@
 - Prepares native input from conversation payloads and effective instructions, tools and skill metadata.
 - Calls a bound agent adapter with the selected model and generation settings.
 - Converts returned function calls into requested runner actions, or non-blank assistant text into a final answer.
-- Preserves reasoning continuations; the runner validates/executes actions and enforces the run budget.
+- Retains the complete native response as one ordered `AgentTurn.output` sequence, including interleaved assistant text, reasoning continuations and calls; stored messages and subsequent model history keep that order. Existing histories are not rewritten.
+- The first generated/stored message owns optional inference metadata once; other response messages and function results have none.
+- The runner validates output/action correspondence before execution, materializes only decision-only calls, and enforces authorization and budgets. Single-message invocation remains a final-answer contract.
 
 ## LlmDecisionAgent
 

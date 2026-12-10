@@ -54,7 +54,7 @@ final class ReadSkillActivationSuite extends ZSuite {
       }
       program = NativeFunctionAgent[Agent[Any]](id, "model", capabilities = policyA).bind[Any](provider)
       result <- new AgentRunner[Any](Map(reader.definition.name -> reader))
-        .runWithContext(program, AgentTask("use a"), context, RunContext())
+        .runWithContext(program, AgentTask("use a"), context, RunContext(executionId = None))
       seen <- requests.get
     } yield {
       assertEquals(seen.size, 3)
@@ -116,14 +116,14 @@ final class ReadSkillActivationSuite extends ZSuite {
       )
       permitted <- wiredA.functions.head
         .execute(ExternalFunctionCall(reader.definition.name, call("a").argumentsJson))
-        .provideEnvironment(ZEnvironment(RunContext()))
+        .provideEnvironment(ZEnvironment(RunContext(executionId = None)))
       denied <- wiredA.functions.head
         .execute(ExternalFunctionCall(reader.definition.name, call("b", true).argumentsJson))
-        .provideEnvironment(ZEnvironment(RunContext()))
+        .provideEnvironment(ZEnvironment(RunContext(executionId = None)))
         .either
       independent <- wiredB.functions.head
         .execute(ExternalFunctionCall(reader.definition.name, call("a").argumentsJson))
-        .provideEnvironment(ZEnvironment(RunContext()))
+        .provideEnvironment(ZEnvironment(RunContext(executionId = None)))
         .either
       adapter = new Agent[Any] {
         val id = ReadSkillActivationSuite.this.id
@@ -140,9 +140,9 @@ final class ReadSkillActivationSuite extends ZSuite {
       assert(permitted.text.contains("MAIN A"))
       assertEquals(denied, Left(YallmoError.UnknownSkill("b")))
       assertEquals(independent, Left(YallmoError.UnknownSkill("a")))
-      assert(deniedInvoke.contentStr.contains("UnknownSkill"))
-      assert(!deniedInvoke.contentStr.contains("SECTION B"))
-      assert(invalidInvoke.contentStr.contains("InvalidToolArguments"))
+      assert(deniedInvoke.payload.contentStr.contains("UnknownSkill"))
+      assert(!deniedInvoke.payload.contentStr.contains("SECTION B"))
+      assert(invalidInvoke.payload.contentStr.contains("InvalidToolArguments"))
     }
   }
 
@@ -273,8 +273,8 @@ final class ReadSkillActivationSuite extends ZSuite {
         assert(!wired.context.tools.exists(_.functions.exists(_.name == SkillsToolDefinition.ReadSkill)))
         assertEquals(wired.context.skills, context.skills)
         for output <- Seq(main, section) do {
-          assert(output.contentStr.contains("ToolUnavailableToAgent"))
-          assert(!output.contentStr.contains("MAIN A") && !output.contentStr.contains("SECTION A"))
+          assert(output.payload.contentStr.contains("ToolUnavailableToAgent"))
+          assert(!output.payload.contentStr.contains("MAIN A") && !output.payload.contentStr.contains("SECTION A"))
         }
         for prompt <- Seq(
             request.modelInput.map(_.contentStr).mkString,
@@ -312,13 +312,13 @@ final class ReadSkillActivationSuite extends ZSuite {
       installed = wired.functions.find(_.definition.name == SkillsToolDefinition.ReadSkill).get
       main <- installed
         .execute(ExternalFunctionCall(reader.definition.name, call("a").argumentsJson))
-        .provideEnvironment(ZEnvironment(RunContext()))
+        .provideEnvironment(ZEnvironment(RunContext(executionId = None)))
       section <- installed
         .execute(ExternalFunctionCall(reader.definition.name, call("a", true).argumentsJson))
-        .provideEnvironment(ZEnvironment(RunContext()))
+        .provideEnvironment(ZEnvironment(RunContext(executionId = None)))
       denied <- installed
         .execute(ExternalFunctionCall(reader.definition.name, call("b", true).argumentsJson))
-        .provideEnvironment(ZEnvironment(RunContext()))
+        .provideEnvironment(ZEnvironment(RunContext(executionId = None)))
         .either
     } yield {
       assertEquals(wired.context.functions, Chunk(reader.definition))
@@ -386,7 +386,7 @@ final class ReadSkillActivationSuite extends ZSuite {
               .find(_.definition.name == reader.definition.name)
               .get
               .execute(ExternalFunctionCall(reader.definition.name, call("b", true).argumentsJson))
-              .provideEnvironment(ZEnvironment(RunContext()))
+              .provideEnvironment(ZEnvironment(RunContext(executionId = None)))
               .either
             _ <- checked.set(result == Left(YallmoError.UnknownSkill("b")))
           } yield tools,

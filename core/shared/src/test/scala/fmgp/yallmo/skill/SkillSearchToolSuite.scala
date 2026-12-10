@@ -12,7 +12,8 @@ final class SkillSearchToolSuite extends ZSuite {
   private val call = ExternalFunctionCall(SkillsToolDefinition.SearchSkills, """{"query":"hello"}""")
   private val main = SkillSearchHit("guide", chunkId = "1", score = 0.8, excerpt = "main")
   private def loaded(ref: SkillRef) = RunContext(
-    Chunk(MessagePayload.ToolOutput(SkillLoaded(FunctionCallId.unsafe("load"), Map(ref -> SkillContent("loaded")))))
+    Chunk(MessagePayload.ToolOutput(SkillLoaded(FunctionCallId.unsafe("load"), Map(ref -> SkillContent("loaded"))))),
+    executionId = None
   )
 
   testZ("invalid calls do zero backend work; empty/disabled/non-Markdown corpus does no inference") {
@@ -21,7 +22,11 @@ final class SkillSearchToolSuite extends ZSuite {
       query: SkillSearchTool.Query = (_, _, _) => calls.update(_ + 1).as(SkillSearchResult.empty)
       tool = SkillSearchTool(Seq(skill), query)
       invalid <- ZIO.foreach(List("{}", " " * 8193, """{"query":"x","limit":null}""", """{"query":"x","extra":4}"""))(
-        raw => tool.execute(call.copy(argumentsJson = raw)).provideEnvironment(ZEnvironment(RunContext())).either
+        raw =>
+          tool
+            .execute(call.copy(argumentsJson = raw))
+            .provideEnvironment(ZEnvironment(RunContext(executionId = None)))
+            .either
       )
       empty <- ZIO.foreach(
         List(
@@ -29,7 +34,9 @@ final class SkillSearchToolSuite extends ZSuite {
           Seq(skill.copy(disableModelInvocation = true)),
           Seq(skill.copy(instructions = SkillContent(""), sections = Map("asset.txt" -> SkillContent("not Markdown"))))
         )
-      )(catalog => SkillSearchTool(catalog, query).execute(call).provideEnvironment(ZEnvironment(RunContext())))
+      )(catalog =>
+        SkillSearchTool(catalog, query).execute(call).provideEnvironment(ZEnvironment(RunContext(executionId = None)))
+      )
       count <- calls.get
     } yield {
       assert(invalid.forall(_.left.exists(_.isInstanceOf[YallmoError.InvalidToolArguments])))
@@ -48,11 +55,11 @@ final class SkillSearchToolSuite extends ZSuite {
       _ <- tool.execute(call).provideEnvironment(ZEnvironment(loaded(SkillRef(skill.name, Some("a.md")))))
       _ <- tool
         .execute(call.copy(argumentsJson = """{"query":" trimmed ","limit":10}"""))
-        .provideEnvironment(ZEnvironment(RunContext()))
+        .provideEnvironment(ZEnvironment(RunContext(executionId = None)))
       changed <- tool
         .narrow(Seq(skill.copy(instructions = SkillContent("other"))))
         .execute(call)
-        .provideEnvironment(ZEnvironment(RunContext()))
+        .provideEnvironment(ZEnvironment(RunContext(executionId = None)))
       calls <- seen.get
     } yield {
       assertEquals(calls.map(_._2), Vector(Set(skill.ref), Set(SkillRef("guide", Some("a.md"))), Set.empty))
@@ -73,7 +80,7 @@ final class SkillSearchToolSuite extends ZSuite {
       results <- ZIO.foreach(bad)(hit =>
         SkillSearchTool(Seq(skill), (_, _, _) => ZIO.succeed(SkillSearchResult(Chunk(hit))))
           .execute(call)
-          .provideEnvironment(ZEnvironment(RunContext()))
+          .provideEnvironment(ZEnvironment(RunContext(executionId = None)))
           .either
       )
       failed <- SkillSearchTool(
@@ -81,11 +88,11 @@ final class SkillSearchToolSuite extends ZSuite {
         (_, _, _) => ZIO.fail(YallmoError.InvalidConfig("/private/model query secret"))
       )
         .execute(call)
-        .provideEnvironment(ZEnvironment(RunContext()))
+        .provideEnvironment(ZEnvironment(RunContext(executionId = None)))
         .either
       interrupted <- SkillSearchTool(Seq(skill), (_, _, _) => ZIO.interrupt)
         .execute(call)
-        .provideEnvironment(ZEnvironment(RunContext()))
+        .provideEnvironment(ZEnvironment(RunContext(executionId = None)))
         .exit
     } yield {
       assert(results.forall(_.isLeft))

@@ -25,7 +25,7 @@ import fmgp.yallmo.orchestration.{AgentResult, RunContext, StaticContext}
   *   client-only reset intent for the next remote turn; never a provider continuation or local history offset
   */
 final case class ReplState(
-    runContext: RunContext = RunContext(),
+    runContext: RunContext = RunContext(executionId = None),
     logLevel: LogLevel = LogLevel.Warning,
     sessionId: Option[String] = None,
     lastProviderRequest: Option[Path] = None,
@@ -40,7 +40,7 @@ final case class ReplState(
   def withSession(session: Session): ReplState =
     copy(
       sessionId = Some(session.id.value),
-      runContext = RunContext(session.messages.map(_.payload))
+      runContext = RunContext(session.messages.map(_.payload), executionId = None)
     )
 }
 

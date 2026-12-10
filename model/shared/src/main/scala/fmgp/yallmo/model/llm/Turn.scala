@@ -1,9 +1,10 @@
 package fmgp.yallmo.model.llm
 
-import fmgp.yallmo.model.{Blob, BlobId, MessagePayload, YallmoError}
+import fmgp.yallmo.model.{Blob, BlobId, MessagePayload, YallmoError, ExecutionId, InferenceMetadata}
 import fmgp.yallmo.tool.{FunctionToolDefinition, SkillsToolDefinition}
 import fmgp.yallmo.skill.Skill
 import zio.*
+import fmgp.yallmo.orchestration.config.ProviderId
 import fmgp.yallmo.tool.ToolDefinition
 
 /** Provider-neutral stop reason for a completed model turn. */
@@ -33,7 +34,10 @@ final case class AgentTurnRequest(
     // Host-only membership catalog, never projected into provider JSON.
     toolGroups: Chunk[ToolDefinition] = Chunk.empty,
     // Host-only catalog; never serialize Skill objects. Only metadata is projected after all policy filtering.
-    skills: Seq[Skill] = Seq.empty
+    skills: Seq[Skill] = Seq.empty,
+    // Host-only correlation, never projected into provider JSON or retained by cached adapters as current state.
+    executionId: Option[ExecutionId] = None,
+    providerId: Option[ProviderId] = None
 ) {
 
   /** Pure final-input projection. Raw input stays catalog-free, so filtering/validation never duplicates guidance. */
@@ -72,5 +76,6 @@ final case class AgentTurnRequest(
 final case class AgentTurnResponse(
     output: Chunk[MessagePayload],
     stopReason: LlmStopReason,
-    responseId: Option[String] = None
+    responseId: Option[String] = None,
+    inference: Option[InferenceMetadata] = None
 )

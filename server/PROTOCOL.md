@@ -254,7 +254,8 @@ for correlation. Wire close reasons remain sanitized; diagnostics never include 
 This is an intentional shared-contract migration, not transparent compatibility: `MessageSnapshot.content` and
 `EventMessage.content` are now optional. **Omitted/None means not delivered; Some("") means a loaded empty body;
 Some(text) always means the complete public body.** Chunks are never partial `MessageSnapshot.content` values.
-Persisted `Message`/`MessageData`, content addresses, hashes and raw `agents.invoke` envelopes have not changed.
+That content-projection migration did not change `MessageData`, content addresses or hashes. Native-response accounting
+now adds optional outer `Message.inference` and snapshot `inference` fields, described below; old envelopes remain readable.
 Public header projection happens before event queues retain or account for observations, without generating a body
 string merely to discard it. Snapshot-bearing session/history/list and branch execution replies also contain headers.
 
@@ -387,8 +388,17 @@ Collections encode as arrays. Protocol-local codecs do not alter storage formats
 - `SessionSummary = {id: SessionId, messageCount: Long, agentIds: [AgentId], meta?: SessionMetadata, info?: SessionInfo}`. Inventory includes the same optional metadata and description as session snapshots; legacy records may omit them.
 - `SubmitTarget = {kind: "new", name?: SessionId} | {kind: "existing", sessionId: SessionId}`. The target is mandatory; legacy top-level `sessionId` is rejected. `expectedHead` is valid only for existing targets.
 - `AgentTask = {prompt: String}`; `AgentResult = {agentId: AgentId, text: String}`.
-- `Message = {id: MessageId, data: {agentId: AgentId, parentId?: MessageId, timestamp: String, payload: MessagePayload}}`.
+- `Message = {id: MessageId, data: {agentId: AgentId, parentId?: MessageId, timestamp: String, payload: MessagePayload}, inference?: InferenceMetadata}`.
   The shared codec verifies `id` against the canonical encoded `data`; payload variants retain their existing tagged JSON.
+- `InferenceMetadata = {requestId: String, executionId: String, providerId?: String, model: String, usage?: ModelUsage}`.
+  This is best-effort metadata for one native model response, not an exact ledger or session total. `ModelUsage` contains
+  optional normalized nonnegative token counters; absent values remain unknown, not zero. Input includes cached input.
+  Only one generated message owns the response metadata. Hashing still covers `MessageData` only, and replay/rebase
+  retains existing request identities. New `agents.invoke` input cannot supply trusted inference metadata; its optional
+  inference field is ignored on new input, while storage replay retains previously stored metadata. Single/batch replay
+  observations also use that canonical stored envelope rather than omitted or replaced caller metadata. No raw provider
+  usage or opaque reasoning is included in accounting metadata.
+  See the [usage plan](../docs/OPENAI_USAGE_IMPLEMENTATION_PLAN.md) for counter semantics and unsupported call paths.
 - `SessionSnapshot = {id: SessionId, agentIds: [AgentId], messages: [MessageSnapshot], meta?: SessionMetadata, info?: SessionInfo, historyHead?: MessageId}`.
 - `SessionState = {id: SessionId, agentIds: [AgentId], messageCount: Long, head?: MessageId, meta?: SessionMetadata, info?: SessionInfo}`. No transcript fields.
 - `SessionMetadata = {createdAt?: Instant, updatedAt?: Instant, archivedAt?: Instant, revision: Long}`.
@@ -397,7 +407,7 @@ Collections encode as arrays. Protocol-local codecs do not alter storage formats
 - `SessionInfo = {title?: String, parentSessionId?: SessionId, goals?: String, status?: String}`.
   Status is descriptive text, not an execution state or archive flag; parent lineage is fixed at creation.
 - `MessageSnapshot = {id: MessageId, agentId: AgentId, parentId?: MessageId, timestamp: String, role: String,
-  content?: String, blobIds: [BlobId], toolName?: String, executionEnvironment?: String, loadedSkills?: [String]}`.
+  content?: String, blobIds: [BlobId], toolName?: String, executionEnvironment?: String, loadedSkills?: [String], inference?: InferenceMetadata}`.
   `loadedSkills` contains the sorted canonical skill/section references introduced by a successful skill-load result
   in this message (empty for other payloads). Headers and live events include references, never skill contents.
   Clients can deduplicate these references along a selected message's ancestry to display its loaded-skills list;

@@ -27,14 +27,65 @@ final class AgentInvocationSuite extends ZSuite {
       }
       runner = new AgentRunner[Any](Map(FunctionKey.unsafe("echo") -> tool))
       context = StaticContext[Any]("", functions = Chunk(tool.definition))
-      _ <- runner.runWithContext(agent, AgentTask("continue"), context, RunContext(Chunk(Message.ToolCall(call))))
+      _ <- runner.runWithContext(
+        agent,
+        AgentTask("continue"),
+        context,
+        RunContext(Chunk(Message.ToolCall(call)), executionId = None)
+      )
       reply <- runner
         .invocation(agent, context)
         .invoke(Message.ToolOutput(FunctionGenericOutput(call.id, call.name, "data")))
       count <- calls.get
     } yield {
       assertEquals(count, 0)
-      assertEquals(reply, Message.Assistant("handled"))
+      assertEquals(reply, InvocationOutput(Message.Assistant("handled")))
+    }
+  }
+
+  testZ("invoke returns the model payload and its optional inference metadata together") {
+    val inference = InferenceMetadata(
+      RequestId.fresh,
+      ExecutionId.fresh,
+      None,
+      "fixture-model",
+      Some(ModelUsage(inputTokens = Some(12L), outputTokens = Some(3L)))
+    )
+    val measured = new AgentInstance[Any] {
+      val id: AgentId = AgentInvocationSuite.this.id
+      def next(task: AgentTask, context: StaticContext[Any], current: RunContext): IO[YallmoError, AgentTurn] =
+        ZIO.succeed(
+          AgentTurn(
+            Seq(Message.Assistant("measured")),
+            AgentDecision.FinalAnswer("measured"),
+            Some(inference)
+          )
+        )
+    }
+    new AgentRunner[Any](Map.empty)
+      .invocation(measured, StaticContext[Any]("Test"))
+      .invoke(Message.User("hello"))
+      .map(output => assertEquals(output, InvocationOutput(Message.Assistant("measured"), Some(inference))))
+  }
+
+  testZ("invoke returns explicit tool output without inference metadata") {
+    for {
+      calls <- Ref.make(0)
+      tool = new AgentFunction[Any] {
+        val definition = FunctionToolDefinition(call.name, "test")
+        def execute(call: ExternalFunctionCall): IO[YallmoError, ExternalFunctionResult] =
+          calls.update(_ + 1).as(ExternalFunctionResult("tool output"))
+      }
+      output <- new AgentRunner[Any](Map(call.name -> tool))
+        .invocation(agent, StaticContext[Any]("Test", functions = Chunk(tool.definition)))
+        .invoke(Message.ToolCall(call))
+      count <- calls.get
+    } yield {
+      assertEquals(count, 1)
+      assertEquals(
+        output,
+        InvocationOutput(Message.ToolOutput(FunctionGenericOutput(call.id, call.name, "tool output")))
+      )
     }
   }
 

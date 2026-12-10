@@ -13,7 +13,9 @@ import zio.*
 final class AgentToolWiringsSuite extends FunSuite {
   private def run[A](effect: ZIO[RunContext, Any, A]): A =
     Unsafe.unsafe { unsafe ?=>
-      Runtime.default.unsafe.run(effect.provideEnvironment(ZEnvironment(RunContext()))).getOrThrowFiberFailure()
+      Runtime.default.unsafe
+        .run(effect.provideEnvironment(ZEnvironment(RunContext(executionId = None))))
+        .getOrThrowFiberFailure()
     }
 
   private def function(schema: FunctionToolDefinition): AgentFunction[Any] = new AgentFunction[Any] {

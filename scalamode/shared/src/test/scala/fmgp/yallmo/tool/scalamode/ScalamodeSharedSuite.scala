@@ -74,7 +74,7 @@ final class ScalamodeSharedSuite extends ZSuite {
         .execute(
           ExternalFunctionCall(FunctionKey.scalamode, """{"code":"import java.nio.file.Path; Path.of(\".\")"}""")
         )
-        .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext()))
+        .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext(executionId = None)))
     } yield {
       assertEquals(function.executionEnvironment, Some(selected))
       assert(function.definition.description.contains("not a sandbox"))
@@ -151,12 +151,14 @@ final class ScalamodeSharedSuite extends ZSuite {
         _ <- ZIO.succeed { assertEquals(alternate.definition, provided.definition); captured = None }
         tools <- AgentToolWirings.withDefaults(executor)(Seq(AgentTool(ScalamodeToolDefinition, Chunk(original))))
         bound = tools.head.functions.head
-        c <- bound.execute(call).provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext()))
+        c <- bound
+          .execute(call)
+          .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext(executionId = None)))
         rebound = ScalamodeFunction.from(bound).get.withExecutor(executor).get
         d <- rebound
           .execute(call)
-          .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext()))
-          .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext()))
+          .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext(executionId = None)))
+          .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext(executionId = None)))
       } yield {
         assertEquals(rebound.definition, bound.definition)
         assertEquals(List(a.text, b.text, c.text, d.text), List.fill(4)("42"))
@@ -215,7 +217,7 @@ final class ScalamodeSharedSuite extends ZSuite {
         function = tools.head.functions.head
         result <- function
           .execute(ExternalFunctionCall(function.definition.name, """{"code":"hello.helloWorld"}"""))
-          .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext()))
+          .provideEnvironment(ZEnvironment(fmgp.yallmo.orchestration.RunContext(executionId = None)))
       } yield {
         assert(again eq tools)
         assertEquals(tools.map(_.name), Seq(ToolKey.Scalamode))

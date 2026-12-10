@@ -1,6 +1,6 @@
 package fmgp.yallmo.orchestration
 
-import fmgp.yallmo.model.{Message, MessageId, YallmoError}
+import fmgp.yallmo.model.{ExecutionId, Message, MessageId, YallmoError}
 import fmgp.yallmo.model.som.*
 import zio.*
 import zio.json.JsonCodec
@@ -18,9 +18,10 @@ final case class SystemOneHistoryDecision(model: String, minConfidence: Double =
 
   /** Call inside nextManaged, then pass this fresh RunContext AND the same history capability to the delegate's
     * nextManaged. Advisory state/answers are never appended. A changed source stops continuation rather than applying
-    * an obsolete recommendation. No candidate means no advisory request.
+    * an obsolete recommendation. No candidate means no advisory request. Supply current.executionId explicitly so
+    * refresh/rebase retains the running execution identity; it cannot be inferred from historical message metadata.
     */
-  def prepare(history: ManagedHistory)(
+  def prepare(history: ManagedHistory, executionId: Option[ExecutionId])(
       select: Chunk[Message] => Option[(MessageId, MessageId, Option[MessageId], String)]
   ): ZIO[SOMProvider, YallmoError, RunContext] =
     for {
@@ -44,7 +45,7 @@ final case class SystemOneHistoryDecision(model: String, minConfidence: Double =
         case _ => ZIO.unit
       }
       fresh <- history.messages // Also refreshes AgentRunner's program work fence.
-    } yield RunContext(fresh.map(_.payload))
+    } yield RunContext(fresh.map(_.payload), executionId = executionId)
 
   private val decision = SystemOneDecisionAgent[Evidence, Questions](
     model,

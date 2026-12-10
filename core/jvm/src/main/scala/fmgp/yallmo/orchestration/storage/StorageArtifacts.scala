@@ -1,6 +1,6 @@
 package fmgp.yallmo.orchestration.storage
 
-import fmgp.yallmo.model.{MessageData, MessageId}
+import fmgp.yallmo.model.{MessageData, MessageId, InferenceMetadata}
 
 /** The concrete artifact types stored by [[StorageFS]]. */
 private[storage] enum ArtifactKind(val value: String) {
@@ -12,7 +12,11 @@ private[storage] object ArtifactKind {
     ArtifactKind.values.find(_.value == value).toRight(s"unsupported artifact kind '$value'")
 }
 
-private[storage] final case class StoredArtifact[A](id: MessageId, value: A)
+private[storage] final case class StoredArtifact[A](
+    id: MessageId,
+    value: A,
+    inference: Option[InferenceMetadata] = None
+)
 
 private[storage] enum DecodedArtifact {
   case Msg(stored: StoredArtifact[MessageData])

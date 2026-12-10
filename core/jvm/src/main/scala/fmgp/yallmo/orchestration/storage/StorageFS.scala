@@ -34,7 +34,7 @@ private[orchestration] final class StorageFS(
     BlobOpsUtils.begin(this, uploads, blobId, totalBytes)
 
   override def getMessage(id: MessageId): IO[YallmoError, Option[Message]] =
-    store.get(id).map(_.map { case DecodedArtifact.Msg(stored) => Message(stored.id, stored.value) })
+    store.get(id).map(_.map { case DecodedArtifact.Msg(stored) => Message(stored.id, stored.value, stored.inference) })
 
   override def listMessages: IO[YallmoError, Chunk[Message]] = lock.withPermit(store.listMessages)
 
@@ -43,7 +43,7 @@ private[orchestration] final class StorageFS(
       ZIO
         .fail(YallmoError.InvalidMessage("Message id does not match data"))
         .unless(message.id == MessageId.from(message.data)) *>
-        store.put(message.data).map(stored => Message(stored.id, stored.value)).uninterruptible
+        store.put(message).map(stored => Message(stored.id, stored.value, stored.inference)).uninterruptible
     }
 
   override def listBlobIds: IO[YallmoError, Chunk[BlobId]] = lock.withPermit {
@@ -152,7 +152,7 @@ private[orchestration] final class StorageFS(
           // The permit covers validation and the entire batch. I/O failure may leave orphan objects;
           // masking is not rollback/crash recovery. Stale-head and invalid-chain rejections write nothing.
           updated <- (for {
-            _ <- ZIO.foreachDiscard(messages)(message => store.put(message.data))
+            _ <- ZIO.foreachDiscard(messages)(message => store.put(message))
             head = messages.lastOption.map(_.id)
             _ <- StorageFiles.write(root, id, state.copy(head = head))
           } yield state.copy(head = head)).uninterruptible
@@ -252,7 +252,7 @@ private[orchestration] final class StorageFS(
     head.fold[IO[YallmoError, Chunk[Message]]](ZIO.succeed(Chunk.empty)) { messageId =>
       store.get(messageId).flatMap {
         case Some(DecodedArtifact.Msg(stored)) =>
-          messagesFrom(stored.value.parentId).map(_ :+ Message(stored.id, stored.value))
+          messagesFrom(stored.value.parentId).map(_ :+ Message(stored.id, stored.value, stored.inference))
         case None =>
           ZIO.fail(
             YallmoError.StorageFailure(

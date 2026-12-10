@@ -51,7 +51,7 @@ final class TerminalBrowserAudioSuite extends FunSuite {
         bridge <- makeBridge
         announcements <- Ref.make(List.empty[String])
         control <- TerminalBrowserAudio.make(url => announcements.update(url :: _), ZIO.succeed(bridge))
-        state = ReplState(RunContext(Chunk(MessagePayload.Assistant("Speak this reply"))))
+        state = ReplState(RunContext(Chunk(MessagePayload.Assistant("Speak this reply")), executionId = None))
         disconnected <- control.speak(state).either
         before <- announcements.get
         client = new BrowserTestClient(bridge.setupUrl)
@@ -170,7 +170,7 @@ final class TerminalBrowserAudioSuite extends FunSuite {
   }
 
   test("latest assistant text comes only from the supplied current conversation") {
-    def state(messages: MessagePayload*) = ReplState(RunContext(Chunk.fromIterable(messages)))
+    def state(messages: MessagePayload*) = ReplState(RunContext(Chunk.fromIterable(messages), executionId = None))
     val resumed = state(
       MessagePayload.Assistant("older"),
       MessagePayload.User("private user"),

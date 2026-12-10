@@ -50,6 +50,47 @@ final class OrchestrationEventsSuite extends FunSuite {
     })
   }
 
+  for batch <- List(false, true); omitInference <- List(false, true) do
+    test(s"StorageEvents observes the first stored inference envelope on replay: batch=$batch omitted=$omitInference") {
+      run(for {
+        base <- StorageInMemory.make
+        _ <- base.createSession(id, Seq(author))
+        metadata = InferenceMetadata(
+          RequestId.fresh,
+          ExecutionId.fresh,
+          None,
+          "fixture",
+          Some(ModelUsage(Some(24576L), Some(12288L), Some(500L)))
+        )
+        original = child.copy(inference = Some(metadata))
+        incoming = original.copy(inference = if omitInference then None
+        else Some(metadata.copy(requestId = RequestId.fresh)))
+        _ <- base.putMessage(root)
+        _ <- base.putMessage(original)
+        updates <- OrchestrationEvents.make
+        subscriber <- updates.subscribe
+        storage = new StorageEvents(base, updates)
+        saved <-
+          if batch then storage.putMessagesAndUpdateSession(id, None, Seq(root, incoming)).map(_.messages.last)
+          else storage.putMessage(incoming)
+        pending <- subscriber.take
+        terminal <- subscriber.take
+        retained <- base.getMessage(original.id)
+        _ <- subscriber.close
+      } yield {
+        val canonical = if batch then Seq(root, original).map(EventMessage.from) else Seq(EventMessage.from(original))
+        assertEquals(saved, original)
+        assertEquals(retained, Some(original))
+        assertEquals(pending.change, EventUpdate.Pending(operationId(pending), canonical))
+        terminal.change match {
+          case EventUpdate.Confirmed(operation, messages, _) =>
+            assertEquals(operation, operationId(pending))
+            assertEquals(messages, canonical)
+          case other => fail(s"Expected a confirmed canonical replay, received $other")
+        }
+      })
+    }
+
   for afterWrite <- List(false, true) do
     test(s"StorageEvents preserves failed acknowledgement and reconciles exact stored state: afterWrite=$afterWrite") {
       run(for {
@@ -291,7 +332,7 @@ final class OrchestrationEventsSuite extends FunSuite {
           private[orchestration] def run(task: AgentTask, history: ManagedHistory) =
             invocations.update(_ + 1) *> history
               .append(Chunk(MessagePayload.Assistant(task.prompt)))
-              .as(AgentTurnResult(AgentResult(author, task.prompt), RunContext()))
+              .as(AgentTurnResult(AgentResult(author, task.prompt), RunContext(executionId = None)))
         }
         turn <- live.submit(id, human, AgentTask("synthetic audit prompt"), execution)
         // A real later mutation is a FIFO barrier on each feed, not a sleep or a guess that queues have drained.
@@ -763,7 +804,7 @@ final class OrchestrationEventsSuite extends FunSuite {
             new AgentInvocation[Any] {
               val agentId = author
               private[orchestration] def invoke(input: MessagePayload) =
-                ZIO.succeed(MessagePayload.Assistant(input.contentStr))
+                ZIO.succeed(InvocationOutput(MessagePayload.Assistant(input.contentStr)))
             }
           )
           _ <- history.append(

@@ -122,7 +122,7 @@ final class NativeFunctionAgentSuite extends FunSuite:
             NativeFunctionAgent(NativeId, "test-model"),
             AgentTask("What time is it?"),
             StaticContext[Agent[Any]]("System", functions = Chunk(tool.definition)),
-            RunContext()
+            RunContext(executionId = None)
           )
           .provide(ZLayer.succeed[Agent[Any]](client))
         seenRequests <- requests.get
@@ -262,6 +262,85 @@ final class NativeFunctionAgentSuite extends FunSuite:
       assert(outputs("denied").contains("FunctionApprovalDenied"))
       assert(outputs("invalid").contains("InvalidToolArguments"))
       assert(outputs("failing").contains("ToolExecutionFailed"))
+    }
+  }
+
+  for invalid <- List("missing action", "reordered actions", "changed arguments", "duplicate ID", "final with call") do
+    test(s"runner rejects $invalid before executing any output call") {
+      runZIO {
+        for {
+          executions <- Ref.make(0)
+          first = FunctionCall(FunctionCallId.unsafe("first"), FunctionKey.unsafe("probe"), "{}")
+          second = first.copy(id = FunctionCallId.unsafe("second"))
+          proposed = invalid match {
+            case "missing action"    => Chunk(first)
+            case "reordered actions" => Chunk(second, first)
+            case "changed arguments" => Chunk(first.copy(argumentsJson = "{ }"), second)
+            case "duplicate ID"      => Chunk(first, first)
+            case _                   => Chunk.empty[FunctionCall]
+          }
+          program = new AgentInstance[Any] {
+            val id = NativeId
+            def next(task: AgentTask, context: StaticContext[Any], current: RunContext): IO[YallmoError, AgentTurn] =
+              ZIO.succeed(
+                AgentTurn(
+                  Seq(MessagePayload.ToolCall(first), MessagePayload.ToolCall(second)),
+                  if invalid == "final with call" then AgentDecision.FinalAnswer("invalid")
+                  else
+                    AgentDecision.Actions(
+                      proposed.map(call =>
+                        LlmAction.CallExternalFunction(
+                          ExternalFunctionCall(call.name, call.argumentsJson, Some(call.id))
+                        )
+                      )
+                    )
+                )
+              )
+          }
+          probe = new AgentFunction[Any] {
+            val definition = FunctionToolDefinition(first.name, "Probe")
+            def execute(call: ExternalFunctionCall) = executions.update(_ + 1).as(ExternalFunctionResult("unexpected"))
+          }
+          result <- new AgentRunner[Any](Map(first.name -> probe))
+            .run(program, AgentTask("test"), StaticContext[Any]("System", functions = Chunk(probe.definition)))
+            .either
+          count <- executions.get
+        } yield (result, count)
+      } { case (result, count) =>
+        assert(result.left.exists(_.isInstanceOf[YallmoError.InvalidAgentDecision]))
+        assertEquals(count, 0)
+      }
+    }
+
+  test("a reused native call ID on a later model turn is rejected before a second execution") {
+    runZIO {
+      for {
+        turns <- Ref.make(0)
+        executions <- Ref.make(0)
+        call = FunctionCall(FunctionCallId.unsafe("once"), FunctionKey.unsafe("probe"), "{}")
+        client = new Agent[Any] {
+          val id = NativeId
+          def turn(request: AgentTurnRequest): IO[YallmoError, AgentTurnResponse] =
+            turns.update(_ + 1).as(AgentTurnResponse(Chunk(MessagePayload.ToolCall(call)), LlmStopReason.ToolUse))
+        }
+        probe = new AgentFunction[Any] {
+          val definition = FunctionToolDefinition(call.name, "Probe")
+          def execute(call: ExternalFunctionCall) = executions.update(_ + 1).as(ExternalFunctionResult("result"))
+        }
+        result <- new AgentRunner[Any](Map(call.name -> probe))
+          .run(
+            NativeFunctionAgent[Agent[Any]](NativeId, "test-model").bind[Any](client),
+            AgentTask("test"),
+            StaticContext[Any]("System", functions = Chunk(probe.definition))
+          )
+          .either
+        count <- executions.get
+        requests <- turns.get
+      } yield (result, count, requests)
+    } { case (result, count, requests) =>
+      assert(result.left.exists(_.isInstanceOf[YallmoError.InvalidAgentDecision]))
+      assertEquals(count, 1)
+      assertEquals(requests, 2)
     }
   }
 

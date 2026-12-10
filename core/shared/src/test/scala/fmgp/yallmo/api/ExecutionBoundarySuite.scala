@@ -54,7 +54,7 @@ final class ExecutionBoundarySuite extends FunSuite {
       new AgentExecution[Any] {
         val agentId = AgentId("bypass")
         def run(task: AgentTask, history: ManagedHistory) =
-          ZIO.succeed(AgentTurnResult(AgentResult(agentId, "answer"), RunContext()))
+          ZIO.succeed(AgentTurnResult(AgentResult(agentId, "answer"), RunContext(executionId = None)))
       }
     """)
     assert(errors.exists(error => error.message.contains("constructor") && error.message.contains("access")))
@@ -95,7 +95,7 @@ final class ExecutionBoundarySuite extends FunSuite {
     val contextual = typeCheckErrors("""
       import fmgp.yallmo.orchestration.*
       def bypass(runner: AgentRunner[Any], agent: AgentInstance[Any]) =
-        runner.runWithContext(agent, AgentTask("hello"), StaticContext[Any]("Test"), RunContext())
+        runner.runWithContext(agent, AgentTask("hello"), StaticContext[Any]("Test"), RunContext(executionId = None))
     """)
     assert(direct.exists(_.message.contains("run")))
     assert(contextual.exists(_.message.contains("runWithContext")))

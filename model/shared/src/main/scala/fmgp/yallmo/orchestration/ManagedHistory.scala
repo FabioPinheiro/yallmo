@@ -1,6 +1,6 @@
 package fmgp.yallmo.orchestration
 
-import fmgp.yallmo.model.{Message, MessageId, MessagePayload, YallmoError}
+import fmgp.yallmo.model.{Message, InferenceMetadata, MessageId, MessagePayload, YallmoError}
 import zio.{Chunk, IO, UIO}
 
 /** Orchestrator-owned active history for one ordinary submission.
@@ -42,6 +42,14 @@ trait ManagedHistory {
       payloads: Seq[MessagePayload],
       expectedParent: Option[MessageId]
   ): IO[YallmoError, Option[MessageId]]
+
+  /** Native response metadata belongs to the first generated message, not every payload in the ordered batch. */
+  private[orchestration] def appendInferenceAt(
+      payloads: Seq[MessagePayload],
+      expectedParent: Option[MessageId],
+      inference: Option[InferenceMetadata]
+  ): IO[YallmoError, Option[MessageId]] =
+    InferenceMetadata.logUnstored(inference) *> appendAt(payloads, expectedParent)
 
   /** Appends only new payloads, allocating stable identities and scheduling ordered persistence without waiting for
     * disk. This is not a durability barrier.

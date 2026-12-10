@@ -29,7 +29,7 @@ kits:
   - source: ./docker/yallmo-sandbox/kit-pi # this is optional
     args:
       image: docker.io/fmgp/yallmo:latest
-      pi_version: 1.8.0
+      pi_version: 1.9.0
   - source: ./docker/yallmo-sandbox/kit-zsh # this is optional
     args:
       image: docker.io/fmgp/yallmo:latest

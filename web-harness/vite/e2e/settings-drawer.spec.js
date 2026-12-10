@@ -2,41 +2,53 @@ import { test, expect } from '@playwright/test';
 import { setup } from './settings-fixture.js';
 import { openSettings, closeSettings, settingsPanel } from './settings-helpers.js';
 
-test('settings is a closed-by-default native overlay with the approved section order', async ({ page }) => {
+test('desktop settings is always visible beside the page without modality or dismissal controls', async ({ page }) => {
   await setup(page, { width: 1200, height: 800 });
-  await expect(settingsPanel(page)).toBeHidden();
-  await expect(page.locator('.toolbar #configured-agent, .toolbar #auto-read, .toolbar #username, .toolbar #reconnect, .floating-agent')).toHaveCount(0);
-  await openSettings(page);
-  await expect(settingsPanel(page)).toHaveAttribute('closedby', 'any');
-  await expect(page.locator('#settings-drawer')).not.toHaveAttribute('role');
-  await expect(page.locator('#settings-drawer')).not.toHaveAttribute('aria-modal');
-  expect(await settingsPanel(page).evaluate(element => element.matches(':modal'))).toBe(true);
+  await expect(settingsPanel(page)).toBeVisible();
+  await expect(page.getByRole('complementary', { name: 'Controls & settings', exact: true })).toBeVisible();
+  await expect(settingsPanel(page)).not.toHaveAttribute('role');
+  await expect(settingsPanel(page)).not.toHaveAttribute('popover');
+  await expect(settingsPanel(page)).not.toHaveAttribute('aria-modal');
+  await expect(page.locator('#open-settings')).toBeHidden();
+  await expect(page.locator('.settings-close')).toBeHidden();
   await expect(settingsPanel(page).getByRole('heading', { level: 2 })).toHaveText([
     'Agent', 'Live dictation', 'Playback', 'Connection', 'Interface', 'Account',
   ]);
   const box = await settingsPanel(page).boundingBox();
-  expect(box.width).toBe(360);
-  expect(box.x + box.width).toBe(1200);
-  await expect(page.getByRole('button', { name: 'Close settings', exact: true })).toBeFocused();
+  const main = await page.locator('.main-column').boundingBox();
+  expect(box.x + box.width).toBeCloseTo(1200);
+  expect(main.x + main.width).toBeLessThanOrEqual(box.x);
+  expect(box.height).toBe(800);
   await page.locator('#configured-agent').selectOption('alternate');
   await page.locator('.debug-toggle').click();
-  await closeSettings(page);
-  await expect(page.locator('#open-settings')).toBeFocused();
-  await openSettings(page);
+  await page.locator('#chat-composer').fill('page stays interactive');
+  await page.keyboard.press('Escape');
+  await expect(settingsPanel(page)).toBeVisible();
+  await page.mouse.click(10, 10);
+  await expect(settingsPanel(page)).toBeVisible();
   await expect(page.locator('#configured-agent')).toHaveValue('alternate');
   await expect(page.locator('.debug-toggle')).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('mobile settings starts closed and opens as a dismissible modal drawer', async ({ page }) => {
+  await setup(page);
+  await expect(settingsPanel(page)).toBeHidden();
+  await openSettings(page);
+  await expect(settingsPanel(page)).toHaveAttribute('popover', 'auto');
+  await expect(settingsPanel(page)).toHaveAttribute('role', 'dialog');
+  await expect(settingsPanel(page)).toHaveAttribute('aria-modal', 'true');
+  await expect(page.locator('.main-column')).toHaveAttribute('inert');
   await page.keyboard.press('Escape');
   await expect(settingsPanel(page)).toBeHidden();
   await expect(page.locator('#open-settings')).toBeFocused();
 });
 
-test('native focus containment and modal Escape do not invoke application navigation shortcuts', async ({ page }) => {
+test('mobile focus containment and Escape do not invoke application navigation shortcuts', async ({ page }) => {
   await setup(page);
   await openSettings(page);
   const close = page.getByRole('button', { name: 'Close settings', exact: true });
   await close.focus();
-  // Native modality prevents focus entering the background; browser chrome may
-  // participate at the document's tab-cycle edge, so do not impose a custom wrap.
+  // The mobile drawer keeps page controls inert and keyboard focus inside settings.
   expect(await page.locator('#chat-composer').evaluate(element => {
     element.focus(); return document.activeElement === element;
   })).toBe(false);
@@ -53,12 +65,9 @@ test('native focus containment and modal Escape do not invoke application naviga
   await expect(page.locator('#open-settings')).toBeFocused();
 });
 
-test('light-dismiss fallback distinguishes panel padding and selection drags from outside taps', async ({ page }) => {
-  await page.addInitScript(() => { delete HTMLDialogElement.prototype.closedBy; });
+test('mobile light dismiss distinguishes panel padding and selection drags from outside taps', async ({ page }) => {
   await setup(page);
   await openSettings(page);
-  // Force only the fallback path, even when the test browser supports the attribute.
-  await settingsPanel(page).evaluate(element => element.removeAttribute('closedby'));
   const box = await settingsPanel(page).boundingBox();
   await page.mouse.click(box.x + 2, box.y + 100);
   await expect(settingsPanel(page)).toBeVisible();
@@ -101,12 +110,14 @@ test('opening settings closes the left drawer, including from a keyboard command
   await expect(settingsPanel(page)).toBeHidden();
 });
 
-test('desktop and mobile resize keep settings open, adapt to the viewport and preserve the draft', async ({ page }) => {
+test('resizing retains settings and draft state, clears mobile modality, and closes the mobile drawer on return', async ({ page }) => {
   await setup(page, { width: 1200, height: 800 });
   await page.locator('#chat-composer').fill('unsubmitted draft');
-  await openSettings(page);
+  await page.locator('#configured-agent').selectOption('alternate');
+  await page.evaluate(() => { window.originalSettings = document.querySelector('#settings-drawer'); });
   await page.setViewportSize({ width: 320, height: 480 });
-  await expect(settingsPanel(page)).toBeVisible();
+  await expect(settingsPanel(page)).toBeHidden();
+  await openSettings(page);
   let box = await settingsPanel(page).boundingBox();
   expect(box.width).toBeLessThanOrEqual(288);
   expect(box.x + box.width).toBeCloseTo(320);
@@ -114,7 +125,54 @@ test('desktop and mobile resize keep settings open, adapt to the viewport and pr
   await expect.poll(async () => (await settingsPanel(page).boundingBox()).height).toBe(250);
   await page.evaluate(() => window.setTestVisualViewport({}));
   await page.setViewportSize({ width: 1200, height: 800 });
-  await expect.poll(async () => (await settingsPanel(page).boundingBox()).width).toBe(360);
-  await closeSettings(page);
+  await expect(settingsPanel(page)).toBeVisible();
+  await expect(settingsPanel(page)).not.toHaveAttribute('aria-modal');
+  await expect(settingsPanel(page)).not.toHaveAttribute('role');
+  await expect(settingsPanel(page)).not.toHaveAttribute('popover');
+  await expect(page.locator('.main-column')).not.toHaveAttribute('inert');
+  await expect(page.locator('.app-sidebar')).not.toHaveAttribute('inert');
+  await expect(page.locator('#configured-agent')).toHaveValue('alternate');
   await expect(page.locator('#chat-composer')).toHaveValue('unsubmitted draft');
+  expect(await page.evaluate(() => document.querySelector('#settings-drawer') === window.originalSettings &&
+    document.querySelector('#configured-agent') === window.originalAgentPicker)).toBe(true);
+  await page.locator('#chat-composer').focus();
+  await expect(page.locator('#chat-composer')).toBeFocused();
+  await page.setViewportSize({ width: 390, height: 640 });
+  await expect(settingsPanel(page)).toBeHidden();
+  await openSettings(page);
+  await expect(page.locator('#configured-agent')).toHaveValue('alternate');
+  await closeSettings(page);
+});
+
+for (const width of [701, 900, 1440]) {
+  test(`desktop columns and settings fit without page overflow at ${width}px`, async ({ page }) => {
+    await setup(page, { width, height: 800 });
+    const left = await page.locator('.app-sidebar').boundingBox();
+    const main = await page.locator('.main-column').boundingBox();
+    const right = await settingsPanel(page).boundingBox();
+    expect(left.x + left.width).toBeLessThanOrEqual(main.x);
+    expect(main.x + main.width).toBeLessThanOrEqual(right.x);
+    expect(main.width).toBeGreaterThan(0);
+    expect(right.x + right.width).toBeCloseTo(width);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await expect(page.locator('#open-settings')).toBeHidden();
+  });
+}
+
+test('recording survives desktop/mobile layout switches with the same controls and preview', async ({ page }) => {
+  const requests = await setup(page, { width: 1200, height: 800 });
+  await page.locator('#chat-composer').fill('retained draft ');
+  await page.locator('#live-dictation-settings').click();
+  await expect(page.locator('#live-dictation-settings')).toHaveAttribute('aria-pressed', 'true');
+  await page.setViewportSize({ width: 390, height: 640 });
+  await expect(settingsPanel(page)).toBeHidden();
+  await expect(page.locator('#live-dictation')).toHaveAttribute('aria-pressed', 'true');
+  await openSettings(page);
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await expect(settingsPanel(page)).toBeVisible();
+  expect(await page.evaluate(() => window.captureStarts)).toBe(1);
+  expect(requests.filter(request => request.method === 'audio.start')).toHaveLength(1);
+  await page.locator('#live-dictation-settings').click();
+  await expect(page.locator('#chat-composer')).toHaveValue(/retained draft.*synthetic live transcript/);
+  await expect(page.locator('#live-dictation-preview')).toContainText('synthetic live transcript');
 });

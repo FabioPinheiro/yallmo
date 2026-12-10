@@ -146,6 +146,7 @@ object App {
     val connected = Var(false)
     val ownAuthors = Var(List.empty[String])
     val sidebarOpen = Var(false)
+    val topHidden = Var(false)
     val settingsOpen = Var(false)
     val route = Var(ViewRoute.parse(dom.window.location.hash))
     val settings = new SettingsDrawer(settingsOpen, () => sidebarOpen.set(false))
@@ -446,17 +447,33 @@ object App {
             }
           ),
           ChatView.sidebar(chat, () => openChat(), sidebarSession, sessionNavigation.select)
-        )
+        ),
+        topHidden.set
       ),
       div(
         cls := "main-column",
         div(
           cls := "toolbar",
-          span(cls := "toolbar-context", child.text <-- route.signal.map(_.title)),
+          span(
+            cls := "toolbar-context",
+            title <-- route.signal
+              .combineWith(chat.state.signal)
+              .map((view, state) => if view == ViewRoute.Chat then s"Chat (${state.conversationName})" else view.title),
+            span(
+              cls := "toolbar-caption",
+              span(cls := "toolbar-view", child.text <-- route.signal.map(_.title)),
+              span(
+                cls := "toolbar-session",
+                child.text <-- route.signal
+                  .combineWith(chat.state.signal)
+                  .map((view, state) => if view == ViewRoute.Chat then s" (${state.conversationName})" else "")
+              )
+            )
+          ),
           div(
             cls := "chat-toolbar-controls",
-            FloatingToolbarControl("floating-live", liveControls.quick(), liveControls.available),
-            FloatingToolbarControl("floating-settings", settings.trigger())
+            FloatingToolbarControl("floating-live", liveControls.quick(), topHidden.signal, liveControls.available),
+            FloatingToolbarControl("floating-settings", settings.trigger(), topHidden.signal)
           )
         ),
         div(

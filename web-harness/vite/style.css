@@ -273,7 +273,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: .5rem; }
 .skip-link:focus { top: 0; }
 
 /* One application shell; conversation state belongs to the root, not the routed content. */
-.app { display: grid; grid-template-columns: 260px minmax(0, 1fr); height: 100dvh; overflow: hidden; }
+.app { display: grid; grid-template-columns: 260px minmax(0, 1fr) clamp(240px, 26vw, 360px); height: 100dvh; overflow: hidden; }
 .app-sidebar { display: flex; flex-direction: column; min-height: 0; padding: .8rem; border-right: 1px solid var(--border); background: var(--surface-sidebar); }
 .sidebar-brand { display: flex; align-items: center; justify-content: space-between; padding: 0 .5rem .6rem; }
 .sidebar-brand h1 { font-size: 1.15rem; letter-spacing: .12em; }
@@ -293,7 +293,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: .5rem; }
 .conversation-list { flex: 1; min-height: 0; overflow-y: auto; margin: 0; }
 .conversation-list button.session { width: 100%; text-align: left; }
 .sidebar-bar, .sidebar-floating-toggle, .sidebar-close { display: none; }
-.main-column { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.main-column { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .toolbar { position: relative; z-index: 8; display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; padding: .5rem 1rem; background: var(--surface); border-bottom: 1px solid var(--border); }
 .toolbar input, .toolbar select, .toolbar button { padding: .4rem .6rem; font-size: .85rem; }
 .username { width: 7rem; }
@@ -302,17 +302,19 @@ code { display: block; overflow-wrap: anywhere; margin-top: .5rem; }
 .auto-read { white-space: nowrap; }
 /* Each control has one DOM instance; its slot stays in the toolbar when the control floats. */
 .floating-toolbar-anchor, .floating-toolbar-action { display: flex; align-items: center; min-width: 0; max-width: 100%; }
-/* Settings always overlays content; it never replaces the graph information sidebar. */
-.toolbar-context { color: var(--text-secondary); font-size: .9rem; }
+/* Settings is a desktop layout column and a dismissible mobile overlay. */
+.toolbar-context { color: var(--text-secondary); font-size: .9rem; min-width: 0; text-align: center; flex: 1; }
+.toolbar-session { overflow-wrap: anywhere; }
 .settings-trigger { display: inline-flex; align-items: center; justify-content: center; gap: .45rem; min-height: 44px; }
 .settings-trigger > span:first-child { font-size: 1.4rem; }
 .live-quick-toggle { display: grid; place-items: center; width: 48px; height: 48px; padding: 0; border-radius: 50%; font-size: 1.4rem; }
 .live-quick-toggle[aria-pressed="true"], .live-settings-toggle[aria-pressed="true"] { color: var(--error-text); background: var(--surface-selected); border-color: var(--accent); }
-.settings-drawer { position: fixed; top: var(--mobile-viewport-top, 0px); right: calc(100vw - var(--mobile-viewport-left, 0px) - var(--mobile-viewport-width, 100vw)); bottom: auto; left: auto; width: min(360px, calc(var(--mobile-viewport-width, 100vw) * .9)); height: var(--mobile-viewport-height, 100dvh); max-width: none; max-height: none; margin: 0; padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) 1rem; border: 0; border-left: 1px solid var(--border); color: var(--text); background: var(--surface-sidebar); overflow-y: auto; overscroll-behavior: contain; box-shadow: -8px 0 32px var(--modal-shadow); }
+.settings-host { grid-column: 3; grid-row: 1; min-width: 0; min-height: 0; }
+.settings-drawer { height: 100%; width: 100%; margin: 0; padding: 1rem; border: 0; border-left: 1px solid var(--border); color: var(--text); background: var(--surface-sidebar); overflow-y: auto; overscroll-behavior: contain; }
 .settings-drawer::backdrop { background: var(--backdrop); overflow: hidden; overscroll-behavior: contain; }
 .settings-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: 1rem; }
 .settings-heading h1 { font-size: 1.15rem; overflow-wrap: anywhere; }
-.settings-close { flex-shrink: 0; min-width: 44px; min-height: 44px; padding: .5rem; }
+.settings-close { display: none; flex-shrink: 0; min-width: 44px; min-height: 44px; padding: .5rem; }
 .settings-section { display: grid; gap: .8rem; min-width: 0; padding: 1.2rem 0; border-top: 1px solid var(--border); }
 .settings-section h2, .settings-section p { margin: 0; }
 .settings-section h2 { font-size: .8rem; letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); }
@@ -383,24 +385,39 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
 .toast-warn { background: var(--warning-background); border-color: var(--warning-border); }
 .toast-error { background: var(--error-background); border-color: var(--error-border); color: var(--error-text); }
 @media (max-width: 700px) {
-  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .app-sidebar { padding: 0; border-right: 0; border-bottom: 1px solid var(--border); }
-  .sidebar-brand { padding: 0; }
+  /* Equal side tracks center the title between brand and actions; content spans the row below.
+     Keep DOM nodes in place so recording, focus and drawer ownership are unchanged. */
+  .app { grid-template-columns: minmax(7.5rem, 1fr) minmax(0, 2fr) minmax(7.5rem, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .main-column { display: contents; }
+  .content-area { grid-column: 1 / -1; grid-row: 2; }
+  .toolbar { display: contents; }
+  .toolbar-context { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; justify-content: center; padding: .4rem .25rem; border-bottom: 1px solid var(--border); background: var(--surface); }
+  .toolbar-caption { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; max-width: 100%; overflow-wrap: anywhere; }
+  .chat-toolbar-controls { grid-column: 3; grid-row: 1; width: 100%; padding: .4rem .5rem; border-bottom: 1px solid var(--border); background: var(--surface); }
+  .toolbar-view { overflow-wrap: anywhere; }
+  .settings-host { display: contents; }
+  .settings-drawer { display: none; position: fixed; top: var(--mobile-viewport-top, 0px); right: calc(100vw - var(--mobile-viewport-left, 0px) - var(--mobile-viewport-width, 100vw)); bottom: auto; left: auto; width: min(360px, calc(var(--mobile-viewport-width, 100vw) * .9)); height: var(--mobile-viewport-height, 100dvh); max-width: none; max-height: none; margin: 0; padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) 1rem; border: 0; border-left: 1px solid var(--border); color: var(--text); background: var(--surface-sidebar); overflow-y: auto; overscroll-behavior: contain; box-shadow: -8px 0 32px var(--modal-shadow); }
+  .settings-drawer:popover-open { display: block; }
+  .settings-close { display: block; }
+  .app-sidebar { grid-column: 1; grid-row: 1; padding: 0; border-right: 0; border-bottom: 1px solid var(--border); background: var(--surface); }
+  .sidebar-brand { flex: 1; padding: 0; align-items: stretch; }
+  .sidebar-brand .sidebar-bar { height: 100%; }
   .sidebar-brand h1 { display: none; }
-  .sidebar-bar { display: block; width: 100%; min-height: 48px; padding: .4rem .7rem; border: 0; border-radius: 0; background: transparent; text-align: left; font-size: 1.15rem; font-weight: 700; letter-spacing: .12em; }
+  .sidebar-bar, .sidebar-close { display: block; width: 100%; min-height: 48px; padding: .4rem .7rem; border: 0; border-radius: 0; background: transparent; text-align: left; font-size: 1.15rem; font-weight: 700; letter-spacing: .12em; }
   .sidebar-floating-toggle { position: fixed; z-index: 9; top: calc(var(--mobile-viewport-top, 0px) + max(.65rem, env(safe-area-inset-top))); left: calc(var(--mobile-viewport-left, 0px) + max(.65rem, env(safe-area-inset-left))); display: grid; place-items: center; width: 48px; height: 48px; padding: 0; border-radius: 50%; box-shadow: 0 3px 14px var(--modal-shadow); font-size: 1.4rem; }
   /* The entire drawer scrolls on short phones, not a squeezed session-list viewport. */
   .sidebar-content { display: none; position: fixed; inset: var(--mobile-viewport-top, 0px) auto auto var(--mobile-viewport-left, 0px); width: min(320px, calc(var(--mobile-viewport-width, 100vw) - 3rem)); height: var(--mobile-viewport-height, 100dvh); max-height: none; max-width: none; margin: 0; padding: max(.8rem, env(safe-area-inset-top)) .8rem max(.8rem, env(safe-area-inset-bottom)); border: 0; border-right: 1px solid var(--border); color: var(--text); background: var(--surface-sidebar); overflow-y: auto; overscroll-behavior: contain; box-shadow: 5px 0 20px var(--shadow); }
   .sidebar-content:popover-open { display: flex; }
   .sidebar-content::backdrop { background: var(--backdrop); overflow: hidden; overscroll-behavior: contain; }
-  .sidebar-close { display: block; flex-shrink: 0; align-self: flex-start; min-height: 44px; margin-bottom: .8rem; }
+  .sidebar-close { flex-shrink: 0; margin-bottom: .8rem; }
   .sidebar-navigation, .sidebar-content .conversations { flex: none; min-height: auto; }
   .sidebar-content .tabs { flex-shrink: 0; }
   .sidebar-content .conversation-list { flex: none; min-height: auto; overflow: visible; }
   .sidebar-content .tab, .sidebar-content .session { min-height: 44px; }
-  .toolbar { padding: .4rem .7rem; gap: .4rem; }
+  .settings-trigger { width: 48px; height: 48px; padding: 0; }
+  .settings-trigger-label { display: none; }
   .connection-status { flex: 1; font-size: .75rem; }
-  .chat-toolbar-controls { margin-left: auto; justify-content: flex-end; gap: .4rem; }
+  .chat-toolbar-controls { margin-left: 0; justify-content: flex-end; align-content: center; gap: .4rem; }
   /* A stable inline slot preserves layout when quick actions move into the visual viewport. */
   .floating-toolbar-anchor.is-floating .floating-toolbar-action { position: fixed; z-index: 9; top: calc(var(--mobile-viewport-top, 0px) + max(.65rem, env(safe-area-inset-top))); }
   .floating-settings.is-floating .floating-toolbar-action { left: calc(var(--mobile-viewport-left, 0px) + var(--mobile-viewport-width, 100vw) - max(.65rem, env(safe-area-inset-right)) - 48px); }

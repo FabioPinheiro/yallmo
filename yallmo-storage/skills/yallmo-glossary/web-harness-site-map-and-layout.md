@@ -23,17 +23,25 @@ TODO FIXME make it look Like a folder structure
 ### Shared application navigation
 
 - **Left sidebar:** views and conversations.
-- **Desktop (>700px):** sidebar stays visible; only conversations scroll.
+- **Desktop (>700px):** navigation stays left, content in the middle, settings always open on the right; sidebars scroll independently.
 - **Phone (≤700px):** tap the whole YALLMO bar to open navigation; the whole drawer scrolls.
-- **Top bar:** current view, quick microphone (Chat only), and Settings.
-- **When off-screen:** floating menu at top left; microphone and settings at top right, above the keyboard.
-- **Close navigation:** tap outside, Escape, Close menu, or select a view/conversation.
+- **Phone top row:** YALLMO on the left, `Title (<session name>)` centered, microphone and Settings gear on the right; no second toolbar row.
+- Tap the YALLMO area to open navigation; microphone/settings act independently. Desktop keeps its sidebars.
+- **Floating controls:** only after the YALLMO top bar scrolls fully out of view; menu at top left, microphone and settings at top right, above the keyboard.
+- Return to the top: all floating controls disappear together; use the normal top-bar controls. Keyboard resizing alone does not show them.
+- **Close navigation:** tap the YALLMO bar inside the drawer, tap outside, Escape, or select a view/conversation.
 - Only one side drawer opens at a time; background controls are inactive while open.
+
+```text
+Desktop: [ Navigation ] [ Content / Graph + node details ] [ Settings ]
+Phone:   [ YALLMO ] [ Chat (<session name>) ] [ Microphone / Settings ]
+         [ Content ] + left navigation drawer OR right settings drawer
+```
 
 #### Controls & settings — right-hand drawer
 
-- **Open:** Settings gear; closed by default.
-- **Layout:** right overlay, up to 360px wide and 90% of the visible screen; fits above the keyboard.
+- **Desktop:** always open beside the content; no gear, close button, backdrop, or blocked page.
+- **Phone:** closed by default; Settings gear opens a right overlay, up to 360px / 90% of the screen, above the keyboard.
 - **Sections, top to bottom:**
   - **Agent:** chat-agent picker.
   - **Live dictation:** start/stop, language, transcription agent, preview, cancel; Chat only when available.
@@ -42,10 +50,10 @@ TODO FIXME make it look Like a folder structure
   - **Interface:** DEBUG and commands/keyboard shortcuts.
   - **Account:** signed-in user and Log out.
 - The whole drawer scrolls, including the preview; changes apply immediately.
-- **Close:** tap outside, Escape, or ✕; focus returns to the opener.
+- **Close on phones:** tap outside, Escape, or ✕; focus returns to the opener.
 - Closing preserves recording, preview, draft, and Graph selection/details.
 - Quick microphone and settings control the same recording; agent selection is inside settings, not a floating icon.
-- Commands open a separate palette, closing settings first.
+- Commands open a separate palette; desktop settings stays visible, the phone drawer closes first.
 
 
 ##### Sidebar draft
@@ -87,7 +95,7 @@ TODO FIXME make it look Like a folder structure
 └──────────────────────────────────┘
 ```
 
-- Example values; the whole panel scrolls.
+- Example values; the whole panel scrolls. ✕ appears on phones only.
 - While recording: **Stop live dictation** and **Cancel** are available.
 - Transcription-agent picker appears when multiple agents are available.
 
@@ -109,8 +117,8 @@ The page has two different sidebars:
 
 ```text
 +----------------------+---------------------------------------------------------------+
-| Application sidebar  | Current view / quick microphone / Settings                    |
-|                      | Settings opens an overlay, not another graph layout column    |
+| Application sidebar  | Current view / quick microphone                               |
+|                      | Settings stays in a separate rightmost desktop column         |
 | Views                +---------------------------------------------------------------+
 | - Chat               | Search... | Branches [Current + fork v] | Reorganize | Live   |
 | - All messages       +---------------------------------+-----------------------------+

@@ -8,7 +8,7 @@ import scala.scalajs.js
   * selection/open state; this component owns only browser presentation and focus.
   */
 private[webharness] object ApplicationSidebar {
-  def apply(open: Var[Boolean], content: HtmlElement): HtmlElement = {
+  def apply(open: Var[Boolean], content: HtmlElement, topHidden: Boolean => Unit): HtmlElement = {
     val mobile = Var(false)
     val barVisible = Var(true)
     var mounted = false
@@ -39,7 +39,10 @@ private[webharness] object ApplicationSidebar {
     val closeButton = button(
       typ := "button",
       cls := "sidebar-close",
-      "Close menu",
+      span("YALLMO"),
+      aria.label := "YALLMO — Close navigation and conversations",
+      aria.controls := "sidebar-content",
+      aria.expanded <-- open.signal,
       onClick --> (_ => close())
     )
     val panel = div(
@@ -134,7 +137,10 @@ private[webharness] object ApplicationSidebar {
       div(cls := "sidebar-brand", h1("YALLMO"), bar),
       floating,
       panel,
-      MobileViewport.watch(bar, List(floating, panel))(offscreen => barVisible.set(!offscreen)),
+      MobileViewport.watch(bar, List(floating, panel)) { offscreen =>
+        barVisible.set(!offscreen)
+        topHidden(offscreen)
+      },
       onMountCallback { _ =>
         mounted = true
         syncMedia()

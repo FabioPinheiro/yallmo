@@ -155,9 +155,106 @@ test('recording survives drawer changes and returning to inline controls', async
   expect(requests.filter(request => request.method === 'turn.submit')).toHaveLength(0);
 });
 
-test('partially clipped toolbar controls become floating quick actions', async ({ page }) => {
+async function expectFloating(page, active) {
+  await expect(page.locator('.sidebar-floating-toggle'))[active ? 'toBeVisible' : 'toBeHidden']();
+  for (const control of [liveAnchor(page), settingsAnchor(page)]) {
+    if (active) await expect(control).toHaveClass(/is-floating/);
+    else await expect(control).not.toHaveClass(/is-floating/);
+  }
+}
+
+test('all floating actions follow the page top, not individual toolbar visibility', async ({ page }) => {
   await setup(page);
-  const box = await settingsAnchor(page).boundingBox();
-  await page.evaluate(top => window.setTestVisualViewport({ offsetTop: top, height: 300 }), box.y + box.height / 2);
-  await expect(settingsAnchor(page)).toHaveClass(/is-floating/);
+  await expectFloating(page, false);
+  const header = await page.locator('.sidebar-bar').boundingBox();
+  // Partial top-bar clipping is not enough: all floating actions remain off.
+  await page.evaluate(top => window.setTestVisualViewport({ offsetTop: top, height: 300 }), header.y + header.height / 2);
+  await expectFloating(page, false);
+  // The merged brand/toolbar row leaves the visible screen as one unit.
+  await page.evaluate(() => window.setTestVisualViewport({
+    offsetTop: document.querySelector('.sidebar-bar').getBoundingClientRect().bottom + 1, height: 300,
+  }));
+  await expectFloating(page, true);
+  await page.evaluate(top => window.setTestVisualViewport({ offsetTop: top, height: 300 }), header.y + header.height - 1);
+  await expectFloating(page, false);
+  await page.evaluate(() => window.setTestVisualViewport({}));
+  await expectFloating(page, false);
+});
+
+test('keyboard resize and horizontal clipping at the top never enable floating actions', async ({ page }) => {
+  await setup(page);
+  // Make the toolbar controls lie below the reduced viewport, with the brand bar visible.
+  await page.evaluate(() => window.setTestVisualViewport({ height: 48 }));
+  await expectFloating(page, false);
+  await page.evaluate(() => window.setTestVisualViewport({ offsetLeft: 100, width: 250 }));
+  await expectFloating(page, false);
+  await page.evaluate(() => window.setTestVisualViewport({}));
+  await expectFloating(page, false);
+});
+
+test('scrolling away and back toggles all floating controls without replacing them', async ({ page }) => {
+  await setup(page);
+  await page.addStyleTag({ content: 'body { min-height: 200dvh; }' });
+  await expectFloating(page, false);
+  await page.evaluate(() => window.scrollTo(0, 100));
+  await expectFloating(page, true);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expectFloating(page, false);
+  expect(await page.evaluate(() => document.querySelector('#live-dictation') === window.originalLiveToggle)).toBe(true);
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.evaluate(() => window.scrollTo(0, 100));
+  await expectFloating(page, false);
+});
+
+for (const width of [320, 390, 640]) {
+  test(`brand, current view and quick actions share one mobile header at ${width}px`, async ({ page }) => {
+    await setup(page, { width });
+    const brand = await page.locator('.sidebar-bar').boundingBox();
+    const toolbar = await page.locator('.toolbar-context').boundingBox();
+    const view = await page.locator('.toolbar-context').boundingBox();
+    const microphone = await page.locator('#live-dictation').boundingBox();
+    const settings = await page.locator('#open-settings').boundingBox();
+    const content = await page.locator('.content-area').boundingBox();
+    expect(brand.y).toBeCloseTo(toolbar.y, 1);
+    expect(Math.abs(brand.y + brand.height - toolbar.y - toolbar.height)).toBeLessThanOrEqual(1.1);
+    expect(brand.x + brand.width).toBeCloseTo(toolbar.x, 1);
+    expect(view.x + view.width / 2).toBeCloseTo(width / 2, 1);
+    expect(view.x).toBeGreaterThanOrEqual(brand.x + brand.width);
+    expect(view.x + view.width).toBeLessThanOrEqual(microphone.x);
+    expect(microphone.x + microphone.width).toBeLessThanOrEqual(settings.x);
+    expect(microphone.y).toBeCloseTo(settings.y, 1);
+    await expect(page.locator('.toolbar-context')).toHaveText('Chat (New conversation)');
+    await expect(page.locator('.toolbar-context')).toHaveAttribute('title', 'Chat (New conversation)');
+    expect(content.y).toBeCloseTo(toolbar.y + toolbar.height, 1);
+    expect(content.x).toBe(0);
+    expect(content.width).toBe(width);
+    expect(toolbar.height).toBeLessThan(65);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    // Actions must not bubble into the navigation opener.
+    await page.locator('#open-settings').click();
+    await expect(settingsPanel(page)).toBeVisible();
+    await expect(page.locator('#sidebar-content')).toBeHidden();
+    await closeSettings(page);
+    await page.locator('.sidebar-bar').focus();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#live-dictation')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#open-settings')).toBeFocused();
+    await page.locator('.sidebar-bar').click();
+    await expect(page.locator('#sidebar-content')).toBeVisible();
+  });
+}
+
+test('long view names wrap within the merged header without covering actions', async ({ page }) => {
+  await setup(page, { width: 320 });
+  await page.evaluate(() => { location.hash = '#/scalamode'; });
+  await expect(page.locator('.toolbar-context')).toHaveText('Scalamode');
+  const brand = await page.locator('.sidebar-bar').boundingBox();
+  const toolbar = await page.locator('.toolbar-context').boundingBox();
+  const title = await page.locator('.toolbar-context').boundingBox();
+  const settings = await page.locator('#open-settings').boundingBox();
+  expect(Math.abs(brand.y + brand.height - toolbar.y - toolbar.height)).toBeLessThanOrEqual(1.1);
+  expect(title.x + title.width).toBeLessThanOrEqual(settings.x);
+  expect(settings.x + settings.width).toBeLessThanOrEqual(320);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });

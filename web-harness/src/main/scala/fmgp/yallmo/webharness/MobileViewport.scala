@@ -6,8 +6,8 @@ import scala.scalajs.js
 import scala.language.adhocExtensions
 
 /** Mount-owned visual-viewport tracking shared by mobile navigation and toolbar actions. Positioned elements inherit
-  * viewport CSS variables; the callback reports a mobile anchor that is not fully visible. Keyboard panning is
-  * independent of document scrolling. Window bounds are the fallback on older browsers.
+  * viewport CSS variables; the callback reports a mobile anchor scrolled completely above the visible screen. Keyboard
+  * panning is independent of document scrolling. Window bounds are the fallback on older browsers.
   */
 private[webharness] object MobileViewport {
   def watch(anchor: HtmlElement, positioned: List[HtmlElement])(
@@ -29,9 +29,9 @@ private[webharness] object MobileViewport {
         element.ref.style.setProperty("--mobile-viewport-height", s"${height}px")
       }
       val rect = anchor.ref.getBoundingClientRect()
-      val visible = rect.top >= top && rect.bottom <= top + height && rect.left >= left && rect.right <= left + width
-      // Hidden/unavailable actions have no anchor box and must not reserve a floating slot.
-      offscreen(media.matches && rect.width > 0 && rect.height > 0 && !visible)
+      // Only scrolling/panning past the top activates floating controls. A shorter
+      // keyboard viewport, horizontal clipping or a partially visible bar does not.
+      offscreen(media.matches && rect.width > 0 && rect.height > 0 && rect.bottom <= top)
     }
     val changed: js.Function1[dom.Event, Unit] = _ => sync()
     Seq(

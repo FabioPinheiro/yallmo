@@ -57,6 +57,14 @@ async function setup(page, deferredRead = null, initialMessages = [root, older, 
       case 'events.unsubscribe': subscriptions.delete(request.params.subscriptionId); return reply({});
       case 'sessions.list': return reply([...sessions.keys()].map(session));
       case 'sessions.state': return reply(session(request.params.sessionId));
+      case 'sessions.rename': {
+        const target = sessions.get(request.params.sessionId);
+        expect(request.params.expectedRevision).toBe(target.meta.revision);
+        target.meta = { ...target.meta, revision: target.meta.revision + 1 };
+        target.info = request.params.title == null ? {} : { title: request.params.title };
+        publish(target.id);
+        return reply(session(target.id));
+      }
       case 'sessions.archive': {
         const target = sessions.get(request.params.sessionId);
         expect(request.params.expectedRevision).toBe(target.meta.revision);
@@ -279,6 +287,7 @@ test('Session information shows loaded skills from its head ancestry and updates
 });
 
 test('history focus and message navigation use the resized graph viewport, not the sidebar area', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await setup(page);
   const viewport = page.locator('.graph-viewport');
@@ -356,6 +365,7 @@ test('history focus and message navigation use the resized graph viewport, not t
 });
 
 test('shared sidebar resizes by pointer and keyboard and remains contained on mobile', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
   await setup(page);
   await search(page, root.id);
   await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -381,7 +391,7 @@ test('shared sidebar resizes by pointer and keyboard and remains contained on mo
   expect(mobileGraph.y + mobileGraph.height).toBeLessThanOrEqual(mobile.y + 1);
   expect(mobileGraph.height).toBeGreaterThan(100);
   await expect(sidebar.locator('#graph-composer')).toBeVisible();
-  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.setViewportSize({ width: 1600, height: 900 });
   await expect(page.locator('.graph-stage')).not.toHaveClass(/is-stacked/);
   await expect(sidebar).toHaveCSS('width', '696px');
   await handle.focus();
@@ -548,7 +558,7 @@ test('archive controls in Chat and Graph hide sessions by default and allow reop
 });
 
 for (const width of [1280, 390]) {
-  test(`settings overlays Graph without replacing its selection, details or draft at ${width}px`, async ({ page }) => {
+  test(`settings preserves Graph selection, details and draft across desktop sidebar and mobile drawer at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     const requests = await setup(page);
     await search(page, older.id);
@@ -576,5 +586,38 @@ for (const width of [1280, 390]) {
     await openSettings(page);
     await expect(settingsPanel(page).getByRole('heading', { name: 'Live dictation', exact: true })).toBeHidden();
     await closeSettings(page);
+  });
+}
+
+for (const width of [320, 640, 1280]) {
+  test(`header shows the active chat session and follows renaming at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const requests = await setup(page);
+    await page.evaluate(() => { location.hash = '#/chat'; });
+    if (width <= 700) await page.locator('.sidebar-bar').click();
+    await page.locator('.conversation-list button[title="main"]').click();
+    const header = page.locator('.toolbar-context');
+    await expect(header).toHaveText('Chat (Main)');
+    await expect(header).toHaveAttribute('title', 'Chat (Main)');
+    await page.locator('#rename-conversation').click();
+    const longTitle = 'Planning a very long session name ' + 'x'.repeat(100);
+    await page.getByRole('textbox', { name: 'Conversation title', exact: true }).fill(longTitle);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(header).toHaveText(`Chat (${longTitle})`);
+    await expect(header).toHaveAttribute('title', `Chat (${longTitle})`);
+    if (width <= 700) {
+      const box = await header.boundingBox();
+      const brand = await page.locator('.sidebar-bar').boundingBox();
+      const actions = await page.locator('.chat-toolbar-controls').boundingBox();
+      expect(box.x + box.width / 2).toBeCloseTo(width / 2, 1);
+      expect(box.x).toBeGreaterThanOrEqual(brand.x + brand.width);
+      expect(box.x + box.width).toBeLessThanOrEqual(actions.x);
+      expect(box.height).toBeLessThan(80);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    }
+    if (width <= 700) await page.locator('.sidebar-bar').click();
+    await page.locator('#new-conversation').click();
+    await expect(header).toHaveText('Chat (New conversation)');
+    expect(requests.filter(r => ['turn.submit', 'branches.submit'].includes(r.method))).toHaveLength(0);
   });
 }

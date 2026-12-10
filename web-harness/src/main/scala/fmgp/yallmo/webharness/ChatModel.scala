@@ -53,6 +53,14 @@ private[webharness] final case class ChatState(
   /** Selected conversation; relies on the invariant that `active` is present in `conversations`. */
   def current: ChatConversation = conversations(active)
 
+  /** Human-readable active session name; an unsent conversation has no persisted session yet. */
+  def conversationName: String =
+    if active.isEmpty then "New conversation"
+    else {
+      val info = current.snapshot.flatMap(_.info).orElse(sessions.find(_.id.value == active).flatMap(_.info))
+      SessionPresentation.displayName(active, info)
+    }
+
   /** Submission controls for the selected conversation, not transcript presentation. */
   def currentPending: Option[ChatPendingTurn] = pending.filter(_.conversation == active)
 

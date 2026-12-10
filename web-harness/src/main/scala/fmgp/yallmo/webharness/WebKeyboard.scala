@@ -156,7 +156,7 @@ private[webharness] object WebKeyboard {
 
   private[webharness] def inOtherModal(target: dom.EventTarget, palette: dom.HTMLElement): Boolean = target match {
     case element: dom.Element =>
-      val modal = element.closest("dialog:modal")
+      val modal = element.closest("dialog:modal, [aria-modal='true']")
       modal != null && modal != palette
     case _ => false
   }

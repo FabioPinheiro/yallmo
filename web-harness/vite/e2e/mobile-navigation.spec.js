@@ -48,13 +48,15 @@ for (const viewport of [{ width: 390, height: 640 }, { width: 320, height: 480 }
     await expect(panel(page)).toBeHidden();
     const box = await bar(page).boundingBox();
     expect(box.x).toBe(0);
-    expect(box.width).toBe(viewport.width);
+    const toolbar = await page.locator('.toolbar-context').boundingBox();
+    expect(box.x + box.width).toBeCloseTo(toolbar.x, 1);
+    expect(Math.abs(box.y + box.height - toolbar.y - toolbar.height)).toBeLessThanOrEqual(1.1);
     // The right-hand empty part of the brand bar is also the trigger, not a separate Menu button.
     await bar(page).click({ position: { x: box.width - 8, y: box.height / 2 } });
     await expect.poll(() => isOpen(page)).toBe(true);
     await expect(bar(page)).toHaveAttribute('aria-expanded', 'true');
     await expect(panel(page)).toHaveAttribute('aria-modal', 'true');
-    await expect(page.getByRole('button', { name: 'Close menu' })).toBeFocused();
+    await expect(page.getByRole('button', { name: 'YALLMO — Close navigation and conversations', exact: true })).toBeFocused();
     await expect(page.locator('.main-column')).toHaveAttribute('inert', '');
     const layout = await panel(page).evaluate(element => {
       const list = element.querySelector('.conversation-list');
@@ -80,11 +82,39 @@ for (const viewport of [{ width: 390, height: 640 }, { width: 320, height: 480 }
   });
 }
 
+for (const activation of ['tap', 'Enter', 'Space']) {
+  test(`YALLMO drawer bar matches the opener and closes navigation using ${activation}`, async ({ page }) => {
+    await setup(page);
+    await bar(page).click();
+    const close = page.getByRole('button', { name: 'YALLMO — Close navigation and conversations', exact: true });
+    await expect(close).toHaveText('YALLMO');
+    await expect(close).toHaveAttribute('aria-controls', 'sidebar-content');
+    await expect(close).toHaveAttribute('aria-expanded', 'true');
+    await expect(close).toBeFocused();
+    const appearance = selector => page.locator(selector).evaluate(element => {
+      const css = getComputedStyle(element);
+      return [css.fontSize, css.fontWeight, css.letterSpacing, css.textAlign, css.borderWidth, css.borderRadius, css.minHeight];
+    });
+    expect(await appearance('.sidebar-close')).toEqual(await appearance('.sidebar-bar'));
+    const box = await close.boundingBox();
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    const panelWidth = await panel(page).evaluate(element => element.clientWidth -
+      parseFloat(getComputedStyle(element).paddingLeft) - parseFloat(getComputedStyle(element).paddingRight));
+    expect(box.width).toBeCloseTo(panelWidth, 1);
+    if (activation === 'tap') await page.touchscreen.tap(box.x + box.width - 4, box.y + box.height / 2);
+    else await page.keyboard.press(activation);
+    await expect(panel(page)).toBeHidden();
+    await expect(bar(page)).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.locator('.sidebar-close')).toHaveAttribute('aria-expanded', 'false');
+    await expect(bar(page)).toBeFocused();
+  });
+}
+
 test('keyboard activation, focus containment, Escape and navigation dismissal', async ({ page }) => {
   await setup(page);
   await bar(page).focus();
   await page.keyboard.press('Enter');
-  const close = page.getByRole('button', { name: 'Close menu' });
+  const close = page.getByRole('button', { name: 'YALLMO — Close navigation and conversations', exact: true });
   await expect(close).toBeFocused();
   await page.keyboard.press('Shift+Tab');
   await expect(page.locator('.conversation-list .session').last()).toBeFocused();
@@ -110,7 +140,7 @@ test('floating top-left trigger follows bar visibility and restores focus withou
   expect(box.y).toBeLessThan(30);
   await floating(page).click();
   await expect(panel(page)).toBeVisible();
-  await page.getByRole('button', { name: 'Close menu' }).click();
+  await page.getByRole('button', { name: 'YALLMO — Close navigation and conversations', exact: true }).click();
   await expect(floating(page)).toBeVisible();
   await expect(floating(page)).toBeFocused();
   expect(await page.evaluate(() => window.scrollY)).toBe(100);
@@ -126,7 +156,7 @@ test('desktop sidebar stays inline and resizing an open drawer clears modality',
   await expect(panel(page)).not.toHaveAttribute('role');
   await expect(bar(page)).toBeHidden();
   await expect(floating(page)).toBeHidden();
-  await expect(page.getByRole('button', { name: 'Close menu' })).toBeHidden();
+  await expect(page.getByRole('button', { name: 'YALLMO — Close navigation and conversations', exact: true })).toBeHidden();
   await page.setViewportSize({ width: 390, height: 640 });
   await bar(page).click();
   await expect.poll(() => isOpen(page)).toBe(true);
@@ -138,7 +168,7 @@ test('desktop sidebar stays inline and resizing an open drawer clears modality',
   await page.setViewportSize({ width: 390, height: 640 });
   await expect(panel(page)).toBeHidden();
   await bar(page).click();
-  await page.getByRole('button', { name: 'Close menu' }).click();
+  await page.getByRole('button', { name: 'YALLMO — Close navigation and conversations', exact: true }).click();
   await expect(panel(page)).toBeHidden();
 });
 
@@ -194,7 +224,7 @@ test('keyboard resize alone keeps the bar trigger and fits an open drawer above 
   await bar(page).click();
   await page.evaluate(() => window.setTestVisualViewport({ height: 280 }));
   await expect.poll(async () => (await panel(page).boundingBox()).height).toBe(280);
-  await page.getByRole('button', { name: 'Close menu' }).click();
+  await page.getByRole('button', { name: 'YALLMO — Close navigation and conversations', exact: true }).click();
   await expect(floating(page)).toBeHidden();
   await expect(bar(page)).toBeFocused();
 });

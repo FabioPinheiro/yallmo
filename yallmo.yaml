@@ -56,7 +56,7 @@ agents:
   Ananse:
     budget:
       maxTurns: 128
-      maxActions: 256
+      maxActions: 512
       timeoutSeconds: 600
     agentType: ChatGPTAgent
     scalamodeExecution: jvm-unrestricted
@@ -69,7 +69,7 @@ agents:
   sol:
     budget:
       maxTurns: 128
-      maxActions: 256
+      maxActions: 512
       timeoutSeconds: 600
     agentType: ChatGPTAgent
     providerIds:

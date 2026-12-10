@@ -47,8 +47,11 @@ Reasoning records sometimes appear after the final assistant reply in the web-ha
 - [ ] Review RPC's MessageSnapshot vs Message. Do we realy need MessageSnapshot or can we reuse the other models?
   - Its just becuase of encryptedContent ProviderContinuation? For me that is not a good reason enough I don't care that much! 
 - [ ] It would be nice to have a default agent. Like 'fabio' could always defualt to agent 'Ananse' when it connects
-- [ ] Lets add filters to #/graph. I want one for the user! When selected lets filter the conversation where the user was not involved
-- [ ] A agents shoud have the option to not store the messages. Like in the case of Transcriber-SherpaOnnx 
+- [x] Lets add filters to #/graph. I want one for the user! When selected lets filter the conversation where the user was not involved
+- [ ] A agents shoud have the option to not store the messages. Like in the case of Transcriber-SherpaOnnx
+- [ ] Just one tasks each time ...? Why do I need to way for a replay?
+- [ ] ReadSkill - If we read the skill two two in a context it should log a warning
+- [ ] Handel error "OpenAI Codex returned HTTP 429" in mgp.yallmo.provider.openai.ChatGPTAgent.turn - (quota/billing limit) 
 
 ### REPL
 

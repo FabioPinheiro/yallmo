@@ -106,7 +106,10 @@ test('Chat reacts to DEBUG, preserves collapse, and distinguishes missing metada
   await expect(cards.nth(3)).toContainText('Synthetic partial answer');
   await expect(page.locator('.message-debug-inference')).toHaveCount(0);
   await toggleWithoutRequests(page, requests);
-  await expect(cards.nth(0).getByText('No inference metadata', { exact: true })).toBeVisible();
+  await expect(cards.nth(0).locator('.message-debug-identity')).toBeVisible();
+  await expect(cards.nth(0).locator('.message-debug-inference')).toHaveCount(0);
+  await expect(cards.nth(0).getByText('Inference details', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('No inference metadata', { exact: true })).toHaveCount(0);
   await expect(cards.nth(1).locator('.message-debug-inference')).toBeHidden();
   expect(requests.filter(request => request.method === 'messages.read' && request.params.id === id('b'))).toHaveLength(0);
   await cards.nth(1).getByRole('button', { name: 'Expand message', exact: true }).click();
@@ -118,8 +121,7 @@ test('Chat reacts to DEBUG, preserves collapse, and distinguishes missing metada
   await expect(tool.locator('.message-body')).toContainText('{}');
   const toolPanel = tool.locator('.message-debug-inference');
   await expectField(toolPanel, 'Configured provider ID', 'Unavailable');
-  await expectField(toolPanel, 'Usage', 'Not reported');
-  await expect(toolPanel.locator('dt')).toHaveCount(5);
+  await expect(toolPanel.locator('dt')).toHaveCount(4);
   const partial = cards.nth(3).locator('.message-debug-inference');
   await expectField(partial, 'inputTokens', 'Unknown');
   await expectField(partial, 'cachedInputTokens', '0');
@@ -133,6 +135,28 @@ test('Chat reacts to DEBUG, preserves collapse, and distinguishes missing metada
   await cards.nth(1).getByRole('button', { name: 'Expand message', exact: true }).click();
   await expectFullMetadata(cards.nth(1).locator('.message-debug-inference'));
   expect(requests.every(request => ['initialize', 'events.subscribe', 'events.unsubscribe', 'sessions.list', 'messages.read'].includes(request.method))).toBe(true);
+});
+
+test('inference fields keep labels next to values and wrap long metadata at desktop and phone widths', async ({ page }) => {
+  await setup(page, 'chat');
+  await page.locator('.conversation-list button').filter({ hasText: 'Debug fixture' }).click();
+  await page.locator('.debug-toggle').click();
+  const card = page.locator('.chat-main .message').nth(1);
+  await card.getByRole('button', { name: 'Expand message', exact: true }).click();
+  const panel = card.locator('.message-debug-inference');
+  await expectFullMetadata(panel);
+
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    const row = panel.locator('dl > div').filter({ has: page.locator('dt', { hasText: /^outputTokens$/ }) });
+    const label = await row.locator('dt').boundingBox();
+    const value = await row.locator('dd').boundingBox();
+    expect(Math.abs(value.y - label.y)).toBeLessThan(2);
+    expect(value.x - (label.x + label.width)).toBeGreaterThanOrEqual(0);
+    expect(value.x - (label.x + label.width)).toBeLessThan(8);
+    expect(await panel.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+    expect(await card.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+  }
 });
 
 test('Graph message and session-head inspectors reuse reactive DEBUG details without overflow or requests', async ({ page }) => {

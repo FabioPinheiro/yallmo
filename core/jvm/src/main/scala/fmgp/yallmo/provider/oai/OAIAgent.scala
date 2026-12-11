@@ -21,7 +21,6 @@ final class OAIAgent private[oai] (
       }
       turnId = request.turnId
       diagnostic = OAIChatCompletionsMapper.turnRequestBody(request.model, request)
-      _ <- LlmProviderPayloadDebug.captureRequest(turnId, "OpenAI-compatible endpoint", request.model, diagnostic)
       body = OAIChatCompletionsMapper.turnRequestBody(request.model, request, resolved.toMap)
       inference = fmgp.yallmo.model.InferenceMetadata(
         request.turnId,
@@ -30,12 +29,18 @@ final class OAIAgent private[oai] (
         request.model,
         None
       )
-      response <- provider.complete(body, Some(inference))
+      response <- provider.complete(body, Some(inference), Some(diagnostic))
       turn <- ZIO.fromEither(
         OAIChatCompletionsMapper.agentTurnResponse(response).left.map(YallmoError.ProtocolFailure.apply)
       )
       accounted = turn.copy(inference = Some(inference.copy(usage = response.usage)))
-      _ <- LlmProviderPayloadDebug.captureResponse(turnId, "OpenAI-compatible endpoint", request.model, turn)
+      _ <- LlmProviderPayloadDebug.captureResponse(
+        turnId,
+        "OpenAI-compatible endpoint",
+        request.model,
+        accounted,
+        response.originalBody
+      )
     } yield accounted
 }
 

@@ -42,14 +42,8 @@ final case class OAILlmProvider private[yallmo] (
       )
       resolved <- resolveAudio(audio, readBlob)
       body = OAIChatCompletionsMapper.audioRequestBody(selectedModel, prompt, audio)
-      _ <- LlmProviderPayloadDebug.captureRequest(
-        TurnId.fresh,
-        "OpenAI-compatible endpoint",
-        selectedModel,
-        body
-      )
       wire = OAIChatCompletionsMapper.audioRequestBody(selectedModel, prompt, audio, Map(audio.blobId -> resolved))
-      response <- complete(wire)
+      response <- complete(wire, diagnostic = Some(body))
       _ <- ZIO
         .fail(YallmoError.ProtocolFailure("Audio completion returned unexpected tool calls"))
         .when(response.functionCalls.nonEmpty)
@@ -156,7 +150,8 @@ final case class OAILlmProvider private[yallmo] (
 
   private[oai] def complete(
       body: ujson.Obj,
-      inference: Option[fmgp.yallmo.model.InferenceMetadata] = None
+      inference: Option[fmgp.yallmo.model.InferenceMetadata] = None,
+      diagnostic: Option[ujson.Value] = None
   ): IO[YallmoError, OAIResponse] =
     val containsAudio = body("messages").arr.exists(message =>
       message.obj
@@ -169,35 +164,45 @@ final case class OAILlmProvider private[yallmo] (
       if containsAudio then YallmoError.HttpFailure("OpenAI-compatible audio request failed (details omitted)")
       else YallmoError.fromThrowable(error)
 
+    val originalBody = ujson.write(body)
+    val model = body.obj.get("model").flatMap(_.strOpt).getOrElse(defaultModel)
+    val turnId = inference.map(_.turnId).getOrElse(TurnId.fresh)
     val request = Request
-      .post(config.chatCompletionsUrl, Body.fromString(ujson.write(body)))
+      .post(config.chatCompletionsUrl, Body.fromString(originalBody))
       .addHeader("Content-Type", "application/json")
       .addHeader("Accept", "application/json")
 
-    Client
+    (LlmProviderPayloadDebug.captureRequest(
+      turnId,
+      "OpenAI-compatible endpoint",
+      model,
+      if containsAudio then diagnostic.getOrElse(body) else body
+    ) *> Client
       .batched(request)
       .provideEnvironment(ZEnvironment(client))
       .mapError(transportFailure)
       .flatMap { response =>
         response.body.asString.mapError(transportFailure).flatMap { body =>
           val accounting = fmgp.yallmo.provider.OpenAiUsage.chat(body)
-          accounting.logDiagnostics *> (if response.status.isSuccess then
-                                          ZIO
-                                            .fromEither(OAIChatCompletionsMapper.parseResponse(body))
-                                            .mapError(YallmoError.ProtocolFailure.apply)
-                                        else
-                                          ZIO.fail(
-                                            YallmoError.HttpFailure(
-                                              s"OpenAI-compatible endpoint returned HTTP ${response.status.code}: ${
-                                                  if containsAudio then "<response body omitted for audio privacy>"
-                                                  else safeErrorBody(body)
-                                                }"
+          LlmProviderPayloadDebug.captureResponseBody(turnId, "OpenAI-compatible endpoint", model, body) *>
+            accounting.logDiagnostics *> (if response.status.isSuccess then
+                                            ZIO
+                                              .fromEither(OAIChatCompletionsMapper.parseResponse(body))
+                                              .map(_.copy(originalBody = Some(body)))
+                                              .mapError(YallmoError.ProtocolFailure.apply)
+                                          else
+                                            ZIO.fail(
+                                              YallmoError.HttpFailure(
+                                                s"OpenAI-compatible endpoint returned HTTP ${response.status.code}: ${
+                                                    if containsAudio then "<response body omitted for audio privacy>"
+                                                    else safeErrorBody(body)
+                                                  }"
+                                              )
                                             )
-                                          )
-          ).tapError(_ => accounting.logUnstored(inference))
+            ).tapError(_ => accounting.logUnstored(inference))
         }
       }
-      .timeoutFail(YallmoError.HttpFailure("OpenAI-compatible endpoint request timed out"))(RequestTimeout)
+      .timeoutFail(YallmoError.HttpFailure("OpenAI-compatible endpoint request timed out"))(RequestTimeout))
 }
 
 object OAILlmProvider {
@@ -306,5 +311,6 @@ private[oai] final case class OAIResponse(
     content: Option[String],
     finishReason: Option[String] = None,
     responseId: Option[String] = None,
-    usage: Option[fmgp.yallmo.model.ModelUsage] = None
+    usage: Option[fmgp.yallmo.model.ModelUsage] = None,
+    originalBody: Option[String] = None
 )

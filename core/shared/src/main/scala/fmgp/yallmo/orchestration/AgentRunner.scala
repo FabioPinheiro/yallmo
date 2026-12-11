@@ -58,9 +58,10 @@ final class AgentRunner[R](
       override val agentId: AgentId = agent.id
       override private[orchestration] def run(
           task: AgentTask,
-          history: ManagedHistory
+          history: ManagedHistory,
+          cacheKey: Option[CacheKey]
       ): ZIO[R, YallmoError, AgentTurnResult] =
-        runAccepted(agent, task, staticContext, budget, history, resolved)
+        runAccepted(agent, task, staticContext, budget, history, resolved, cacheKey)
     }
 
   /** Builds a single-message recipient for Orchestrator.invoke, never a model/tool loop.
@@ -135,7 +136,8 @@ final class AgentRunner[R](
       staticContext: StaticContext[R],
       budget: AgentBudget,
       history: ManagedHistory,
-      resolved: Boolean
+      resolved: Boolean,
+      cacheKey: Option[CacheKey]
   ): ZIO[R, YallmoError, AgentTurnResult] =
     ZIO.logAnnotate(AgentRunner.LogAnnotationKey, runnerId.toString) {
       val execute =
@@ -156,7 +158,8 @@ final class AgentRunner[R](
                 turnCount,
                 actionCount,
                 history,
-                executionId
+                executionId,
+                cacheKey
               )
             yield agentRun
           }
@@ -177,13 +180,14 @@ final class AgentRunner[R](
       turnCount: Ref[Int],
       actionCount: Ref[Int],
       history: ManagedHistory,
-      executionId: ExecutionId
+      executionId: ExecutionId,
+      cacheKey: Option[CacheKey]
   ): ZIO[R, YallmoError, AgentTurnResult] =
     for
       turn <- turnCount.updateAndGet(_ + 1)
       _ <- ZIO.fail(YallmoError.TurnLimitExceeded(budget.maxTurns)).when(turn > budget.maxTurns)
       original <- history.snapshot
-      snapshot = RunContext(original.map(_.payload), Some(executionId))
+      snapshot = RunContext(original.map(_.payload), Some(executionId), cacheKey)
       initialHead = original.lastOption.map(_.id)
       work <- Ref.make(initialHead)
       // Only explicit reads by THIS program refresh its work fence; tools retain their own fence.
@@ -214,7 +218,7 @@ final class AgentRunner[R](
               .tapError(_ => InferenceMetadata.logUnstored(agentTurn.inference))
             _ <- history.appendInferenceAt(generated, fence, agentTurn.inference)
             finalSnapshot <- history.messages.map(messages =>
-              RunContext(messages.map(_.payload), executionId = Some(executionId))
+              RunContext(messages.map(_.payload), executionId = Some(executionId), cacheKey = cacheKey)
             )
           yield AgentTurnResult(AgentResult(agent.id, text), finalSnapshot)
         case AgentDecision.Actions(actions) =>
@@ -246,9 +250,20 @@ final class AgentRunner[R](
                 actionCount,
                 history,
                 actionHead,
-                executionId
+                executionId,
+                cacheKey
               )
-              result <- runLoop(agent, task, staticContext, budget, turnCount, actionCount, history, executionId)
+              result <- runLoop(
+                agent,
+                task,
+                staticContext,
+                budget,
+                turnCount,
+                actionCount,
+                history,
+                executionId,
+                cacheKey
+              )
             yield result
     yield result
 
@@ -269,7 +284,8 @@ final class AgentRunner[R](
       actionCount: Ref[Int],
       history: ManagedHistory,
       expectedHead: Option[MessageId],
-      executionId: ExecutionId
+      executionId: ExecutionId,
+      cacheKey: Option[CacheKey]
   ): ZIO[R, YallmoError, Unit] =
     ZIO
       .foldLeft(actions)(expectedHead) { (head, action) =>
@@ -282,7 +298,7 @@ final class AgentRunner[R](
             agent,
             action,
             staticContext,
-            RunContext(current.map(_.payload), executionId = Some(executionId))
+            RunContext(current.map(_.payload), executionId = Some(executionId), cacheKey = cacheKey)
           )
           // Advance only from our own atomic append; stale completed work keeps its original parent.
           next <- history.appendAt(Chunk(message), head)

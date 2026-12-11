@@ -69,8 +69,8 @@ execution, notification controls and cleanup live behind one small interface, no
 Proposed interface, subject to the proof:
 
 - A version/capability handshake: availability, initialization status, offline-voice readiness and supported controls.
-- `read(requestId, text)`: validates and replaces the current request; acknowledges acceptance or a typed rejection.
-- `stop(requestId)`: idempotently cancels synthesis/playback for that request only.
+- `read(turnId, text)`: validates and replaces the current request; acknowledges acceptance or a typed rejection.
+- `stop(turnId)`: idempotently cancels synthesis/playback for that request only.
 - A state subscription/snapshot: `idle`, `preparing`, `playing`, `paused`, `completed`, `cancelled`, or `failed`, keyed
   by request ID. Pause/resume initially belong to native media controls, not additional web commands.
 

@@ -3,7 +3,7 @@ package fmgp.yallmo.provider.openai
 import fmgp.yallmo.tool.FunctionKey
 import fmgp.yallmo.orchestration.config.OAuthCredentialsConfig
 import fmgp.yallmo.provider.SandboxProviderHttpClient
-import fmgp.yallmo.model.{TurnId, YallmoError}
+import fmgp.yallmo.model.{CacheKey, TurnId, YallmoError}
 import fmgp.yallmo.*
 import fmgp.yallmo.model.llm.*
 import zio.*
@@ -134,12 +134,15 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
   private[openai] def complete(
       body: ujson.Obj,
       turnId: TurnId,
-      inference: Option[fmgp.yallmo.model.InferenceMetadata] = None
+      inference: Option[fmgp.yallmo.model.InferenceMetadata] = None,
+      cacheKey: Option[CacheKey] = None
   ): IO[YallmoError, OpenAiCodexResponse] =
     (for {
+      _ <- ZIO.fromEither(validateTurnId(turnId).left.map(YallmoError.InvalidConfig.apply))
+      _ <- ZIO.fromEither(validateCacheKey(cacheKey).left.map(YallmoError.InvalidConfig.apply))
       credentials <- auth.validCredentials
       account <- requestAccountId(credentials)
-      response <- completeAuthenticated(credentials.accessToken, account, body, turnId, inference)
+      response <- completeAuthenticated(credentials.accessToken, account, body, turnId, inference, cacheKey)
     } yield response).mapError(YallmoError.fromThrowable)
 
   /** Only the exact public sentinel pair bypasses JWT decoding; ordinary credentials retain account validation. */
@@ -152,19 +155,26 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
       accountId: Option[String],
       body: ujson.Obj,
       turnId: TurnId,
-      inference: Option[fmgp.yallmo.model.InferenceMetadata] = None
+      inference: Option[fmgp.yallmo.model.InferenceMetadata] = None,
+      cacheKey: Option[CacheKey] = None
   ): Task[OpenAiCodexResponse] = {
+    val originalBody = ujson.write(body)
+    val model = body.obj.get("model").flatMap(_.strOpt).getOrElse(defaultModel)
     val request = Request
-      .post(CodexResponsesUrl, Body.fromString(ujson.write(body)))
+      .post(CodexResponsesUrl, Body.fromString(originalBody))
       .addHeader("Authorization", s"Bearer $accessToken")
       .addHeader("OpenAI-Beta", "responses=experimental")
       .addHeader("originator", "yallmo")
       .addHeader("User-Agent", "Yallmo")
       .addHeader("Content-Type", "application/json")
       .addHeader("Accept", "text/event-stream")
+      .addHeader("x-client-request-id", TurnId.value(turnId))
 
-    Client
-      .batched(accountId.fold(request)(value => request.addHeader("chatgpt-account-id", value)))
+    // Cache grouping is session-stable; client request tracing follows the independent per-call turn identity.
+    val sessionRequest = cacheKey.fold(request)(key => request.addHeader("session-id", key.value))
+
+    (LlmProviderPayloadDebug.captureRequest(turnId, "OpenAI Codex", model, body) *> Client
+      .batched(accountId.fold(sessionRequest)(value => sessionRequest.addHeader("chatgpt-account-id", value)))
       .provideEnvironment(ZEnvironment(client))
       .flatMap { response =>
         response.body.asString.flatMap { responseBody =>
@@ -178,21 +188,23 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
               Seq(accessToken) ++ accountId.toSeq
             )
           val accounting = fmgp.yallmo.provider.OpenAiUsage.sse(responseBody)
-          accounting.logDiagnostics *> (if response.status.isSuccess then
-                                          ZIO
-                                            .fromEither(parseSseResponseDetailed(responseBody))
-                                            .tapError(capture)
-                                            .mapError(_ =>
-                                              YallmoError
-                                                .ProtocolFailure("Invalid or failed OpenAI Codex response stream")
-                                            )
-                                        else {
-                                          val message = s"OpenAI Codex returned HTTP ${response.status.code}"
-                                          capture(message) *> ZIO.fail(YallmoError.HttpFailure(message))
-                                        }).tapError(_ => accounting.logUnstored(inference))
+          LlmProviderPayloadDebug.captureResponseBody(turnId, "OpenAI Codex", model, responseBody) *>
+            accounting.logDiagnostics *> (if response.status.isSuccess then
+                                            ZIO
+                                              .fromEither(parseSseResponseDetailed(responseBody))
+                                              .map(_.copy(originalBody = Some(responseBody)))
+                                              .tapError(capture)
+                                              .mapError(_ =>
+                                                YallmoError
+                                                  .ProtocolFailure("Invalid or failed OpenAI Codex response stream")
+                                              )
+                                          else {
+                                            val message = s"OpenAI Codex returned HTTP ${response.status.code}"
+                                            capture(message) *> ZIO.fail(YallmoError.HttpFailure(message))
+                                          }).tapError(_ => accounting.logUnstored(inference))
         }
       }
-      .timeoutFail(YallmoError.HttpFailure("OpenAI Codex request timed out"))(RequestTimeout)
+      .timeoutFail(YallmoError.HttpFailure("OpenAI Codex request timed out"))(RequestTimeout))
   }
 
   private def userInput(prompt: String): ujson.Arr =
@@ -213,6 +225,26 @@ object OpenAiCodexClient {
       outgoing <- ZIO.fromEither(SandboxProviderHttpClient.configure(client, CodexResponsesUrl))
       access <- OpenAiCodexAuth.inMemory(credentials)
     } yield new OpenAiCodexClient(outgoing, access)
+
+  private def validHeaderIdentity(value: String): Boolean =
+    value.nonEmpty && value.length <= 512 && value.head != ' ' && value.last != ' ' &&
+      value.forall(char => char >= ' ' && char <= '~')
+
+  /** OpenAI's client-request-ID format applies to the per-call TurnId, including IDs decoded by host code. */
+  private def validateTurnId(turnId: TurnId): Either[String, Unit] =
+    Either.cond(
+      validHeaderIdentity(TurnId.value(turnId)),
+      (),
+      "OpenAI Codex turn ID must be 1–512 printable ASCII characters without leading or trailing spaces"
+    )
+
+  /** Preserve the existing conservative provider-local safety policy for exact HTTP session IDs. */
+  private def validateCacheKey(cacheKey: Option[CacheKey]): Either[String, Unit] =
+    Either.cond(
+      cacheKey.forall(key => validHeaderIdentity(key.value)),
+      (),
+      "OpenAI Codex cache key must be 1–512 printable ASCII characters without leading or trailing spaces"
+    )
 
   private[openai] def requestBody[R](
       history: ujson.Arr,
@@ -461,5 +493,6 @@ private[openai] final case class OpenAiCodexResponse(
     text: Option[String],
     responseId: Option[String] = None,
     status: Option[String] = None,
-    usage: Option[fmgp.yallmo.model.ModelUsage] = None
+    usage: Option[fmgp.yallmo.model.ModelUsage] = None,
+    originalBody: Option[String] = None
 )

@@ -2,7 +2,7 @@ package fmgp.yallmo.provider.openai
 
 import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
 import fmgp.yallmo.orchestration.config.OAuthCredentialsConfig
-import fmgp.yallmo.model.{AgentId, MessagePayload, TurnId}
+import fmgp.yallmo.model.{AgentId, CacheKey, MessagePayload, TurnId, YallmoError}
 import fmgp.yallmo.tool.FunctionGenericOutput
 import fmgp.yallmo.tool.scalamode.{HelloWorldService, ScalamodeTool, ScalamodeService, ScalamodeToolDefinition}
 import fmgp.yallmo.orchestration.{AgentFunction, AgentTool, ExternalFunctionCall, ExternalFunctionResult, ToolWiring}
@@ -284,12 +284,22 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
       run {
         for {
           requests <- Ref.make(0)
+          turnId = TurnId.fresh
           client = fakeClient(request =>
             ZIO
               .attempt {
                 assertEquals(request.url.toString, OpenAiCodexClient.CodexResponsesUrl)
                 assertEquals(request.headers.get("Authorization"), Some(s"Bearer ${OpenAiCodexAuth.ProxyAccessToken}"))
                 assertEquals(request.headers.get("chatgpt-account-id"), None)
+                assertEquals(request.headers.get("originator"), Some("yallmo"))
+                assertEquals(request.headers.get("User-Agent"), Some("Yallmo"))
+                assertEquals(request.headers.get("session-id"), Option.when(useAgent)("proxy-session"))
+                assert(
+                  request.headers
+                    .get("x-client-request-id")
+                    .exists(value => scala.util.Try(java.util.UUID.fromString(value)).isSuccess)
+                )
+                if useAgent then assertEquals(request.headers.get("x-client-request-id"), Some(TurnId.value(turnId)))
                 Response.text(
                   """data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Proxy reply"}]}]}}""" + "\n\n"
                 )
@@ -307,7 +317,9 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
                 .turn(
                   AgentTurnRequest(
                     "gpt-6.1-sol",
-                    Chunk(MessagePayload.User("Hello"), MessagePayload.Instructions("Be concise"))
+                    Chunk(MessagePayload.User("Hello"), MessagePayload.Instructions("Be concise")),
+                    cacheKey = Some(CacheKey.from("proxy-session").toOption.get),
+                    turnId = turnId
                   )
                 )
                 .map(turn => assertEquals(turn.output, Chunk(MessagePayload.Assistant("Proxy reply"))))
@@ -389,7 +401,16 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
           assertEquals(incoming.url.toString, OpenAiCodexClient.CodexResponsesUrl)
           assertEquals(incoming.headers.get("Authorization"), Some(s"Bearer ${inferenceCredentials.accessToken}"))
           assertEquals(incoming.headers.get("chatgpt-account-id"), Some("test-account"))
+          assertEquals(incoming.headers.get("originator"), Some("yallmo"))
+          assertEquals(incoming.headers.get("User-Agent"), Some("Yallmo"))
+          assertEquals(incoming.headers.get("session-id"), None)
+          assert(
+            incoming.headers
+              .get("x-client-request-id")
+              .exists(value => scala.util.Try(java.util.UUID.fromString(value)).isSuccess)
+          )
           val wire = ujson.read(body)
+          assert(!wire.obj.contains("prompt_cache_key"))
           assertEquals(wire("model").str, "legacy-model")
           assertEquals(wire("instructions").str, "Provider instructions")
           assertEquals(wire("input")(0)("content")(0)("text").str, "Hello")
@@ -410,6 +431,273 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
       } yield text
     }
     assertEquals(result, "Provider reply")
+  }
+
+  test("native Codex separates optional session cache grouping from exact per-turn request tracing") {
+    val keys = List(None, Some("550e8400-e29b-41d4-a716-446655440000"), Some("k" * 65), Some("k" * 512), Some("a b"))
+    keys.foreach { expectedKey =>
+      run {
+        val turnId = TurnId.fresh
+        val client = fakeClient(request =>
+          request.body.asString.flatMap(body =>
+            ZIO.attempt {
+              assertEquals(ujson.read(body).obj.get("prompt_cache_key").map(_.str), expectedKey)
+              assertEquals(request.headers.get("session-id"), expectedKey)
+              assertEquals(request.headers.get("x-client-request-id"), Some(TurnId.value(turnId)))
+              assertEquals(request.headers.get("originator"), Some("yallmo"))
+              assertEquals(request.headers.get("User-Agent"), Some("Yallmo"))
+              assertEquals(request.headers.get("Authorization"), Some(s"Bearer ${inferenceCredentials.accessToken}"))
+              assertEquals(request.headers.get("chatgpt-account-id"), Some("test-account"))
+              Response.text(
+                """data: {"type":"response.completed","response":{"status":"completed","output":[]}}""" + "\n\n"
+              )
+            }
+          )
+        )
+        for {
+          provider <- OpenAiCodexClient.make(Some(inferenceCredentials)).provideEnvironment(ZEnvironment(client))
+          request = AgentTurnRequest(
+            "fixture-model",
+            Chunk(MessagePayload.User("Hello"), MessagePayload.Instructions("Be concise")),
+            cacheKey = expectedKey.map(value => CacheKey.from(value).toOption.get),
+            turnId = turnId
+          )
+          response <- new ChatGPTAgent(AgentId("session-agent"), provider).turn(request)
+        } yield assertEquals(response.inference.map(_.turnId), Some(request.turnId))
+      }
+    }
+  }
+
+  test("repeated calls keep the cache key stable while tracing each native turn separately") {
+    run {
+      for {
+        seen <- Ref.make(Vector.empty[String])
+        key = CacheKey.from("shared-session").toOption.get
+        ids = List(TurnId.fresh, TurnId.fresh)
+        client = fakeClient(request =>
+          request.body.asString.flatMap { body =>
+            ZIO
+              .attempt {
+                assertEquals(request.headers.get("session-id"), Some(key.value))
+                assertEquals(ujson.read(body)("prompt_cache_key").str, key.value)
+                request.headers.get("x-client-request-id").get
+              }
+              .flatMap(id => seen.update(_ :+ id))
+              .as(
+                Response.text(
+                  """data: {"type":"response.completed","response":{"status":"completed","output":[]}}""" + "\n\n"
+                )
+              )
+          }
+        )
+        provider <- OpenAiCodexClient.make(Some(inferenceCredentials)).provideEnvironment(ZEnvironment(client))
+        agent = new ChatGPTAgent(AgentId("same-session"), provider)
+        _ <- ZIO.foreachDiscard(ids)(id =>
+          agent.turn(
+            AgentTurnRequest(
+              "fixture-model",
+              Chunk(MessagePayload.User("Hello"), MessagePayload.Instructions("Be concise")),
+              cacheKey = Some(key),
+              turnId = id
+            )
+          )
+        )
+        headers <- seen.get
+      } yield {
+        assertEquals(headers, ids.map(TurnId.value).toVector)
+        assertEquals(headers.distinct.size, 2)
+      }
+    }
+  }
+
+  test("unsafe decoded turn IDs are rejected before OAuth refresh or HTTP dispatch") {
+    import zio.json.*
+    List("", " leading", "trailing ", "x\r\ny", "x\u0000y", "x\ty", "x\u007fy", "caf\u00e9", "t" * 513).foreach {
+      value =>
+        run {
+          for {
+            calls <- Ref.make(0)
+            client = fakeClient(_ => calls.update(_ + 1) *> ZIO.fail(new IllegalStateException("Unexpected HTTP call")))
+            provider <- OpenAiCodexClient
+              .make(Some(inferenceCredentials.copy(expiresAtMillis = 0)))
+              .provideEnvironment(ZEnvironment(client))
+            turnId = ujson.write(value).fromJson[TurnId].toOption.get
+            request = AgentTurnRequest(
+              "fixture-model",
+              Chunk(MessagePayload.User("Hello"), MessagePayload.Instructions("Be concise")),
+              turnId = turnId
+            )
+            agentResult <- new ChatGPTAgent(AgentId("unsafe-turn"), provider).turn(request).either
+            directResult <- provider.complete(ujson.Obj("model" -> "fixture-model"), turnId).either
+            count <- calls.get
+          } yield {
+            assert(agentResult.swap.toOption.exists(_.isInstanceOf[YallmoError.InvalidConfig]))
+            assert(directResult.swap.toOption.exists(_.isInstanceOf[YallmoError.InvalidConfig]))
+            assertEquals(count, 0)
+          }
+        }
+    }
+  }
+
+  test("native Codex rejects unsafe exact cache keys before inference dispatch or OAuth refresh") {
+    val invalid = List("", " leading", "trailing ", "x\r\ny", "x\u0000y", "x\ty", "x\u007fy", "caf\u00e9", "k" * 513)
+    invalid.foreach { value =>
+      run {
+        for {
+          calls <- Ref.make(0)
+          client = fakeClient(_ => calls.update(_ + 1) *> ZIO.fail(new IllegalStateException("Unexpected HTTP call")))
+          provider <- OpenAiCodexClient
+            .make(Some(inferenceCredentials.copy(expiresAtMillis = 0)))
+            .provideEnvironment(ZEnvironment(client))
+          // Session-derived keys also reach this provider boundary unchanged, even if an unsafe ID bypassed validation.
+          key = CacheKey.fromSession(fmgp.yallmo.orchestration.SessionId.unsafe(value))
+          request = AgentTurnRequest(
+            "fixture-model",
+            Chunk(MessagePayload.User("Hello"), MessagePayload.Instructions("Be concise")),
+            cacheKey = Some(key)
+          )
+          agentResult <- new ChatGPTAgent(AgentId("session-agent"), provider).turn(request).either
+          directResult <- provider
+            .complete(ujson.Obj("model" -> "fixture-model"), TurnId.fresh, cacheKey = Some(key))
+            .either
+          count <- calls.get
+        } yield {
+          List(agentResult, directResult).foreach { result =>
+            assert(result.swap.toOption.exists(_.isInstanceOf[YallmoError.InvalidConfig]))
+          }
+          assertEquals(count, 0)
+        }
+      }
+    }
+  }
+
+  test("keyless direct Codex completion omits session grouping but sends its exact turn ID") {
+    run {
+      val turnId = TurnId.fresh
+      val client = fakeClient(request =>
+        ZIO.attempt {
+          assertEquals(request.headers.get("session-id"), None)
+          assertEquals(request.headers.get("x-client-request-id"), Some(TurnId.value(turnId)))
+          Response.text(
+            """data: {"type":"response.completed","response":{"status":"completed","output":[]}}""" + "\n\n"
+          )
+        }
+      )
+      for {
+        provider <- OpenAiCodexClient.make(Some(inferenceCredentials)).provideEnvironment(ZEnvironment(client))
+        result <- provider.complete(ujson.Obj("model" -> "fixture-model"), turnId)
+      } yield assertEquals(result.output.size, 0)
+    }
+  }
+
+  test("native debug files retain request payloads and structured raw JSON or SSE responses") {
+    import fmgp.yallmo.{LlmDebugCapture, LlmProviderPayloadDebug}
+    import fmgp.yallmo.provider.oai.{OAIAgent, OAIConfig, OAILlmProvider}
+    import java.nio.file.Files
+    import scala.jdk.CollectionConverters.*
+
+    Seq("codex", "chat", "audio").foreach { backend =>
+      val codex = backend == "codex"
+      val audio = backend == "audio"
+      val directory = Files.createTempDirectory("original-provider-body-")
+      try {
+        val responseBody =
+          if codex then
+            """event: response.output_text.delta
+              |data: {"type":"response.output_text.delta","delta":"Reply"}
+              |
+              |event: response.completed
+              |data: {"type":"response.completed","response":{"id":"resp-original","status":"completed","provider_extra":{"keep":true},"usage":{"input_tokens":8,"output_tokens":3},"output":[{"type":"reasoning","id":"rs-1","encrypted_content":"original-continuation","summary":[]},{"type":"message","content":[{"type":"output_text","text":"Reply"}]}]}}
+              |
+              |data: [DONE]
+              |
+              |""".stripMargin.replace("\n", "\r\n")
+          else """{ "id": "chat-original", "provider_extra": {"keep": true},
+              |  "usage": {"prompt_tokens":8,"completion_tokens":3},
+              |  "choices": [{"message":{"content":"Reply"},"finish_reason":"stop"}] }
+              |""".stripMargin
+        val blob = fmgp.yallmo.model.Blob(
+          fmgp.yallmo.model.BlobId.fresh(),
+          Chunk.fromArray("private-recording".getBytes(java.nio.charset.StandardCharsets.UTF_8))
+        )
+        val input = Chunk(MessagePayload.User("Hello")) ++
+          Option.when(audio)(MessagePayload.AudioAttachment(blob.id, fmgp.yallmo.model.AudioFormat.Wav)).toSeq :+
+          MessagePayload.Instructions("Test")
+        val request = AgentTurnRequest(
+          "test-model",
+          input,
+          cacheKey = Some(CacheKey.from("debug-cache-key").toOption.get),
+          readBlob = _ => ZIO.succeed(blob)
+        )
+        run {
+          LlmDebugCapture.withDirectory(directory) {
+            for {
+              sentBody <- Ref.make("")
+              client = fakeClient(incoming =>
+                incoming.body.asString.flatMap(sentBody.set).as(Response.text(responseBody))
+              )
+              agent <-
+                if codex then
+                  OpenAiCodexClient
+                    .make(Some(inferenceCredentials))
+                    .provideEnvironment(ZEnvironment(client))
+                    .map(provider => new ChatGPTAgent(AgentId("test"), provider))
+                else
+                  ZIO.succeed(
+                    OAIAgent.make(
+                      AgentId("test"),
+                      OAILlmProvider(client, OAIConfig("https://example.test/v1", "test-model"))
+                    )
+                  )
+              _ <- agent.turn(request)
+              actualRequest <- sentBody.get
+              capturedRequest <- ZIO.attempt(
+                ujson.read(Files.readString(directory.resolve(s"${request.turnId}-request.json")))
+              )
+              capturedResponse <- ZIO.attempt(
+                ujson.read(Files.readString(directory.resolve(s"${request.turnId}-response.json")))
+              )
+              _ <- ZIO.attempt {
+                assert(!capturedRequest.obj.contains("originalBody"))
+                assert(!capturedRequest.obj.contains("raw"))
+                if audio then {
+                  val recording = java.util.Base64.getEncoder.encodeToString(blob.bytes.toArray)
+                  assert(actualRequest.contains(recording))
+                  assert(!ujson.write(capturedRequest).contains(recording))
+                } else assertEquals(capturedRequest("payload"), ujson.read(actualRequest))
+                if codex then {
+                  assertEquals(capturedRequest("payload")("prompt_cache_key").str, "debug-cache-key")
+                  val raw = capturedResponse("raw")
+                  assertEquals(raw.arr.size, 3)
+                  assertEquals(raw(0)("event").str, "response.output_text.delta")
+                  assertEquals(raw(0)("data")("delta").str, "Reply")
+                  assertEquals(raw(1)("event").str, "response.completed")
+                  assertEquals(raw(1)("data")("response")("usage")("input_tokens").num, 8.0)
+                  assertEquals(
+                    raw(1)("data")("response")("output")(0)("encrypted_content").str,
+                    "original-continuation"
+                  )
+                  assertEquals(raw(2)("data").str, "[DONE]")
+                } else assertEquals(capturedResponse("raw"), ujson.read(responseBody))
+                assert(!capturedResponse.obj.contains("originalBody"))
+                assertEquals(capturedResponse("text").str, "Reply")
+              }
+              privateRequest = request.copy(turnId = TurnId.fresh)
+              _ <- LlmProviderPayloadDebug.withoutCapture(agent.turn(privateRequest))
+              _ <- ZIO.attempt {
+                assert(!Files.exists(directory.resolve(s"${privateRequest.turnId}-request.json")))
+                assert(!Files.exists(directory.resolve(s"${privateRequest.turnId}-response.json")))
+              }
+            } yield ()
+          }
+        }
+      } finally {
+        val files = Files.list(directory)
+        try files.iterator().asScala.foreach(Files.deleteIfExists)
+        finally files.close()
+        Files.deleteIfExists(directory)
+      }
+    }
   }
 
   test("failed Codex streams and HTTP errors retain redacted evidence linked to the native turn") {
@@ -449,11 +737,17 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
         val files = Files.list(directory)
         val paths = try files.iterator().asScala.toVector
         finally files.close()
-        assertEquals(paths.size, 2)
+        assertEquals(paths.size, 3)
         val failurePath = paths.find(_.getFileName.toString.endsWith("-failure.json")).get
         val failure = ujson.read(Files.readString(failurePath))
         val turnId = failure("turnId").str
         assert(Files.exists(directory.resolve(s"$turnId-request.json")))
+        val capturedResponse = ujson.read(Files.readString(directory.resolve(s"$turnId-response.json")))
+        assertEquals(
+          capturedResponse("raw"),
+          if status == Status.Ok then ujson.Arr(ujson.Obj("data" -> errorBody)) else errorBody
+        )
+        assert(!capturedResponse.obj.contains("originalBody"))
         assertEquals(failure("model").str, "test-model")
         assertEquals(failure("payload")("httpStatus").num.toInt, status.code)
         assertEquals(

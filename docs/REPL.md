@@ -265,8 +265,9 @@ Interruption and exit controls are listed in the [client controls guide](CLIENT_
 Prefix a prompt with `//` to send a literal prompt beginning
 with `/`. Provider request captures are written under `debug/` relative to the REPL's startup directory and can contain
 prompt and tool-result content; `/debug request` displays only the most recent capture from the current session. Captures
-are not automatically cleaned up. Use `/debug request` only in an appropriate local terminal. Provider continuations are
-redacted before capture.
+are not automatically cleaned up. Use `/debug request` only in an appropriate local terminal.
+
+Request files contain `payload`. Response files contain `raw`
 
 ## Terminal logging and debug exports
 

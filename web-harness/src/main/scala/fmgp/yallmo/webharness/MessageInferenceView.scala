@@ -5,13 +5,11 @@ import fmgp.yallmo.model.{ExecutionId, InferenceMetadata, TurnId}
 import fmgp.yallmo.orchestration.config.ProviderId
 
 private[webharness] object MessageInferenceView {
-  def apply(inference: Option[InferenceMetadata]): HtmlElement =
+  def apply(inference: InferenceMetadata): HtmlElement =
     div(
       cls := "message-debug-inference",
       strong("Inference details"),
-      inference.fold[HtmlElement](p("No inference metadata")) { value =>
-        dl(fields(value).map { (label, text) => div(dt(label), dd(text)) })
-      }
+      dl(fields(inference).map { (label, text) => div(dt(label), dd(text)) })
     )
 
   private[webharness] def fields(value: InferenceMetadata): Seq[(String, String)] = {

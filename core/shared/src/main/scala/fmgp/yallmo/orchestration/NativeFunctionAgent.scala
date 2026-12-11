@@ -90,7 +90,8 @@ final case class NativeFunctionAgent[R <: Agent[Any]](
         toolGroups = context.tools,
         parallelToolCalls = parallelToolCalls,
         options = options,
-        executionId = runContext.executionId
+        executionId = runContext.executionId,
+        cacheKey = runContext.cacheKey
       )
       send(policy.filterRequest(request))
         .mapError(error => YallmoError.AgentExecutionFailed(id, error.getMessage, error))

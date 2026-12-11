@@ -12,7 +12,7 @@ final class AgentRunnerExecutionIdSuite extends ZSuite {
   private val key = FunctionKey.unsafe("probe")
   private def call(label: String) = FunctionCall(FunctionCallId.unsafe(label), key, "{}")
 
-  testZ("model turns, each refreshed tool context and final snapshot share one execution ID") {
+  testZ("model turns, refreshed tools, continuations and final snapshot retain execution identity and cache key") {
     for {
       requests <- Ref.make(Chunk.empty[AgentTurnRequest])
       contexts <- Ref.make(Chunk.empty[RunContext])
@@ -37,11 +37,20 @@ final class AgentRunnerExecutionIdSuite extends ZSuite {
       program = AgentContinuations.withCurrentContinuations(native, start = 1)
       runner = new AgentRunner[Any](Map(key -> tool))
       context = StaticContext[Any]("Test", functions = Chunk(tool.definition))
-      result <- runner.runWithContext(program, AgentTask("use probe"), context, RunContext(executionId = None))
+      cacheKey = CacheKey.fromSession(SessionId.unsafe("key-probe"))
+      result <- runner.runWithContext(
+        program,
+        AgentTask("use probe"),
+        context,
+        RunContext(executionId = None, cacheKey = Some(cacheKey))
+      )
       seen <- requests.get
       tools <- contexts.get
     } yield {
       assertEquals(seen.size, 2)
+      assertEquals(seen.map(_.cacheKey), Chunk(Some(cacheKey), Some(cacheKey)))
+      assertEquals(tools.map(_.cacheKey), Chunk(Some(cacheKey), Some(cacheKey)))
+      assertEquals(result.runContext.cacheKey, Some(cacheKey))
       assertEquals(tools.size, 2)
       val executionId = result.runContext.executionId
       assert(executionId.nonEmpty)
@@ -80,6 +89,7 @@ final class AgentRunnerExecutionIdSuite extends ZSuite {
       val all = toolContexts ++ modelContexts
       assertEquals(all.size, 3)
       assert(all.forall(_.executionId.nonEmpty))
+      assert(all.forall(_.cacheKey.isEmpty))
       assertEquals(all.map(_.executionId).distinct.size, 3)
       assertEquals(toolContexts.head.messages, Seq(MessagePayload.ToolCall(call("direct-first"))))
       assertEquals(modelContexts.head.messages, Seq(MessagePayload.User("hello")))

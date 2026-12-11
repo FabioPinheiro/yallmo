@@ -609,7 +609,7 @@ final class YallmoProtocolSuite extends FunSuite {
   test("notifications have no ID and use the same concrete derived envelope") {
     assertWire(
       JsonRpc.Notification(TurnStarted.method, TurnStarted.Params(Json.Str("r3"), "c1", "run1", sessionId)),
-      """{"method":"turn.started","params":{"requestId":"r3","commandId":"c1","runId":"run1","sessionId":"s1"},"jsonrpc":"2.0"}"""
+      """{"method":"turn.started","params":{"turnId":"r3","commandId":"c1","runId":"run1","sessionId":"s1"},"jsonrpc":"2.0"}"""
     )
     assertWire(
       JsonRpc.Notification(TurnProgress.method, TurnProgress.Params("run1", "Working")),

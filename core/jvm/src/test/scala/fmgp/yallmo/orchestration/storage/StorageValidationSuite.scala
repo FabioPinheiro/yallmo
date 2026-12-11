@@ -8,11 +8,11 @@ import munit.FunSuite
 import zio.*
 
 final class StorageValidationSuite extends FunSuite {
-  test("legacy inference requestId loads as turnId without rewriting existing storage") {
+  test("turnId inference metadata loads without changing its identity or stored record") {
     directory { root =>
       val inference = InferenceMetadata(TurnId.fresh, ExecutionId.fresh, None, "test-model", None)
-      val stored = CanonicalArtifactHash.store(message("legacy inference")).copy(inference = Some(inference))
-      val contents = envelope(stored).replace("\"turnId\":", "\"requestId\":") + "\n"
+      val stored = CanonicalArtifactHash.store(message("recorded inference")).copy(inference = Some(inference))
+      val contents = envelope(stored) + "\n"
       Files.writeString(root.resolve("objects.jsonl"), contents)
 
       val storage = run(StorageFS.open(root))
@@ -21,6 +21,23 @@ final class StorageValidationSuite extends FunSuite {
       assertEquals(loaded.id, stored.id)
       assertEquals(Files.readString(root.resolve("objects.jsonl")), contents)
       assert(envelope(stored).contains("\"turnId\":"))
+    }
+  }
+
+  test("requestId-only inference metadata is unsupported and never migrated on load") {
+    directory { root =>
+      val inference = InferenceMetadata(TurnId.fresh, ExecutionId.fresh, None, "test-model", None)
+      val stored = CanonicalArtifactHash.store(message("unsupported inference")).copy(inference = Some(inference))
+      val contents = envelope(stored).replace("\"turnId\":", "\"requestId\":") + "\n"
+      Files.writeString(root.resolve("objects.jsonl"), contents)
+
+      val error = run(StorageFS.open(root).either).swap.toOption.get
+      assert(error.isInstanceOf[YallmoError.StorageFailure])
+      assertEquals(
+        error.getMessage,
+        "objects.jsonl record 1: invalid envelope JSON; expected id, kind and value fields"
+      )
+      assertEquals(Files.readString(root.resolve("objects.jsonl")), contents)
     }
   }
 

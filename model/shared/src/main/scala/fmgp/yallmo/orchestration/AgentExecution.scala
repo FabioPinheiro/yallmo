@@ -1,6 +1,6 @@
 package fmgp.yallmo.orchestration
 
-import fmgp.yallmo.model.{AgentId, Message, InferenceMetadata, MessageId, MessagePayload, YallmoError}
+import fmgp.yallmo.model.{AgentId, Message, InferenceMetadata, MessageId, MessagePayload, YallmoError, CacheKey}
 import zio.{Chunk, ZIO}
 
 /** A configured recipient of one message, not an agent loop. Payload support belongs to the recipient, not storage.
@@ -39,7 +39,8 @@ abstract class AgentExecution[-R] private[orchestration] () {
     */
   private[orchestration] def run(
       task: AgentTask,
-      history: ManagedHistory
+      history: ManagedHistory,
+      cacheKey: Option[CacheKey] = None
   ): ZIO[R, YallmoError, AgentTurnResult]
 }
 

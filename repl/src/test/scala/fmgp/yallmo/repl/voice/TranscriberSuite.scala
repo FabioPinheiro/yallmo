@@ -55,17 +55,21 @@ final class TranscriberSuite extends FunSuite {
     val secondAudio = audio.copy(input = audio.input.copy(blobId = BlobId.fresh()), bytes = Chunk[Byte](4, 5))
     assertEquals(run(fixture.voice.transcribe(audio)), "transcript")
     assertEquals(run(fixture.voice.transcribe(secondAudio)), "transcript")
+    val requests = fixture.requests.toList
+    assertEquals(requests.size, 2)
+    assertEquals(requests.map(_.turnId).distinct.size, 2)
     assertEquals(
-      fixture.requests.toList.map(_.copy(readBlob = Blob.unavailable)),
-      List(audio, secondAudio).map(value =>
+      requests.map(_.copy(readBlob = Blob.unavailable)),
+      List(audio, secondAudio).zip(requests).map { (value, request) =>
         AgentTurnRequest(
           settings.model,
           Chunk(value.input, MessagePayload.Instructions(settings.systemPrompt)),
           tools = Chunk.empty,
           parallelToolCalls = false,
-          options = ProviderGenerateOptions(responseMimeType = None)
+          options = ProviderGenerateOptions(responseMimeType = None),
+          turnId = request.turnId
         )
-      )
+      }
     )
     val sessions = run(fixture.store.listSessions)
     assertEquals(sessions.size, 2)

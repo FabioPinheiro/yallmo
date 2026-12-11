@@ -21,7 +21,6 @@ final class MessageInferenceViewSuite extends FunSuite {
         "Execution ID" -> ExecutionId.value(inference.executionId),
         "Configured provider ID" -> "configured-local",
         "Model" -> "fixture-model",
-        "Usage" -> "Reported",
         "inputTokens" -> "24576",
         "cachedInputTokens" -> "12288",
         "outputTokens" -> "500",
@@ -34,11 +33,10 @@ final class MessageInferenceViewSuite extends FunSuite {
     )
   }
 
-  test("missing provider and unreported usage are explicit, not zero counters") {
+  test("missing provider remains explicit when token usage is absent") {
     val fields = MessageInferenceView.fields(MessageUsageFixtures.inference.copy(providerId = None, usage = None))
     assertEquals(fields.toMap.apply("Configured provider ID"), "Unavailable")
-    assertEquals(fields.last, "Usage" -> "Not reported")
-    assertEquals(fields.length, 5)
+    assertEquals(fields.length, 4)
   }
 
   test("reported zero stays zero while each missing optional counter stays unknown") {
@@ -59,6 +57,5 @@ final class MessageInferenceViewSuite extends FunSuite {
       "reportedTotalTokens"
     )
       .foreach(label => assertEquals(fields(label), "Unknown"))
-    assertEquals(fields("Usage"), "Reported")
   }
 }

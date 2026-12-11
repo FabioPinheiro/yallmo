@@ -41,8 +41,21 @@
 - Implemented in `core/jvm/src/main/scala/fmgp/yallmo/provider/openai/ChatGPTAgent.scala`; requires one ChatGPT provider.
 - Resolution customizes permitted tool wiring and binds default Scalamode services when that function is available.
 - Validates/maps a native turn to the Codex Responses protocol, delegates completion, and parses the response.
-- The shared connection owns OAuth and HTTP inference; the adapter handles turn mapping and diagnostics.
+- Passes the optional typed `CacheKey` per call: native Codex sends its exact value as `prompt_cache_key` and `session-id`, omitting those when absent. `x-client-request-id` always carries the existing per-call `TurnId.value`, including keyless calls, matching OpenAI's request-tracing guidance. Provider-local HTTP-value validation runs before auth/dispatch; no current-session state is retained by the shared connection. See the [cache-key contract](../../../docs/OPENAI_CACHE_KEY_DESIGN.md). Generic OAI is unchanged.
+- The shared connection owns OAuth, HTTP inference and wire-body capture; the adapter handles turn mapping and adds the normalized response summary without replacing the original body.
 - Returns text, reasoning continuations and function calls; audio input is unsupported and tools run in the runner.
+
+### Provider debug body capture
+
+OAI and Codex connections capture requests at the HTTP boundary and responses before validation. Request files contain
+only the redacted `payload` (including configured cache keys); audio requests keep blob references, not inline recording
+bytes. Response files use `raw`: JSON bodies directly, or ordered SSE event arrays with parsed `data`, event names and
+optional `id`/`retry` fields. Repeated events, usage and provider-specific fields are not truncated. Comments/unknown SSE
+lines are retained as `otherLines`; non-JSON data (including `[DONE]` and malformed/error text) stays text. Wire whitespace
+and framing are not retained. Native adapters add their response summary while retaining `raw`. Raw response data is
+private and unredacted, including sensitive provider continuations. HTTP headers are not captured. Sensitive-workflow
+suppression and best-effort capture remain in force. Failed/unmappable responses retain their raw capture; Codex also
+keeps bounded/redacted failure evidence.
 
 ## CoachAgent
 

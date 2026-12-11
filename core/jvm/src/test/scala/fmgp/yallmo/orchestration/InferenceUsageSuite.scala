@@ -29,6 +29,42 @@ final class InferenceUsageSuite extends FunSuite {
   private val tool = ToolDefinition(ToolKey.unsafe("probe-tool"), Set(probe.definition))
 
   for backend <- List("chat", "responses") do {
+    test(s"$backend: request turn identity is shared by inference metadata and debug request/response files") {
+      withRoot { root =>
+        run {
+          val executionId = ExecutionId.fresh
+          val request = fmgp.yallmo.model.llm.AgentTurnRequest(
+            "fixture-model",
+            Seq(MessagePayload.User("hello"), MessagePayload.Instructions("System")),
+            executionId = Some(executionId)
+          )
+          for {
+            wire <- Ref.make(Vector.empty[String])
+            client = fakeClient(httpRequest =>
+              httpRequest.body.asString.flatMap(body => wire.update(_ :+ body)).as(Response.text(reply(backend)))
+            )
+            catalog <- configured(backend, client)
+            resolved <- catalog.resolve(agent)
+            captured <- fmgp.yallmo.LlmDebugCapture.withDirectory(root) {
+              fmgp.yallmo.LlmProviderPayloadDebug.withRequestCapture(resolved.adapter.turn(request))
+            }
+            (response, path) = captured
+            bodies <- wire.get
+          } yield {
+            val id = TurnId.value(request.turnId)
+            val requestPath = root.resolve(s"$id-request.json")
+            val responsePath = root.resolve(s"$id-response.json")
+            assertEquals(response.inference.map(_.turnId), Some(request.turnId))
+            assertEquals(response.inference.map(_.executionId), Some(executionId))
+            assertEquals(path, Some(requestPath))
+            assertEquals(ujson.read(Files.readString(requestPath))("turnId").str, id)
+            assertEquals(ujson.read(Files.readString(responsePath))("turnId").str, id)
+            assert(bodies.forall(body => !body.contains(id) && !body.contains("turnId") && !body.contains("requestId")))
+          }
+        }
+      }
+    }
+
     test(
       s"$backend: configured native session, branch and invocation persist usage after restart with request-local identities"
     ) {
@@ -37,9 +73,15 @@ final class InferenceUsageSuite extends FunSuite {
           for {
             calls <- Ref.make(0)
             wire <- Ref.make(Vector.empty[String])
+            clientIds <- Ref.make(Vector.empty[Option[String]])
             client = fakeClient(request =>
-              request.body.asString.flatMap(body => wire.update(_ :+ body)) *>
-                calls.update(_ + 1).as(Response.text(reply(backend)))
+              request.body.asString.flatMap { body =>
+                ZIO.attempt {
+                  val key = ujson.read(body).obj.get("prompt_cache_key").map(_.str)
+                  assertEquals(request.headers.get("session-id"), key)
+                  assertEquals(request.headers.get("x-client-request-id").nonEmpty, backend == "responses")
+                } *> wire.update(_ :+ body) *> clientIds.update(_ :+ request.headers.get("x-client-request-id"))
+              } *> calls.update(_ + 1).as(Response.text(reply(backend)))
             )
             catalog <- configured(backend, client)
             resolved <- catalog.resolve(agent)
@@ -55,7 +97,7 @@ final class InferenceUsageSuite extends FunSuite {
             input = Message(MessageData(user, None, Instant.EPOCH, MessagePayload.User("invoke"))).copy(
               inference = Some(
                 InferenceMetadata(
-                  RequestId.fresh,
+                  TurnId.fresh,
                   ExecutionId.fresh,
                   None,
                   "untrusted",
@@ -69,9 +111,10 @@ final class InferenceUsageSuite extends FunSuite {
             loaded <- restarted.loadSession(session)
             count <- calls.get
             bodies <- wire.get
+            headerIds <- clientIds.get
             replay <- restarted.putMessage(invoked.copy(inference = None))
             replaced <- restarted.putMessage(
-              invoked.copy(inference = invoked.inference.map(_.copy(requestId = RequestId.fresh)))
+              invoked.copy(inference = invoked.inference.map(_.copy(turnId = TurnId.fresh)))
             )
             rebased <- orchestrator.rebase(input.id, invoked.id, None)
             afterReplay <- StorageFS.open(root)
@@ -79,9 +122,22 @@ final class InferenceUsageSuite extends FunSuite {
           } yield {
             assert(resolved eq cached)
             assertEquals(count, 4)
+            val keys = bodies.map(body => ujson.read(body).obj.get("prompt_cache_key").map(_.str))
+            assertEquals(
+              keys,
+              if backend == "responses" then Vector(Some(session.value), Some(session.value), None, None)
+              else Vector.fill(4)(None)
+            )
+            assert(
+              bodies.forall(body => !body.contains("prompt_cache_retention") && !body.contains("prompt_cache_options"))
+            )
             val owners = messages.flatMap(_.inference)
             assertEquals(owners.size, 4)
-            assertEquals(owners.map(_.requestId).distinct.size, 4)
+            if backend == "responses" then {
+              assertEquals(headerIds.flatten.toSet, owners.map(i => TurnId.value(i.turnId)).toSet)
+              assertEquals(headerIds.flatten.distinct.size, 4)
+            } else assertEquals(headerIds, Vector.fill(4)(None))
+            assertEquals(owners.map(_.turnId).distinct.size, 4)
             assertEquals(owners.map(_.executionId).distinct.size, 4)
             assert(owners.forall(_.providerId.contains(connection)))
             assert(owners.forall(_.usage.contains(expected)))
@@ -95,7 +151,7 @@ final class InferenceUsageSuite extends FunSuite {
             assert(messages.filter(_.payload.isInstanceOf[MessagePayload.User]).forall(_.inference.isEmpty))
             assert(
               bodies.forall(body =>
-                !body.contains("executionId") && !body.contains("requestId") && !body.contains("configured-connection")
+                !body.contains("executionId") && !body.contains("turnId") && !body.contains("configured-connection")
               )
             )
             val records = Files.readString(root.resolve("objects.jsonl")).linesIterator.toVector
@@ -113,8 +169,12 @@ final class InferenceUsageSuite extends FunSuite {
         run {
           for {
             calls <- Ref.make(0)
-            client = fakeClient(_ =>
-              calls.updateAndGet(_ + 1).map(n => Response.text(reply(backend, toolCall = n == 1, withText = withText)))
+            wire <- Ref.make(Vector.empty[String])
+            client = fakeClient(request =>
+              request.body.asString.flatMap(body => wire.update(_ :+ body)) *>
+                calls
+                  .updateAndGet(_ + 1)
+                  .map(n => Response.text(reply(backend, toolCall = n == 1, withText = withText)))
             )
             catalog <- configured(backend, client, tools = true)
             _ <- catalog.registerUser(user)
@@ -133,13 +193,19 @@ final class InferenceUsageSuite extends FunSuite {
             )
             manual <- orchestrator.invoke(input, AgentRunner.invocation(resolved))
             count <- calls.get
+            bodies <- wire.get
           } yield {
+            val keys = bodies.map(body => ujson.read(body).obj.get("prompt_cache_key").map(_.str))
+            assertEquals(
+              keys,
+              if backend == "responses" then Vector.fill(2)(Some(session.value)) else Vector.fill(2)(None)
+            )
             val messages = turn.session.messages
             val owners = messages.filter(_.inference.nonEmpty)
             assertEquals(count, 2)
             assertEquals(owners.size, 2)
             assertEquals(owners.map(_.inference.get.executionId).distinct.size, 1)
-            assertEquals(owners.map(_.inference.get.requestId).distinct.size, 2)
+            assertEquals(owners.map(_.inference.get.turnId).distinct.size, 2)
             if backend == "responses" then assert(owners.head.payload.isInstanceOf[MessagePayload.Reasoning])
             else if withText then assert(owners.head.payload.isInstanceOf[MessagePayload.Assistant])
             else assert(owners.head.payload.isInstanceOf[MessagePayload.ToolCall])
@@ -189,9 +255,72 @@ final class InferenceUsageSuite extends FunSuite {
         } yield {
           val metadata = results.flatMap(_.inference)
           assertEquals(metadata.size, 2)
-          assertEquals(metadata.map(_.requestId).distinct.size, 2)
+          assertEquals(metadata.map(_.turnId).distinct.size, 2)
           assertEquals(metadata.map(_.executionId).distinct.size, 2)
           assert(metadata.forall(_.usage.contains(expected)))
+        }
+      }
+    }
+
+    test(s"$backend: concurrent sessions, renamed/rebased history, forks and restart retain their exact session keys") {
+      withRoot { root =>
+        run {
+          for {
+            wire <- Ref.make(Vector.empty[ujson.Value])
+            clientIds <- Ref.make(Vector.empty[Option[String]])
+            both <- Promise.make[Nothing, Unit]
+            client = fakeClient(request =>
+              request.body.asString
+                .flatMap { body =>
+                  val json = ujson.read(body)
+                  ZIO.attempt {
+                    val key = json.obj.get("prompt_cache_key").map(_.str)
+                    assertEquals(request.headers.get("session-id"), key)
+                    assertEquals(request.headers.get("x-client-request-id").nonEmpty, backend == "responses")
+                  } *> clientIds.update(_ :+ request.headers.get("x-client-request-id")) *> wire.updateAndGet(_ :+ json)
+                }
+                .flatMap(seen => both.succeed(()).when(seen.size == 2) *> both.await)
+                .as(Response.text(reply(backend)))
+            )
+            catalog <- configured(backend, client)
+            _ <- catalog.registerUser(user)
+            resolved <- catalog.resolve(agent)
+            storage <- StorageFS.open(root)
+            orchestrator <- OrchestratorLive.make(storage, catalog)
+            other = SessionId.unsafe("other-session")
+            fork = SessionId.unsafe("fork-session")
+            _ <- orchestrator.createSession(session, Seq(user))
+            _ <- orchestrator.createSession(other, Seq(user))
+            execution = AgentRunner.execution(resolved)
+            _ <- ZIO.foreachPar(List(session, other))(id =>
+              orchestrator.submit(id, user, AgentTask("initial-" + id.value), execution)
+            )
+            _ <- storage.fork(session, fork)
+            _ <- orchestrator.submit(fork, user, AgentTask("fork"), execution)
+            saved <- storage.loadSession(session)
+            _ <- orchestrator.updateSessionInfo(
+              session,
+              saved.meta.fold(0L)(_.revision),
+              Some(SessionInfo(title = Some("renamed")))
+            )
+            _ <- orchestrator.moveSessionHead(session, saved.messages.lastOption.map(_.id), saved.messages.head.id)
+            _ <- orchestrator.submit(session, user, AgentTask("after-head-move"), execution)
+            restarted <- StorageFS.open(root)
+            resumed <- OrchestratorLive.make(restarted, catalog)
+            _ <- resumed.submit(session, user, AgentTask("after-restart"), execution)
+            bodies <- wire.get
+            headerIds <- clientIds.get
+          } yield {
+            val keys = bodies.map(_.obj.get("prompt_cache_key").map(_.str))
+            if backend == "responses" then {
+              assertEquals(headerIds.flatten.distinct.size, 5)
+              assertEquals(keys.take(2).toSet, Set[Option[String]](Some(session.value), Some(other.value)))
+              assertEquals(keys.drop(2), Vector(Some(fork.value), Some(session.value), Some(session.value)))
+            } else {
+              assertEquals(keys, Vector.fill(5)(None))
+              assertEquals(headerIds, Vector.fill(5)(None))
+            }
+          }
         }
       }
     }
@@ -293,7 +422,7 @@ final class InferenceUsageSuite extends FunSuite {
             assert(accounting.contains("24576"))
             assert(accounting.contains("12288"))
             assert(accounting.contains("500"))
-            assert(accounting.contains("requestId="))
+            assert(accounting.contains("turnId="))
             assert(accounting.contains("executionId="))
             assert(!accounting.contains("PRIVATE_PROMPT"))
             assert(!accounting.contains("PRIVATE_OUTPUT"))
@@ -332,7 +461,7 @@ final class InferenceUsageSuite extends FunSuite {
             assertEquals(retained, Some(original))
             assertEquals(replayed.parentId, Some(original.id))
             assertEquals(replayed.inference.flatMap(_.usage), Some(expected))
-            assert(replayed.inference.map(_.requestId) != original.inference.map(_.requestId))
+            assert(replayed.inference.map(_.turnId) != original.inference.map(_.turnId))
             val observedOriginal = observations.flatMap(_.change match {
               case EventUpdate.Pending(_, messages)      => messages.filter(_.id == original.id)
               case EventUpdate.Confirmed(_, messages, _) => messages.filter(_.id == original.id)
@@ -392,7 +521,7 @@ final class InferenceUsageSuite extends FunSuite {
             val accounting = logs.asScala.filter(_.contains("Model response not stored")).toVector
             assert(accounting.nonEmpty)
             val known = accounting.mkString("\n")
-            List("24576", "12288", "500", "requestId=", "executionId=").foreach(value => assert(known.contains(value)))
+            List("24576", "12288", "500", "turnId=", "executionId=").foreach(value => assert(known.contains(value)))
             List("PRIVATE_PROMPT", "PRIVATE_REASONING", "done").foreach(value => assert(!known.contains(value)))
           }
         })
@@ -437,11 +566,11 @@ final class InferenceUsageSuite extends FunSuite {
             val accounting = logs.asScala.filter(_.contains("Model response not stored")).toVector
             assertEquals(accounting.size, 1) // second response was never attempted, completion reports its owner
             val known = accounting.head
-            List("24576", "12288", "500", "requestId=", "executionId=").foreach(value => assert(known.contains(value)))
+            List("24576", "12288", "500", "turnId=", "executionId=").foreach(value => assert(known.contains(value)))
             List("PRIVATE_PROMPT", "PRIVATE_OUTPUT", "done", "tool result").foreach(value =>
               assert(!known.contains(value))
             )
-            assert(!known.contains(RequestId.value(inventory.flatMap(_.inference).head.requestId)))
+            assert(!known.contains(TurnId.value(inventory.flatMap(_.inference).head.turnId)))
           }
         })
       }
@@ -551,7 +680,7 @@ final class InferenceUsageSuite extends FunSuite {
             val owners = stored.messages.flatMap(_.inference)
             assertEquals(owners.size, seen.size)
             assert(owners.forall(_.usage.contains(expected)))
-            assertEquals(owners.map(_.requestId).distinct.size, seen.size)
+            assertEquals(owners.map(_.turnId).distinct.size, seen.size)
             assertEquals(owners.map(_.executionId).distinct.size, 2)
           }
         }

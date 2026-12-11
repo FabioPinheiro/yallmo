@@ -10,8 +10,9 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, StandardOpenOption}
 import java.time.Instant
 
-/** Best-effort native-turn diagnostics. Provider continuations are protected; audio diagnostics are built from blob
-  * references.
+/** Best-effort provider diagnostics. Responses retain JSON bodies or ordered SSE events in `raw`, including sensitive
+  * provider continuations; treat these files as private. Request payloads remain redacted and audio requests use blob
+  * references instead of recording bytes. Sensitive workflows can suppress capture entirely.
   */
 object LlmProviderPayloadDebug {
   private val Redacted = "<redacted>"
@@ -30,18 +31,37 @@ object LlmProviderPayloadDebug {
   def withRequestCapture[R, E, A](effect: ZIO[R, E, A]): ZIO[R, E, (A, Option[Path])] =
     ScopedRequestCapture.locally(None)(effect.zip(ScopedRequestCapture.get))
 
-  def captureRequest(turnId: TurnId, provider: String, model: String, payload: ujson.Value): UIO[Unit] =
+  def captureRequest(
+      turnId: TurnId,
+      provider: String,
+      model: String,
+      payload: ujson.Value
+  ): UIO[Unit] =
     CaptureEnabled.get.flatMap { enabled =>
       if !enabled then ZIO.unit
       else if containsInlineAudio(payload) then
         ZIO.logWarning("provider debug capture skipped: use blob references instead of inline audio")
       else
-        write(turnId, "request", ujson.Obj("provider" -> provider, "model" -> model, "payload" -> redact(payload)))
+        write(
+          turnId,
+          "request",
+          ujson.Obj(
+            "provider" -> provider,
+            "model" -> model,
+            "payload" -> redact(payload)
+          )
+        )
           .flatMap(path => ScopedRequestCapture.set(Some(path)))
           .catchAll(logFailure)
     }
 
-  def captureResponse(turnId: TurnId, provider: String, model: String, response: AgentTurnResponse): UIO[Unit] =
+  def captureResponse(
+      turnId: TurnId,
+      provider: String,
+      model: String,
+      response: AgentTurnResponse,
+      originalBody: Option[String] = None
+  ): UIO[Unit] =
     write(
       turnId,
       "response",
@@ -50,6 +70,7 @@ object LlmProviderPayloadDebug {
         "model" -> model,
         "responseId" -> response.responseId.map(ujson.Str(_)).getOrElse(ujson.Null),
         "stopReason" -> response.stopReason.toString,
+        "raw" -> originalBody.map(responseBodyJson).getOrElse(ujson.Null),
         "text" -> response.output.collect { case MessagePayload.Assistant(text) => text }.mkString,
         "toolCalls" -> ujson.Arr.from(
           response.output
@@ -65,6 +86,56 @@ object LlmProviderPayloadDebug {
         )
       )
     ).unit.catchAll(logFailure).whenZIO(CaptureEnabled.get).unit
+
+  /** Capture before parsing so HTTP errors, malformed replies and unmappable output retain their original body too.
+    * Native adapters may subsequently replace this file with the same body plus their normalized summary.
+    */
+  private[yallmo] def captureResponseBody(
+      turnId: TurnId,
+      provider: String,
+      model: String,
+      originalBody: String
+  ): UIO[Unit] =
+    write(
+      turnId,
+      "response",
+      ujson.Obj("provider" -> provider, "model" -> model, "raw" -> responseBodyJson(originalBody))
+    ).unit.catchAll(logFailure).whenZIO(CaptureEnabled.get).unit
+
+  /** JSON responses stay JSON; SSE responses become ordered event objects without discarding repeated events. Non-JSON
+    * data (including `[DONE]` and malformed/error bodies) stays text rather than being dropped. Wire whitespace and
+    * framing are intentionally not retained; comments and unknown SSE lines are kept separately.
+    */
+  private[yallmo] def responseBodyJson(body: String): ujson.Value =
+    scala.util.Try(ujson.read(body)).getOrElse {
+      val normalized = body.replace("\r\n", "\n").replace('\r', '\n')
+      val frames = normalized.split("\n\n").iterator.filter(_.nonEmpty).toVector
+      val isSse = frames.exists(_.linesIterator.exists(line => line.startsWith("data:") || line.startsWith("event:")))
+      if !isSse then ujson.Str(body)
+      else
+        ujson.Arr.from(frames.map { frame =>
+          val event = ujson.Obj()
+          val data = Vector.newBuilder[String]
+          val otherLines = Vector.newBuilder[String]
+          frame.linesIterator.foreach { line =>
+            val (field, rest) = line.span(_ != ':')
+            val value = rest.stripPrefix(":").stripPrefix(" ")
+            field match {
+              case "data"                   => data += value
+              case "event" | "id" | "retry" => event(field) = ujson.Str(value)
+              case _                        => otherLines += line
+            }
+          }
+          val chunks = data.result()
+          if chunks.nonEmpty then {
+            val text = chunks.mkString("\n")
+            event("data") = scala.util.Try(ujson.read(text)).getOrElse(ujson.Str(text))
+          }
+          val remaining = otherLines.result()
+          if remaining.nonEmpty then event("otherLines") = ujson.Arr.from(remaining)
+          event
+        })
+    }
 
   /** Retains provider-specific, already bounded failure evidence locally, never in client-facing errors. Honors the
     * same sensitive-workflow suppression as successful turn capture.

@@ -143,7 +143,7 @@ test("creates one conversation, chains later turns and restores it after reload"
   expect(backend.logins[0].headers()["x-yallmo-csrf"]).toBe("1");
   expect(backend.requests[0].params).toEqual({ clientName: "fabiopinheiro-portfolio" });
   await expect(page.locator("img")).toHaveCount(0);
-  await expect(page).toHaveTitle("Fábio Pinheiro · CV");
+  await expect(page).toHaveTitle("Fábio Pinheiro · Portfolio");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   const layout = await page.getByRole("main").boundingBox(), viewport = page.viewportSize();
   expect(Math.abs(layout.x + layout.width / 2 - viewport.width / 2)).toBeLessThan(1);

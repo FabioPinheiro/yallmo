@@ -58,6 +58,7 @@ Reasoning records sometimes appear after the final assistant reply in the web-ha
   - [ ] then in ManagedHistory merge appendAt appendInferenceAt.
 - [ ] why is trait StorageStore not in the model module?
 - [ ] Remove the in-memory storage
+- [ ] UI remove the page #messages (All messages)
 
 ### REPL
 

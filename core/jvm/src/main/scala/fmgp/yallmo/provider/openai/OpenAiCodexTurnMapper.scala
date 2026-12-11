@@ -36,6 +36,7 @@ private[openai] object OpenAiCodexTurnMapper {
               "input" -> input,
               "parallel_tool_calls" -> (validated.parallelToolCalls && validated.tools.nonEmpty)
             )
+            validated.cacheKey.foreach(key => body("prompt_cache_key") = key.value)
             validated.options.thinkingLevel
               .foreach(level => body("reasoning") = ujson.Obj("effort" -> OpenAiCodexClient.thinkingEffort(level)))
             if validated.tools.nonEmpty then

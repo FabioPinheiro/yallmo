@@ -344,7 +344,7 @@ final class OrchestratorLive[-R] private[orchestration] (
               .unit
           }
         turn <- (for {
-          turn <- execution.run(task, history)
+          turn <- execution.run(task, history, publication.map(session => CacheKey.fromSession(session.id)))
           _ <- ZIO
             .fail(YallmoError.InvalidAgentDecision("Agent execution must preserve its agent ID"))
             .unless(turn.result.agentId == execution.agentId)

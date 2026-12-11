@@ -3,7 +3,7 @@
 **Status:** Phase 1 provider facts are implemented and accepted at baseline `86fe7ab`. Phase 2A is implemented and accepted as pure read-time calculations over caller-selected loaded messages after independent review and fresh parent checks. The user retracted Phase 2B persistent totals/origin attribution and Phase 2C automatic dispatch/lineage integration; those implementations have been removed, not moved elsewhere. Phase 3 message-level frontend delivery is verified and accepted after independent review and fresh parent checks; delivery required tests/documentation only because no production propagation gap was found. A separately approved DEBUG-only per-message UI slice is implemented and accepted; Phase 4 overall and Phases 5–6 remain pending. Prior Phase 2 acceptance and its 899-test runs are historical evidence for discarded code, not certification of the current scope. See [the current contract](RECORDED_USAGE.md).
 **Priority:** persist provider-reported `input_tokens`, `cached_tokens`, and `output_tokens` before implementing calculations or UI.
 **Behavior/UI reference:** [OpenAI prompt cache and usage](OPENAI_PROMPT_CACHE_AND_USAGE.md).
-**Separate investigation (not implemented):** [Typed session-scoped cache keys](OPENAI_CACHE_KEY_DESIGN.md), including request propagation, fork/sessionless policy, backend compatibility, and objections. This does not reintroduce the retracted accounting/lineage integration.
+**Separate cache-key slice:** [Typed session-scoped cache keys](OPENAI_CACHE_KEY_DESIGN.md) use the exact session ID value through `RunContext` and native Codex requests. Generic OAI serialization and retention policy remain unchanged; this does not reintroduce the retracted accounting/lineage integration.
 
 ## Goal and non-goals
 
@@ -93,7 +93,7 @@ final case class Message(
 ) extends MessageMaybe
 
 final case class InferenceMetadata(
-    requestId: RequestId,
+    turnId: TurnId,
     executionId: ExecutionId,
     providerId: Option[ProviderId],
     model: String,
@@ -101,11 +101,11 @@ final case class InferenceMetadata(
 )
 ```
 
-These shapes are now implemented in the shared model. `RequestId` identifies one actual model call; allocate it in memory before dispatch, and allocate a different ID for every retry that really calls the provider. `ExecutionId` groups calls from one agent-program execution, not a whole session. `ProviderId` identifies the configured Yallmo provider connection, not an external company, credential, or endpoint URL; it is optional when no configuration identity is available. Model usage is optional even when inference metadata exists: `usage = None` means no usable counters were reported. Individual absent counters remain unknown; `Some(0L)` is measured zero.
+These shapes are now implemented in the shared model. `TurnId` identifies one actual model call; allocate it in memory before dispatch, and allocate a different ID for every retry that really calls the provider. `ExecutionId` groups calls from one agent-program execution, not a whole session. `ProviderId` identifies the configured Yallmo provider connection, not an external company, credential, or endpoint URL; it is optional when no configuration identity is available. Model usage is optional even when inference metadata exists: `usage = None` means no usable counters were reported. Individual absent counters remain unknown; `Some(0L)` is measured zero.
 
 Providers normalize usage and return request-local metadata; they never receive arbitrary storage access. Carry immutable execution/request context explicitly through configured native calls, not cached mutable "current session" state. This is correlation plumbing, not Phase 1 session accounting/isolation machinery.
 
-**Attach metadata once per response.** User messages and function results normally have `inference = None`. If a response produces several messages, attach the metadata to the first generated message in provider output order, including a reasoning or function-call message when there is no assistant text; leave the other messages without it. Later totals sum unique `requestId` records, not every message indiscriminately. Copying/rebasing content is not another inference; do not mint new request identities for it or duplicate charges.
+**Attach metadata once per response.** User messages and function results normally have `inference = None`. If a response produces several messages, attach the metadata to the first generated message in provider output order, including a reasoning or function-call message when there is no assistant text; leave the other messages without it. Later totals sum unique `turnId` records, not every message indiscriminately. Copying/rebasing content is not another inference; do not mint new request identities for it or duplicate charges.
 
 ### Storage and failure policy
 

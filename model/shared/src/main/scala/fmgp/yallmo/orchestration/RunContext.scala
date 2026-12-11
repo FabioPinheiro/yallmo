@@ -10,7 +10,12 @@ import fmgp.yallmo.tool.SkillLoaded
   * Callers must explicitly supply executionId: Some(existingId) during execution, or None for contextless fixtures and
   * idle/restored client snapshots. Copies and refreshed snapshots retain the same execution identity across turns.
   */
-final case class RunContext(messages: Seq[MessagePayload] = Vector.empty, executionId: Option[ExecutionId]) {
+final case class RunContext(
+    messages: Seq[MessagePayload] = Vector.empty,
+    executionId: Option[ExecutionId],
+    // Host-selected request routing; retained across refreshed snapshots, never rendered as conversation text.
+    cacheKey: Option[CacheKey] = None
+) {
 
   /** Distinct skill and section references carried by successful loads in this snapshot, sorted by canonical reference.
     * Main instructions and sections are independent. This is derived from messages, not the available catalog or a

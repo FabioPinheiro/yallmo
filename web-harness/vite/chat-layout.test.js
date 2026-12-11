@@ -52,3 +52,34 @@ test("debug identity stays compact and wraps long IDs in normal body flow", () =
     dom.window.close();
   }
 });
+
+test("debug inference uses compact inline label/value pairs like identity", () => {
+  const dom = new JSDOM(`<!doctype html><style>${stylesheet}</style>
+    <article class="message"><div class="message-body">
+      <div class="message-debug-identity"><code>Message ID: fixture</code></div>
+      <div class="message-debug-inference"><strong>Inference details</strong>
+        <dl><div><dt>Turn ID</dt><dd>${"a".repeat(100)}</dd></div>
+          <div><dt>outputTokens</dt><dd>0</dd></div></dl>
+      </div>
+    </div></article>`);
+  try {
+    const style = selector => dom.window.getComputedStyle(dom.window.document.querySelector(selector));
+    const identity = style(".message-debug-identity");
+    const inference = style(".message-debug-inference");
+    for (const property of ["marginTop", "fontSize", "color", "overflowWrap"]) {
+      assert.equal(inference[property], identity[property]);
+    }
+    assert.equal(inference.overflowWrap, "anywhere");
+    assert.equal(style(".message-debug-inference dl").marginTop, "0px");
+    assert.match(style(".message-debug-inference dl").fontFamily, /monospace/);
+    assert.notEqual(style(".message-debug-inference dl > div").display, "grid");
+    for (const tag of ["dt", "dd"]) {
+      const field = style(`.message-debug-inference ${tag}`);
+      assert.equal(field.display, "inline");
+      assert.equal(field.marginLeft, "0px");
+      assert.equal(field.whiteSpace, "normal");
+    }
+  } finally {
+    dom.window.close();
+  }
+});

@@ -63,7 +63,7 @@ A plain English-language page, not a finished CV:
 **Implemented developer choices, not yet visually approved:** white page, restrained gray/blue message bubbles, You aligned right/Echo left, 55vh scrollable history. Below 60rem viewport width, expand to a readable centered column with 1rem side gutters (maximum 32rem).
 
 History is page-local, not a backend conversation session or a history read. Reload clears it and sends nothing. Each submitted message independently authenticates, initializes RPC and invokes Echo once. Empty/whitespace-only messages do not contact the backend. No login form, Markdown/HTML rendering, persistence or automatic greeting.
-The browser tab remains **Fábio Pinheiro · CV**. Without JavaScript, an explicit preview limitation notice is displayed; no RPC runs.
+The browser tab is **Fábio Pinheiro · Portfolio**. Without JavaScript, an explicit preview limitation notice is displayed; no RPC runs.
 
 ## Decisions and constraints
 

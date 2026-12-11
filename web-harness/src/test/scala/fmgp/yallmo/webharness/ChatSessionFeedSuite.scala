@@ -8,6 +8,7 @@ import munit.FunSuite
 import scala.collection.mutable
 import scala.concurrent.{ExecutionContext, Promise}
 import zio.Chunk
+import zio.json.*
 
 final class ChatSessionFeedSuite extends FunSuite {
   private val id = SessionId.unsafe("chat")
@@ -62,6 +63,68 @@ final class ChatSessionFeedSuite extends FunSuite {
     def flush(): Unit = while callbacks.nonEmpty do callbacks.dequeue().run()
     def start(): Feed = { model.start(); feeds.last }
     def ids: List[MessageId] = state.snapshot.toList.flatMap(_.messages.map(_.id))
+  }
+
+  test("projected usage survives wire baseline, live ownership, duplicate replay and a new stream baseline") {
+    val h = new Harness
+    val projected = MessageUsageFixtures.history.copy(id = id)
+    val headers = MessageUsageFixtures.headers
+    val canonical = EventSession.from(MessageUsageFixtures.session, 1L).copy(id = id)
+    def baseline(feed: Feed, messages: Seq[MessageSnapshot], stream: String, revision: Long): Unit = {
+      val result = EventsSubscribe.Result(
+        "sub",
+        stream,
+        "nonce",
+        10L,
+        messages,
+        List(
+          canonical.copy(messageCount = messages.size.toLong, head = messages.lastOption.map(_.id), revision = revision)
+        ),
+        Chunk.empty,
+        SubscriptionScope.Session(id)
+      )
+      feed.result.success(result.toJson.fromJson[EventsSubscribe.Result].fold(fail(_), identity))
+      h.flush()
+    }
+    def event(feed: Feed, sequence: Long, change: EventChange, stream: String = "stream"): Unit = {
+      val decoded = change.toJson.fromJson[EventChange].fold(fail(_), identity)
+      feed.event(sequence, decoded, stream)
+    }
+    val initial = h.start()
+    baseline(initial, headers, "stream", 1L)
+    assertEquals(h.state.snapshot, Some(projected))
+    assertEquals(h.state.snapshot.get.messages.map(_.inference), MessageUsageFixtures.messages.map(_.inference))
+    assertEquals(h.state.pending, Nil)
+
+    // Reconnect through the existing lifecycle; reasoning and tool-call owners remain distinct from their siblings.
+    val live = h.start()
+    baseline(live, headers.take(1), "stream", 2L)
+    val owner = headers(1)
+    event(live, 11L, EventChange.Pending("turn", headers.drop(1)))
+    assertEquals(h.state.pending, headers.drop(1))
+    assertEquals(h.state.pending.head.inference, Some(MessageUsageFixtures.inference))
+    event(live, 12L, EventChange.Confirmed("turn", headers, List(canonical.copy(revision = 3L))))
+    assertEquals(h.state.snapshot, Some(projected))
+    assertEquals(h.state.pending, Nil)
+    event(live, 12L, EventChange.Pending("duplicate-sequence", List(owner)))
+    event(live, 13L, EventChange.Confirmed("replay", headers, List(canonical.copy(revision = 3L))))
+    assertEquals(h.state.snapshot, Some(projected))
+    assertEquals(h.state.pending, Nil)
+
+    val reconnect = h.start()
+    assert(live.cancelled)
+    baseline(reconnect, headers, "replacement-stream", 4L)
+    event(live, 14L, EventChange.Pending("retired", List(owner)))
+    event(
+      reconnect,
+      11L,
+      EventChange.Confirmed("replay", headers, List(canonical.copy(revision = 4L))),
+      "replacement-stream"
+    )
+    assertEquals(h.state.snapshot, Some(projected))
+    assertEquals(h.ids.distinct.size, headers.size)
+    assertEquals(h.state.pending, Nil)
+    h.model.stop()
   }
 
   test("a small pending baseline preserves both omitted-content headers without promoting either") {

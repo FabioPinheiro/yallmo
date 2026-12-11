@@ -55,7 +55,9 @@ Reasoning records sometimes appear after the final assistant reply in the web-ha
 - [ ] In YallmoProtocol's MessageSnapshot loadedSkills: use Seq type instead of Chunk
 - [ ] rename fmgp.yallmo.orchestration.config.ProviderId to fmgp.yallmo.model.ProviderId
 - [ ] question InvocationOutput(payload: MessagePayload, inference: Option[InferenceMetadata] = None) be a more geral class for everyone in model?
-  - [ ] then in ManagedHistory merge appendAt appendInferenceAt
+  - [ ] then in ManagedHistory merge appendAt appendInferenceAt.
+- [ ] why is trait StorageStore not in the model module?
+- [ ] Remove the in-memory storage
 
 ### REPL
 

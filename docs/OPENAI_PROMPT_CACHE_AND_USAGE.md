@@ -1,6 +1,6 @@
 # OpenAI prompt caching, usage calculations, and UI reference
 
-**Status:** Phase 1 best-effort native-response persistence is implemented and accepted in the working tree after independent review, regression fixes, and parent-run fixture acceptance. This is not live-provider or clean full-repository certification. Calculations, summaries and UI below remain proposed requirements.
+**Status:** Phase 1 best-effort native-response persistence is accepted at `86fe7ab`. Phase 2A pure calculations over caller-selected loaded messages are implemented. Phase 2B persistent totals/origin attribution and Phase 2C automatic dispatch/lineage/cache-rebilling integration were retracted by the user and removed; they are deferred, not hosted elsewhere. Phase 3 message-level protocol delivery into frontend state is verified and accepted after independent review and parent checks; tests/documentation were sufficient and no new summary query or production change was needed. Visible UI and pricing remain proposed (Phases 4–6). See [current scope and limitations](RECORDED_USAGE.md). Calculations describing latest requests, session lifetimes or cache re-billing below are future requirements unless explicitly covered by that contract.
 **Verified:** 2026-12-10 against OpenAI's current API documentation and installed Pi 1.8.0 source.
 **Delivery plan:** [Usage persistence and cache UI implementation](OPENAI_USAGE_IMPLEMENTATION_PLAN.md).
 
@@ -26,6 +26,8 @@ Request B: [stable instructions + tools + conversation] + [new input]
 Retention is model-dependent. Earlier-style `in_memory` caching typically survives 5–10 minutes of inactivity, up to one hour. Extended `24h` retention is not a promise of an uninterrupted 24-hour hit. Newer Responses models support `prompt_cache_options.ttl`, currently `30m` or `12h`, with different write rates and refresh rules.
 
 Pi 1.8.0 defaults its retention preference to `short` and normally leaves the provider retention field unspecified. `PI_CACHE_RETENTION=long pi` requests extended retention where supported: its earlier-style Responses mapping sends `prompt_cache_retention: "24h"`, while its explicit-cache-capable mapping sends `prompt_cache_options: { "ttl": "30m" }`. Pi's `long` is therefore **not universally 24 hours**. Check the actual model and provider defaults rather than deriving a TTL from the preference name.
+
+**ChatGPT subscription exception:** Pi's sign-in path can send `prompt_cache_key` but explicitly omits both retention fields because that backend rejects them. Yallmo currently sends neither a cache key nor retention options in its native Codex/OAI requests. The [typed cache-key investigation](OPENAI_CACHE_KEY_DESIGN.md) proposes optional request-local key propagation, not a retention-policy change or implemented feature.
 
 ## 2. What the response actually reports
 
@@ -99,7 +101,7 @@ The current Chat Completions prompt breakdown also documents `audio_tokens`, `im
 
 ### Approved Yallmo representation and persistence
 
-`ModelUsage` represents **one model response/request**. The [implementation plan](OPENAI_USAGE_IMPLEMENTATION_PLAN.md#preserve-source-semantics) contains its proposed Scala definition: eight optional `Long` counters for input, cache reads, output, writes/write tiers, reasoning, and reported total. Missing values are not zero. It has no `availability`, `validationIssues`, or `rawUsage`; no raw copy or calculated totals/percentages are persisted. A provider-reported total is a separate reported fact, not a value populated by our arithmetic.
+`ModelUsage` represents **one model response/request**. The [implementation plan](OPENAI_USAGE_IMPLEMENTATION_PLAN.md#preserve-source-semantics) contains its proposed Scala definition: eight optional `Long` counters for input, cache reads, output, writes/write tiers, reasoning, and reported total. Missing values are not zero. It has no `availability`, `validationIssues`, or `rawUsage`; no raw copy or calculated totals/percentages are persisted. Phase 2A derives totals/coverage only at read time from selected messages. A provider-reported total is a separate reported fact, not a value populated by our arithmetic.
 
 Attach optional `InferenceMetadata(requestId, executionId, providerId, model, usage)` to the outer `Message(id, data, inference)`, **outside** hashed `MessageData` and model-facing `MessagePayload`. Usage itself is optional when no usable counters were reported. `requestId` identifies one actual call, `executionId` groups calls in one agent-program execution, and optional `providerId` identifies its configured provider connection—not credentials or the external company. Carry these values per request/execution, not via cached mutable current-session state.
 
@@ -107,7 +109,7 @@ Persist metadata alongside its owning message in the existing `objects.jsonl`, a
 
 Extract usage from the response/terminal SSE envelope **before output/status validation**. Validate counters during parsing, omit invalid fields, and log safe diagnostics while preserving independent valid measurements and normal assistant-response behavior. A failed/rejected response with no stored owning message has its known usage logged only; do not fabricate conversation content. At submission completion, the remaining unconfirmed journal suffix is checked for metadata even if an earlier metadata-free write prevented the owner from being attempted. These diagnostic logs can repeat a request already logged on a failed write and must not be summed as a ledger. Crashes, interrupted calls, transport failures, and unsuccessful persistence may leave no durable usage record. This best-effort loss is accepted: do not block dispatch for accounting, fail a valid answer solely for accounting, or retry inference to repair it. Totals rebuilt from messages are **recorded-response usage**, not proof of every attempted call or a complete provider bill.
 
-Session attribution, aggregation, fork/isolation rules, and comparable-request ordering/lineage are later work, not Phase 1 acceptance requirements. Request/execution IDs alone do not guarantee that all of this can be reconstructed after restart.
+Session attribution, persistent totals, fork/isolation rules and comparable-request ordering/lineage are deferred. Phase 2A only summarizes supplied loaded messages; request/execution IDs alone cannot reconstruct missing historical attribution or continuity. See [recorded usage](RECORDED_USAGE.md).
 
 ### Where Pi stores usage
 
@@ -149,7 +151,7 @@ Validate nonnegative integral counts and relationships before deriving values. I
 OpenAI does **not** return a `cache_miss` flag or re-billed-token count. Pi infers potential reprocessing by comparing input sizes:
 
 ```text
-candidateMissedTokens = min(P, I) - C
+candidateMissedTokens = max(0, min(P, I) - C)
 ```
 
 Example:
@@ -250,7 +252,7 @@ Interpretation:
 
 Keep session identity, message role counts, tool calls/results, token totals, cached/uncached split, session hit percentage, usage coverage, estimated re-billing, and cost provenance. Add a **recorded** model-request count so users can understand repeated input billing; do not label it as a complete count of all attempts.
 
-Later session-summary work must define which stored inference records belong to a session/execution, including recorded off-head work, fork inheritance, and sessionless branches. Sum unique request IDs; copying or inheriting a message is not another billed call. Current ancestry alone is not a complete attribution rule. Session attribution/isolation and any additional correlation needed for it are deferred from Phase 1.
+Current Phase 2A summaries cover only messages explicitly selected and loaded by their caller, deduplicated by request ID before configured-provider/model grouping. They do not determine origin or session-lifetime spending. Session attribution, off-head accounting, fork inheritance and sessionless scope integration are deferred; do not infer them from current ancestry.
 
 Phase 1 summaries cannot recover failed/rejected calls whose usage was logged only, crash-lost responses, or unsuccessful message writes. State this limitation rather than promising all usage survives head changes, restarts, or failed publication. A successfully stored off-head message can still retain its metadata; session publication is not an independent usage-persistence operation.
 

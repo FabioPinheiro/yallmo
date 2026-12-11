@@ -45,7 +45,18 @@ final class YallmoProtocolSuite extends FunSuite {
       ExecutionId.fresh,
       Some(fmgp.yallmo.orchestration.config.ProviderId.unsafe("local")),
       "fixture",
-      Some(ModelUsage(Some(24576L), Some(12288L), Some(500L)))
+      Some(
+        ModelUsage(
+          inputTokens = Some(24576L),
+          cachedInputTokens = Some(12288L),
+          outputTokens = Some(500L),
+          cacheWriteTokens = Some(100L),
+          cacheWrite30mTokens = Some(60L),
+          cacheWrite12hTokens = Some(40L),
+          reasoningOutputTokens = Some(120L),
+          reportedTotalTokens = Some(25076L)
+        )
+      )
     )
     val message = Message(
       MessageData(
@@ -62,6 +73,51 @@ final class YallmoProtocolSuite extends FunSuite {
     assertEquals(snapshot.toJson.fromJson[MessageSnapshot], Right(snapshot))
     assert(!snapshot.toJson.contains("PRIVATE_REASONING"))
     assertEquals(snapshot.copy(inference = None).toJson.fromJson[MessageSnapshot].map(_.inference), Right(None))
+
+    val variants = List(
+      None,
+      Some(metadata.copy(usage = None)),
+      Some(metadata.copy(usage = Some(ModelUsage(inputTokens = Some(0L))))),
+      Some(metadata.copy(usage = Some(ModelUsage(cachedInputTokens = Some(0L), outputTokens = Some(0L))))),
+      Some(metadata)
+    )
+    for inference <- variants do {
+      val owner = message.copy(inference = inference)
+      val domain = Session(sessionId, List(agentId), List(owner))
+      val history = SessionSnapshot.from(domain)
+      assertEquals(history.toJson.fromJson[SessionsGet.Result].map(_.messages.head.inference), Right(inference))
+      val projected = MessageSnapshot.from(EventMessage.from(owner))
+      assertEquals(projected, history.messages.head)
+      val baseline = EventsSubscribe.Result(
+        "sub",
+        "stream",
+        "nonce",
+        0L,
+        List(projected),
+        List(EventSession.from(domain, 1L)),
+        Chunk(EventPending("pending", List(projected))),
+        SubscriptionScope.Session(sessionId)
+      )
+      val decoded = baseline.toJson.fromJson[EventsSubscribe.Result].fold(fail(_), identity)
+      assertEquals(decoded.messages.head.inference, inference)
+      assertEquals(decoded.pending.head.messages.head.inference, inference)
+      for change <- List[EventChange](
+          EventChange.Pending("pending", List(projected)),
+          EventChange.Confirmed("confirmed", List(projected), List(EventSession.from(domain, 2L)))
+        )
+      do assertEquals(change.toJson.fromJson[EventChange], Right(change))
+      val complete = MessageSnapshot.complete(owner)
+      val body = complete.content.get
+      val read = MessagesRead.Result(projected, 0, body, body.length, true)
+      assertEquals(read.toJson.fromJson[MessagesRead.Result].map(_.header.inference), Right(inference))
+      assertEquals(complete.inference, inference)
+      assertEquals(owner.id, message.id)
+      for wire <- List(history.toJson, baseline.toJson, read.toJson, complete.toJson) do {
+        assert(!wire.contains("PRIVATE_REASONING"))
+        assert(!wire.contains("continuation"))
+        assert(!wire.contains("rawUsage"))
+      }
+    }
   }
 
   test("archive params require a boolean and revision and reject extra fields") {

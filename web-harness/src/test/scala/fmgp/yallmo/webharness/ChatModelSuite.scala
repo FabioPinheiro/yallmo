@@ -181,6 +181,31 @@ final class ChatModelSuite extends FunSuite {
     def close(): Unit = { owner.killSubscriptions(); model.leave(); socket.client.close(); flush() }
   }
 
+  test("conversation state retains message-owned usage from wire baselines and live pending through reload") {
+    val h = new Harness
+    val fixture = MessageUsageFixtures
+    val expected = fixture.history.copy(agentIds = List(assistant))
+    h.model.resume(fixture.session.id.value)
+    h.baseline(fixture.headers.take(1))
+    h.event(EventChange.Pending("native", fixture.headers.drop(1)))
+    assertEquals(h.model.state.now().current.serverPending, fixture.headers.drop(1))
+    assertEquals(h.model.state.now().current.serverPending.head.inference, Some(fixture.inference))
+    h.confirm(fixture.headers, 2L)
+    assertEquals(h.model.state.now().current.snapshot, Some(expected))
+    assertEquals(h.model.state.now().current.serverPending, Nil)
+    h.confirm(fixture.headers, 2L)
+    assertEquals(h.ids, fixture.messages.map(_.id))
+    h.model.reload()
+    h.baseline(fixture.headers, 2L)
+    assertEquals(h.model.state.now().current.snapshot, Some(expected))
+    assertEquals(h.model.state.now().current.snapshot.get.messages.map(_.inference), fixture.messages.map(_.inference))
+    assertEquals(h.model.state.now().current.serverPending, Nil)
+    assertEquals(h.socket.sent.count(_.method == MessagesRead.method), 0)
+    assertEquals(h.socket.sent.count(_.method == TurnSubmit.method), 0)
+    assert(h.replies.isEmpty)
+    h.close()
+  }
+
   test("graph session replies reuse Existing submissions and a session feed without another inventory feed") {
     val h = new Harness
     h.model.leave()

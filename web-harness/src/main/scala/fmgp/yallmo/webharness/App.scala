@@ -700,6 +700,9 @@ object App {
           code(child.text <-- message.map(value => s"Message ID: ${MessageId.value(value.id)}")),
           code(child.text <-- message.map(value => s"Parent: ${value.parentId.fold("(root)")(MessageId.value)}"))
         ),
+        child <-- message.map(_.inference).distinct.combineWith(UiSettings.DEBUG.signal).map { (inference, debug) =>
+          if debug then MessageInferenceView(inference) else emptyNode
+        },
         child <-- message.combineWith(pending, loadError.signal).map { (value, provisional, error) =>
           if value.content.nonEmpty then messageBody(value)
           else if provisional || getMessage.isEmpty then

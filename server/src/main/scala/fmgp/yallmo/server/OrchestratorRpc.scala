@@ -881,7 +881,9 @@ private[server] object OrchestratorRpc {
         summary.messageCount,
         None,
         revision,
-        Some("Session history unavailable")
+        Some("Session history unavailable"),
+        meta = summary.meta,
+        info = summary.info
       )
   }
 

@@ -1,8 +1,9 @@
 # Plan: persist model usage, then add cache diagnostics and UI
 
-**Status:** Phase 1 implemented and accepted in the working tree after independent review, correction regressions, and parent-run fixture acceptance. JVM/JS validation passed within the documented scope; this is not clean full-repository or live-provider certification. Phases 2–6 remain proposed/unimplemented.
+**Status:** Phase 1 provider facts are implemented and accepted at baseline `86fe7ab`. Phase 2A is implemented and accepted as pure read-time calculations over caller-selected loaded messages after independent review and fresh parent checks. The user retracted Phase 2B persistent totals/origin attribution and Phase 2C automatic dispatch/lineage integration; those implementations have been removed, not moved elsewhere. Phase 3 message-level frontend delivery is verified and accepted after independent review and fresh parent checks; delivery required tests/documentation only because no production propagation gap was found. A separately approved DEBUG-only per-message UI slice is implemented and accepted; Phase 4 overall and Phases 5–6 remain pending. Prior Phase 2 acceptance and its 899-test runs are historical evidence for discarded code, not certification of the current scope. See [the current contract](RECORDED_USAGE.md).
 **Priority:** persist provider-reported `input_tokens`, `cached_tokens`, and `output_tokens` before implementing calculations or UI.
 **Behavior/UI reference:** [OpenAI prompt cache and usage](OPENAI_PROMPT_CACHE_AND_USAGE.md).
+**Separate investigation (not implemented):** [Typed session-scoped cache keys](OPENAI_CACHE_KEY_DESIGN.md), including request propagation, fork/sessionless policy, backend compatibility, and objections. This does not reintroduce the retracted accounting/lineage integration.
 
 ## Goal and non-goals
 
@@ -10,7 +11,7 @@ Preserve provider-reported usage on stored messages first, followed by shared ca
 
 Initial scope: configured native model turns through the ChatGPT Codex Responses and OpenAI-compatible Chat Completions paths, including session submissions, sessionless branches, and configured single-message native invocations. Preserve usage for both text and function-call-only responses. Explicitly identify calls outside this initial coverage, including legacy prompt-only inference, transcription, and System One; do not imply all model activity is accounted for. Tool-only invocations do not create model usage.
 
-User-approved simplifications: record only after receiving a response; attach optional inference metadata to the outer `Message`, outside hashed `MessageData`; log usage when no message is stored; accept loss on crashes or persistence failure. No durable attempt-start records, separate usage store, raw usage copy, or persisted availability/validation diagnostics. Carry per-execution/request correlation now; session attribution, aggregation, and isolation rules are later work.
+User-approved simplifications: record only after receiving a response; attach optional inference metadata to the outer `Message`, outside hashed `MessageData`; log usage when no message is stored; accept loss on crashes or persistence failure. No durable attempt-start records, separate usage store, raw usage copy, or persisted availability/validation diagnostics. Phase 1 carries per-execution/request correlation. Phase 2A computes summaries only when explicitly given loaded messages; no session totals, origin/dispatch/context metadata, or accounting state is maintained in storage or another runtime module.
 
 Not part of the initial delivery: exact crash accounting, cache warming, changing prompt construction, automatic cache-retention policy, a billing integration, provider rate-limit dashboards, or rewriting conversation history. A usage dashboard must not issue extra model requests to obtain measurements.
 
@@ -62,7 +63,7 @@ final case class ModelUsage(
 ) derives JsonCodec
 ```
 
-There is no `availability`, `validationIssues`, or `rawUsage` field. Store normalized reported counters only; do not duplicate them as raw JSON or store derived totals/ratios.
+There is no `availability`, `validationIssues`, or `rawUsage` field. Per-response metadata stores normalized reported counters only, not raw JSON or derived totals/ratios. Phase 2A calculates derived totals/coverage at read time only; provider facts remain only in response metadata.
 
 | Proposed field | Source / rule |
 | --- | --- |
@@ -114,9 +115,9 @@ Extract usage as soon as the response envelope or terminal SSE response is avail
 
 No attempt-start record is written. A crash, interruption, transport failure, or failed message write may leave no durable usage record, and this loss is explicitly accepted. Missing records do not mean free inference. Log accounting failures safely; do not block dispatch merely because accounting is unavailable, reject a valid answer solely because its accounting failed, or retry inference to repair accounting. Existing conversation-persistence behavior is otherwise unchanged. A stored message remains inspectable even if its session-head publication fails, but there is no independent durability guarantee for usage.
 
-### Later session accounting
+### Read-time calculations and deferred integration
 
-Phase 1 retains request/execution identities, not a complete record of attempted calls. Session scope, fork attribution, ordering across executions, context-lineage/reset tracking, and session isolation rules must be designed before scoped summaries/cache diagnostics are delivered. Do not imply those can always be reconstructed from current message ancestry or that failed/log-only calls survive restart. A fork can share stored metadata without incurring the original charge again.
+Phase 1 retains request/execution identities, not a complete record of attempted calls. Phase 2A accepts a caller-selected collection of loaded messages and deduplicates request IDs before calculating totals and configured-provider/model groups. It does not choose session or execution scope for the caller. Session origin attribution, lifetime totals, fork accounting, dispatch ordering and comparable context lineage are deferred. Do not invent these from ancestry, timestamps or request UUIDs. The actual current contract is [Recorded native inference usage](RECORDED_USAGE.md).
 
 ## 3. Ordered implementation slices
 
@@ -149,28 +150,48 @@ Phase 1 retains request/execution identities, not a complete record of attempted
 - Final independent read-only review found no remaining high/medium actionable issues and supported Phase 1 acceptance. The parent then reran `model/testOnly fmgp.yallmo.model.MessageSuite`, the five focused core provider/inference/event suites, `protocol/testOnly fmgp.yallmo.server.jsonrpc.YallmoProtocolSuite`, and `modelJS/testOnly fmgp.yallmo.model.MessageSuite`: **199 tests passed** (23 model JVM, 103 core, 50 protocol, 23 model JS). Phase 1 is accepted within the approved best-effort scope. The original staged documentation changes remain untouched in the index; no implementation changes were staged or committed.
 - A broader `core/test` run also encountered seven existing SDLC checkpoint failures (`Cross-filesystem moves are not supported`) in untouched filesystem/SDLC code; broad-core SDLC failures were already tracked in `PLANS.md`. These do not constitute a clean full-core acceptance run. The temporary adapter-type regression found in that run was fixed and `AgentCatalogSuite` passed in subsequent affected-suite validation.
 
-### Phase 2 — pure calculations and scoped summaries
+### Phase 2A — pure read-time calculations (implemented)
 
-- [ ] Implement one shared pure usage-summary module consumed by server and both clients; do not duplicate arithmetic in terminal/web views.
-- [ ] Derive input, output, cached, uncached-including-writes, optional ordinary-uncached/write buckets, total, latest-request hit percentage, and weighted session hit percentage using the [reference formulas](OPENAI_PROMPT_CACHE_AND_USAGE.md#3-calculation-rules).
-- [ ] Track available coverage from unique stored inference records: requests with usable input/output and requests with cache reports. Suppress or qualify incomplete totals/ratios rather than using missing fields as zero. Invalid omissions are indistinguishable from missing fields after restart; log-only/crashed calls are not enumerable, so do not claim a complete attempt count or persisted invalid-record coverage.
-- [ ] Design session attribution/isolation and fork rules, then aggregate stored metadata by unique `requestId` and explicit execution/session scope, not merely current message ancestry. Inherited/copied metadata must not become a new charge. Define a way to query sessionless execution usage; do not assume Phase 1 already supplies complete historical attribution.
-- [ ] Define stable latest-request ordering across executions independently of response completion order, plus predecessors within comparable execution/context lineage. Add the necessary correlation/order/reset metadata before enabling diagnostics; Phase 1 identities alone do not prove continuity. Do not compare concurrent requests, unrelated sessions, or separate fork runs merely because timestamps are adjacent. Make context resets explicit for rebase/summary/compaction or unknown continuity.
-- [ ] Apply Pi-style `min(previousInput, currentInput) - currentCached` inference, its caching-evidence rule, and the `> 1024` counting threshold. Store/recompute the diagnostic as derived data, not a provider fact.
-- [ ] Carry a model-change marker; count re-billing across an explicit same-lineage model switch as Pi does, but do not claim a cross-model cache entry should have been reusable.
-- [ ] Keep warning presentation thresholds separate from counted misses: `>= 20,000` tokens or, once pricing exists, `>= $0.10`. Missing cost does not disable token-based warnings.
+- [x] Small pure `UsageSummary.fromMessages(messages)` interface over caller-selected loaded messages; no IO or storage dependency, root cache, incremental index, or caller integration.
+- [x] `BigInt` sums/intermediates and JVM/JS codecs; independent per-metric coverage over unique recorded requests, including `usage=None`.
+- [x] Same-request `I+O`, `I-C`, and known-only `I-C-W`; subset validity including write/tier bounds; reported total remains independent.
+- [x] Paired weighted cache ratio with explicit partial coverage; configured provider Option + model groups.
+- [x] Deduplicate before grouping; deterministic whole-record selection by message content address then metadata JSON, with a conflict count qualifying the result. No truth, causal order or insertion order is inferred.
 
-**Acceptance gate:** summaries over the same stored inference records can be rebuilt after restart and match incremental views, deduplicated by request identity. Head changes and inherited history do not duplicate recorded charges. Explicitly qualify the scope as recorded usage; do not imply log-only or crash-lost calls can be recovered.
+**Acceptance gate:** the same selected messages yield the same summary in any order, without writes, events, model calls or hidden state. Missing usage is not measured zero; copied request IDs do not multiply counts. A selection is not a complete bill or session-lifetime attribution.
 
-### Phase 3 — connected protocol and client state
+### Phase 2B — persistent totals/origin attribution (deferred/retracted)
 
-- [ ] Add a read-only usage-summary query to the existing shared protocol and an authorized server implementation; proposed name `sessions.usage`, not an existing method. Specify session-versus-execution scope and how callers obtain/select sessionless execution IDs; do not promise an unreachable query scope.
-- [ ] Expose stable latest-request/summary revisions or cursors. Bootstrap from a snapshot and integrate usage changes into the existing subscription/state mechanism; replay/reconnect must reconcile by request identity rather than adding counters twice.
-- [ ] Define scoped authorization and capability advertisement consistently with the current server contract. Do not expose credentials, raw provider bodies, server filesystem paths, or accounting diagnostic logs in normal UI DTOs.
-- [ ] Update `server/PROTOCOL.md`, `YallmoProtocol.scala`, `OrchestratorRpc.scala`, `OrchestratorClient.scala`, and `OrchestratorWSClient.scala` together as required by the coordinated client/server contract.
-- [ ] Share client summary state through `client-harness`; ordinary UI refresh must not execute a model request or rescan all messages. Avoid a polling timer when pushed state can supply updates.
+The user explicitly rejected accounting responsibility in storage. The former session summaries, lifecycle markers, private context cursor, storage-owned accumulator, rebuild/repair/overlay logic and execution-usage methods have been removed. No replacement background accounting module is introduced. Session/event/protocol/web DTOs retain their Phase 1 shapes, without stored totals.
+
+### Phase 2C — automatic dispatch/lineage integration (deferred/retracted)
+
+The dependent dispatch ordinals, origin/predecessor/reset metadata, host inference contexts, rendering digests, continuation reset plumbing and automatic cache-rebilling diagnostics have been removed. Phase 1 native request/execution correlation, output ordering, managed-history stale-work fences and unified invocation remain intact. Latest/causality/session lifetime cannot be inferred from Phase 1 facts.
+
+**Historical status:** previous Phase 2A/B/C implementation reviews, 899-test runs and the parent 514-test run applied to the now-discarded integration. They are superseded in scope by the user's rollback instruction and must not be cited as current validation. The `StorageStore` interface remains byte-for-byte Phase 1. `FIXME-MessageData-Seq-MessagePayload.md` remains deferred and unchanged.
+
+**Rollback validation:** the worker's fresh post-format selection passed **974 tests** and compiled 12 consumer projects. Independent review approved the bounded rollback and pure Phase 2A implementation with no findings. The parent then reran **249 tests**, all passing with none ignored: model JVM/JS 37 each, core inference/storage 55, protocol JVM/JS 50 each, server RPC 20. Parent log: `/tmp/yallmo-rollback-parent-acceptance.log`; full evidence is recorded in [the current contract](RECORDED_USAGE.md#validation). These results do not certify the externally managed index, a clean full repository, or live-provider behavior. No staging or commits were performed.
+
+### Phase 3 — message-level usage delivery to frontend state (accepted)
+
+**Agreed scope:** usage travels as optional metadata on each owning message, through the existing message protocol. `EventMessage.inference` and `MessageSnapshot.inference` already exist from Phase 1. Do not add a `sessions.usage` method, a usage-summary DTO/event stream, persisted session aggregates, or another accounting module. This slice verifies delivery into existing frontend message state; visible usage UI is Phase 4 or later.
+
+- [x] Verify ordinary message/session loading, individual message/header/body reads, subscription baselines, and pending/confirmed events preserve the owning message's `InferenceMetadata` and optional normalized `ModelUsage`.
+- [x] Verify existing frontend message repositories, caches, session feeds and conversation state retain that metadata without reconstructing or dropping fields. No production propagation gap was found; delivery is tests/documentation only.
+- [x] Add focused frontend regressions for initial loading, live delivery, body hydration, reconnect/replay and repeated delivery using the existing message IDs and stream lifecycle. No separate usage cache, deduplication index, timer or subscription was introduced.
+- [x] Preserve absent inference, `usage=None`, independently missing counters and measured zero. Reasoning and function-call owners retain inference; assistant siblings and function results do not acquire copies.
+- [x] Exercise public projection and wire codec round-trips into frontend state with the `24576 / 12288 / 500` fixture and optional counters. Existing authorization is unchanged and its server suite passes; private continuation sentinels remain absent from public projections and hydrated bodies.
+- [x] Update protocol/usage documentation to describe this existing message-level contract. No new method or capability advertisement is required merely to preserve a field already in the public message schema.
+
+**Acceptance gate:** inference metadata is available unchanged on the corresponding frontend message after initial load, live delivery, hydration and reconnect, with missing versus zero preserved. Existing identity/replay/conflict behavior remains intact. No storage changes, model calls, session totals, background accounting state, new RPCs or visible UI are introduced. Later display-time summaries can use shared pure calculations over an explicitly selected set of messages; this phase does not wire that calculation into a view.
+
+**Delivery evidence:** expanded `YallmoProtocolSuite` covers session/event/body projections and codecs across optionality variants. Three frontend regressions share `MessageUsageFixtures`: `ChatSessionFeedSuite` covers baseline/live/duplicate/new-stream/retired-callback behavior; `RpcMessageSourceSuite` sends real wire replies into the existing repository, clears between history and subscription baselines, hydrates each body once, checks cache/header retention and rejects same-ID metadata conflicts; `ChatModelSuite` checks retained conversation state through pending, confirmation and reload. The fixture retains all eight normalized counters, request/execution/configured-provider/model identities and message IDs; it adds no usage calculations or counters.
+
+Fresh post-format validation: **200 passed, 0 failed/ignored** — protocol JVM/JS 50 each; frontend ChatSessionFeed 12, RpcMessageSource 14, ChatModel 32, unchanged MessageRepository 22; unchanged server RPC 20. Log: `/tmp/yallmo-phase3-postformat-tests.log`; exact-file formatter log: `/tmp/yallmo-phase3-format.log`. Only five test/fixture Scala files were formatted after initial validation. No live providers, production/schema/storage changes, new RPCs, session totals, accounting state or visible UI. Independent review approved the bounded slice with no issues. The parent then reran the same **200 tests**, all passing with none ignored; parent evidence: `/tmp/yallmo-phase3-parent-acceptance.log`. Phase 3 is accepted within this message-delivery-only scope. No staging or commits were performed.
 
 ### Phase 4 — footer/status usage summary
+
+**Separate approved DEBUG slice:** expanded message cards now show the owning message's inference IDs, configured provider/model and optional usage counters when the existing DEBUG setting is enabled. Chat and Graph inspectors reuse the same renderer. Missing metadata/usage/counters remain distinct from measured zero. Independent review found no issues; fresh parent checks passed 72 Scala.js tests and 19 Chromium tests. See [the DEBUG contract and evidence](RECORDED_USAGE.md#debug-only-message-inspection). This does not implement the normal-mode footer, aggregates or the unchecked items below; no backend, storage or protocol changes were made.
 
 - [ ] Add a Pi-like summary to terminal status presentation and the web harness's active conversation view.
 - [ ] Show cumulative ordinary uncached input/output/cache reads/known writes and **latest request** `CH` percentage. If ordinary input cannot be separated from writes, label the inclusive uncached value explicitly rather than calling it the ordinary bucket.
@@ -207,7 +228,7 @@ Cache warming is a separate future proposal. If introduced, design separate non-
 | Mapping | Responses and Chat Completions normalize identically; exactly one owning message per response; user/function-result messages have no inference; rejected/no-message responses log usage only; reasoning/write details are not double-added. |
 | Persistence | Metadata survives message restart/round-trip and is optional on old records; existing hashes/parents unchanged; separate retries get distinct request IDs; missing usage versus zero; storage/publication failure does not retry inference. Crash-loss recovery is not required. |
 | Attribution | Phase 1: request/execution correlation remains request-local through cached adapters; multiple calls per execution, same-output separate calls, sessionless native branch/invocation, and unsupported call-path coverage. Later: session isolation/attribution, fork inheritance, head movement/rebase, durable ordering/lineage, and request deduplication. |
-| Calculations | First request; new-only uncached suffix; partial/full cache miss; `1024` ignored versus `1025` counted; shrink/growth; model switch; reset; missing predecessor/cache data; weighted rather than mean percentages. |
+| Calculations | Current 2A: unique requests before grouping; conflicting-record permutations; independent coverage; zero/missing; same-request derivations; write/tier bounds; large exact sums/codecs; paired weighted ratio. Deferred 2C: comparable predecessors, cache-miss heuristic, thresholds, model switch and resets. |
 | Protocol | Query authorization, safe DTO projection, capability behavior, snapshot/delta race, reconnect/replay, and coordinated server/client serialization. |
 | UI | Latest versus cumulative hit rates; unknown versus zero; partial coverage; narrow terminal/mobile layout; role/tool/request counts; no sensitive file path; no fake warming/cost. |
 
@@ -215,4 +236,4 @@ Run the narrow relevant model/core/storage/protocol/server/REPL/web suites for e
 
 ## 5. Delivery rule
 
-**Do not start with the footer.** Phase 1 is complete when normalized provider facts are stored once on their owning messages and survive ordinary restart, with request/execution correlation and accepted best-effort loss. It does not require an exact ledger or session accounting/isolation. Phase 2 establishes scoped arithmetic and the additional attribution/ordering it needs; later phases expose those facts/calculations to both clients. Advance each phase with focused evidence, and update this plan's status without describing unchecked phases as implemented.
+**Do not start with the footer.** Phase 1 is complete when normalized provider facts are stored once on their owning messages and survive ordinary restart, with request/execution correlation and accepted best-effort loss. It does not require an exact ledger or session accounting/isolation. Phase 2A supplies pure calculations over explicitly selected loaded messages only. Phase 3 verifies message-level metadata delivery into existing frontend state without a new usage query or storage logic. Additional attribution/ordering, persistent summaries and automatic diagnostics remain deferred; visible UI and pricing work need separate approval. Advance each phase with focused evidence, and update this plan's status without describing unchecked phases as implemented.

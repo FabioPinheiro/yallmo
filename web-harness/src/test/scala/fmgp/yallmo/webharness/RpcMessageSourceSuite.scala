@@ -37,6 +37,98 @@ final class RpcMessageSourceSuite extends FunSuite {
       }
     } yield result
 
+  test("public history and subscription headers retain usage through body hydration and immutable cache reads") {
+    val h = new Harness()
+    val fixture = MessageUsageFixtures
+    run(for {
+      _ <- ZIO.addFinalizer(ZIO.succeed(h.client.close()))
+      repository <- MessageRepository.make(new RpcMessageSource(h.client))
+      _ <- ZIO.fromFuture(_ => h.initialize())
+      changes <- repository.subscribe
+      history <- ZIO.succeed(h.client.session(fixture.session.id.value))
+      historyRequest <- ZIO.fromFuture(_ => h.awaitRequest(SessionsGet.method))
+      _ <- ZIO.succeed(h.reply(historyRequest, fixture.history))
+      loaded <- ZIO.fromFuture(_ => history)
+      _ <- changes.take
+      initial <- ZIO.foreach(fixture.headers)(header => repository.getHeader(header.id))
+      _ <- repository.clear
+      _ <- changes.take
+      feed <- ZIO.succeed(h.client.subscribeEvents(_ => (), SubscriptionScope.Session(fixture.session.id)))
+      subscription <- ZIO.fromFuture(_ => h.awaitRequest(EventsSubscribe.method))
+      params = subscription.params.toJson.fromJson[EventsSubscribe.Params].toOption.get
+      _ <- ZIO.succeed(
+        h.reply(
+          subscription,
+          EventsSubscribe.Result(
+            "usage-sub",
+            "usage-stream",
+            params.nonce,
+            0L,
+            fixture.headers,
+            List(fmgp.yallmo.orchestration.EventSession.from(fixture.session, 1L)),
+            Chunk.empty,
+            params.scope
+          )
+        )
+      )
+      _ <- ZIO.fromFuture(_ => feed.result)
+      _ <- changes.take
+      subscribed <- ZIO.foreach(fixture.headers)(header => repository.getHeader(header.id))
+      hydrated <- ZIO.foreach(fixture.messages.zipWithIndex) { case (message, index) =>
+        val complete = MessageSnapshot.complete(message)
+        for {
+          empty <- repository.cached(message.id)
+          _ <- ZIO.succeed(assertEquals(empty, None))
+          loading <- repository.get(message.id).fork
+          request <- ZIO.fromFuture(_ => h.awaitRequest(MessagesRead.method, index))
+          readParams = request.params.toJson.fromJson[MessagesRead.Params].toOption.get
+          body = complete.content.get
+          _ <- ZIO.succeed {
+            assertEquals(readParams, MessagesRead.Params(message.id))
+            h.reply(request, MessagesRead.Result(MessageSnapshot.from(message), 0, body, body.length, true))
+          }
+          result <- loading.join
+          cached <- repository.get(message.id)
+          _ <- repository.remember(Chunk(MessageSnapshot.from(message)))
+          retained <- repository.getHeader(message.id)
+        } yield {
+          assertEquals(result, complete)
+          assertEquals(cached, complete)
+          assertEquals(retained, Some(MessageSnapshot.from(message)))
+          result
+        }
+      }
+      owner = fixture.headers(1)
+      omitted <- repository.remember(Chunk(owner.copy(inference = None))).either
+      replaced <- repository.remember(Chunk(owner.copy(inference = Some(fixture.inference.copy(usage = None))))).either
+      retained <- repository.get(owner.id)
+      ids <- repository.knownIds
+      _ <- ZIO.succeed(feed.cancel())
+    } yield {
+      assertEquals(loaded, fixture.history)
+      assertEquals(initial, fixture.headers.map(Some(_)))
+      assertEquals(subscribed, initial)
+      assertEquals(hydrated.map(_.inference), fixture.messages.map(_.inference))
+      assertEquals(hydrated(1).inference.flatMap(_.usage), Some(fixture.usage))
+      assertEquals(hydrated(3).inference.flatMap(_.usage), None)
+      assert(hydrated(3).inference.nonEmpty)
+      val partial = hydrated.last.inference.flatMap(_.usage).get
+      assertEquals(partial.inputTokens, None)
+      assertEquals(partial.cachedInputTokens, Some(0L))
+      assertEquals(partial.outputTokens, Some(0L))
+      assertEquals(partial.cacheWriteTokens, None)
+      assertEquals(omitted, Left(MessageRepository.Error.ConflictingMessage(owner.id)))
+      assertEquals(replaced, Left(MessageRepository.Error.ConflictingMessage(owner.id)))
+      assertEquals(retained.inference, Some(fixture.inference))
+      assertEquals(ids.toSet, fixture.headers.map(_.id).toSet)
+      assertEquals(h.sent.count(_.method == MessagesRead.method), fixture.messages.size)
+      assertEquals(h.sent.count(_.method == MessagesAncestors.method), 0)
+      assertEquals(h.sent.count(_.method == EventsSubscribe.method), 1)
+      assert(!hydrated.toJson.contains("PRIVATE_CONTINUATION_RAW_PROMPT_CREDENTIAL"))
+      assert(!loaded.toJson.contains("PRIVATE_CONTINUATION_RAW_PROMPT_CREDENTIAL"))
+    })
+  }
+
   test("a Unicode body larger than one WebSocket frame is assembled once and never cached partially") {
     val h = new Harness()
     val body = "🦆\"\n" * 220000

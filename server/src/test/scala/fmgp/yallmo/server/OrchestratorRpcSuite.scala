@@ -2,7 +2,7 @@ package fmgp.yallmo.server
 
 import fmgp.yallmo.model.*
 import fmgp.yallmo.model.llm.{AgentTurnRequest, AgentTurnResponse}
-import fmgp.yallmo.orchestration.{SessionId, SessionSummary}
+import fmgp.yallmo.orchestration.{SessionId, SessionSummary, SessionMetadata, SessionInfo}
 import fmgp.yallmo.orchestration.config.{AgentConfig, Config, ProviderConfig, ProviderId}
 import java.nio.file.Files
 import scala.jdk.CollectionConverters.*
@@ -805,7 +805,13 @@ final class OrchestratorRpcSuite extends ZSuite {
   }
 
   test("eventSessionSnapshot retains unreadable inventory metadata with an unknown head and sanitized error") {
-    val summary = SessionSummary(SessionId.unsafe("broken"), 7L, Chunk(alice))
+    val summary = SessionSummary(
+      SessionId.unsafe("broken"),
+      7L,
+      Chunk(alice),
+      meta = Some(SessionMetadata(revision = 3)),
+      info = Some(SessionInfo(title = Some("retained")))
+    )
     val snapshot = OrchestratorRpc.eventSessionSnapshot(
       summary,
       Left(YallmoError.InvalidConfig("PRIVATE /server/path credential")),
@@ -817,6 +823,8 @@ final class OrchestratorRpcSuite extends ZSuite {
     assertEquals(snapshot.revision, 42L)
     assertEquals(snapshot.head, None)
     assertEquals(snapshot.error, Some("Session history unavailable"))
+    assertEquals(snapshot.meta, summary.meta)
+    assertEquals(snapshot.info, summary.info)
   }
 
   testZ("skill endpoints expose cached documents and metadata without inference or skill filesystem rereads") {

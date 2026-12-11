@@ -34,3 +34,12 @@ It's very important to update this documentation / skill when:
 
 - [Fábio Pinheiro website](../fabiopinheiro-portfolio/SKILL.md): user-reviewed architecture and flows for the Vite-served portfolio website and its authenticated session-backed conversation, temporarily built in this repository.
 - [ASAR](): TODO link to the projec
+
+## PLANS
+
+When create architectural plan for Yallmo.
+
+- The goal Should have Title goal.
+- It should be easy to identify/Measure if the goal was achieved.
+- Unreview plan should not be documented step by step. The user NEEDS to prove the plan.
+- We can document the intention of the USER. On each phase we can review the USER intention and the setp by setp still match.

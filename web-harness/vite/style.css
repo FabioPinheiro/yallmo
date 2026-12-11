@@ -257,6 +257,10 @@ summary { cursor: pointer; }
 /* Debug IDs belong to the body: collapsing the message hides them too. */
 .message-debug-identity { min-width: 0; margin-top: .5rem; color: var(--text-muted); font-size: .75rem; }
 .message-debug-identity code { margin: 0; white-space: normal; overflow-wrap: anywhere; }
+.message-debug-inference { min-width: 0; margin-top: .5rem; color: var(--text-muted); font-size: .75rem; overflow-wrap: anywhere; }
+.message-debug-inference dl { margin: .4rem 0; }
+.message-debug-inference dl > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .5rem; margin-top: .2rem; }
+.message-debug-inference dd { min-width: 0; margin: 0; white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 .debug-toggle[aria-pressed="true"], .auto-read[aria-pressed="true"] { background: var(--surface-selected); border-color: var(--accent); color: var(--accent); }
 .result-fields { display: flex; flex-wrap: wrap; gap: .5rem; margin: .8rem 0; font-size: .8rem; }
 .result-fields:empty { display: none; }

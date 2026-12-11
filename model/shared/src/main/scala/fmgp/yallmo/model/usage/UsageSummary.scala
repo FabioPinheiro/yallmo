@@ -56,15 +56,15 @@ final case class UsageSummary(
 
 object UsageSummary {
 
-  /** Deduplicate request IDs before grouping. Conflicts select one whole record by message content address, then
-    * metadata JSON, independent of input order. This deterministic tie-break does not establish which report is true;
+  /** Deduplicate turn IDs before grouping. Conflicts select one whole record by message content address, then metadata
+    * JSON, independent of input order. This deterministic tie-break does not establish which report is true;
     * conflictingRequests qualifies the result. Messages without inference do not contribute a recorded request.
     */
   def fromMessages(messages: Iterable[Message]): UsageSummary = {
     val records = messages.iterator
       .flatMap(message => message.inference.map(message.id -> _))
       .toVector
-      .groupBy(_._2.requestId)
+      .groupBy(_._2.turnId)
       .valuesIterator
       .map { copies =>
         val selected = copies.minBy((id, metadata) => (MessageId.value(id), metadata.toJson))._2

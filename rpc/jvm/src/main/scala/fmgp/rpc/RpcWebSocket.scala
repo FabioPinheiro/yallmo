@@ -205,7 +205,7 @@ object RpcWebSocket {
                           _ <- admitted match {
                             case Left(status) =>
                               ZIO.logTrace(
-                                s"RpcWebSocket server RPC request rejected connectionId=$connectionId requestId=${request.id} closeStatus=$status"
+                                s"RpcWebSocket server RPC request rejected connectionId=$connectionId turnId=${request.id} closeStatus=$status"
                               ) *> reject(channel, writes, status)
                             case Right(()) =>
                               val run = dispatcher
@@ -217,7 +217,7 @@ object RpcWebSocket {
                                 .flatMap(send)
                                 .onInterrupt(
                                   ZIO.logTrace(
-                                    s"RpcWebSocket server RPC call interrupted connectionId=$connectionId requestId=${request.id}"
+                                    s"RpcWebSocket server RPC call interrupted connectionId=$connectionId turnId=${request.id}"
                                   )
                                 )
                                 .catchAllCause(_ => channel.shutdown)

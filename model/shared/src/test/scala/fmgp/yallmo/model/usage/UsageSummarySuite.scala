@@ -8,7 +8,7 @@ import zio.json.*
 final class UsageSummarySuite extends FunSuite {
   private val execution = ExecutionId.fresh
   private def metadata(usage: Option[ModelUsage], model: String = "model"): InferenceMetadata =
-    InferenceMetadata(RequestId.fresh, execution, Some(ProviderId.unsafe("local")), model, usage)
+    InferenceMetadata(TurnId.fresh, execution, Some(ProviderId.unsafe("local")), model, usage)
   private def record(value: InferenceMetadata, rank: Long): Message =
     Message(MessageData(AgentId("fixture"), None, java.time.Instant.EPOCH, MessagePayload.Assistant(rank.toString)))
       .copy(inference = Some(value))
@@ -125,7 +125,7 @@ final class UsageSummarySuite extends FunSuite {
     val a = metadata(None)
     val b = metadata(None).copy(providerId = Some(ProviderId.unsafe("other")))
     val c = metadata(None).copy(providerId = None)
-    val d = a.copy(requestId = RequestId.fresh, model = "other-model")
+    val d = a.copy(turnId = TurnId.fresh, model = "other-model")
     val summary = UsageSummary.fromMessages(Vector(a, b, c, d).zipWithIndex.map((m, n) => record(m, n.toLong)))
     assertEquals(summary.groups.size, 4)
     assertEquals(summary.groups.map(_.totals.recordedRequests), Vector.fill(4)(BigInt(1)))

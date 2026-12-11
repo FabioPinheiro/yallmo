@@ -2,7 +2,7 @@ package fmgp.yallmo.provider.openai
 
 import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
 import fmgp.yallmo.orchestration.config.OAuthCredentialsConfig
-import fmgp.yallmo.model.{AgentId, MessagePayload}
+import fmgp.yallmo.model.{AgentId, MessagePayload, TurnId}
 import fmgp.yallmo.tool.FunctionGenericOutput
 import fmgp.yallmo.tool.scalamode.{HelloWorldService, ScalamodeTool, ScalamodeService, ScalamodeToolDefinition}
 import fmgp.yallmo.orchestration.{AgentFunction, AgentTool, ExternalFunctionCall, ExternalFunctionResult, ToolWiring}
@@ -437,7 +437,7 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
               agent = new ChatGPTAgent(AgentId("test"), provider)
               result <- agent.turn(AgentTurnRequest("test-model", Chunk(MessagePayload.Instructions("Test")))).either
               _ <- LlmProviderPayloadDebug
-                .withoutCapture(provider.complete(ujson.Obj("model" -> "test-model"), "suppressed-turn"))
+                .withoutCapture(provider.complete(ujson.Obj("model" -> "test-model"), TurnId.fresh))
                 .either
             } yield result
           }

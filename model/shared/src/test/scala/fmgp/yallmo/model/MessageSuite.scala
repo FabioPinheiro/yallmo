@@ -17,7 +17,7 @@ final class MessageSuite extends FunSuite {
 
   test("inference survives Message and MessageMaybe JSON without changing hashes, data or parent links") {
     val inference = InferenceMetadata(
-      RequestId.fresh,
+      TurnId.fresh,
       ExecutionId.fresh,
       Some(fmgp.yallmo.orchestration.config.ProviderId.unsafe("local")),
       "test-model",

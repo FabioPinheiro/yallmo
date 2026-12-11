@@ -22,6 +22,7 @@ final class OpenAiCodexSuite extends FunSuite:
     assertEquals(parsed.map(_.functionCalls.size), Right(1))
     val plain = AgentTurnRequest("test", Chunk(MessagePayload.Instructions("System")))
     val correlated = plain.copy(
+      turnId = fmgp.yallmo.model.TurnId.fresh,
       executionId = Some(fmgp.yallmo.model.ExecutionId.fresh),
       providerId = Some(fmgp.yallmo.orchestration.config.ProviderId.unsafe("account"))
     )
@@ -41,6 +42,19 @@ final class OpenAiCodexSuite extends FunSuite:
       def agent(provider: fmgp.yallmo.provider.openai.OpenAiCodexClient): fmgp.yallmo.model.Agent[Any] = provider
     """)
     assertEquals(notAnAgent.size, 1)
+  }
+
+  test("native requests send the exact optional cache key without retention fields or prompt injection") {
+    val key = fmgp.yallmo.model.CacheKey.from("session-" + "x" * 100).toOption.get
+    val request = AgentTurnRequest("gpt-5.4", Chunk(MessagePayload.User("hello"), MessagePayload.Instructions("Test")))
+    val plain = OpenAiCodexTurnMapper.requestBody(request).toOption.get
+    val keyed = OpenAiCodexTurnMapper.requestBody(request.copy(cacheKey = Some(key))).toOption.get
+    assertEquals(keyed("prompt_cache_key").str, key.value)
+    assert(!plain.obj.contains("prompt_cache_key"))
+    assert(!keyed.obj.contains("prompt_cache_retention"))
+    assert(!keyed.obj.contains("prompt_cache_options"))
+    keyed.obj.remove("prompt_cache_key")
+    assertEquals(keyed, plain)
   }
 
   test("native request validation rejects audio before authentication or wire submission") {

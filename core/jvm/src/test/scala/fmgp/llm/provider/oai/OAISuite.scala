@@ -20,6 +20,7 @@ final class OAISuite extends FunSuite:
     }
     val plain = AgentTurnRequest("test", Chunk(MessagePayload.Instructions("System")))
     val correlated = plain.copy(
+      turnId = fmgp.yallmo.model.TurnId.fresh,
       executionId = Some(fmgp.yallmo.model.ExecutionId.fresh),
       providerId = Some(fmgp.yallmo.orchestration.config.ProviderId.unsafe("local"))
     )

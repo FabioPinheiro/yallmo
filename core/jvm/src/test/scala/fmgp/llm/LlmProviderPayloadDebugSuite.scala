@@ -1,5 +1,6 @@
 package fmgp.yallmo
 
+import fmgp.yallmo.model.TurnId
 import java.nio.file.{Files, Path}
 import munit.ZSuite
 import zio.*
@@ -32,7 +33,7 @@ final class LlmProviderPayloadDebugSuite extends ZSuite:
         )
       )
     )
-    val turnId = LlmProviderPayloadDebug.newTurnId()
+    val turnId = TurnId.fresh
     LlmProviderPayloadDebug
       .withRequestCapture(LlmProviderPayloadDebug.captureRequest(turnId, "test", "model", live))
       .map { case (_, captured) =>
@@ -43,7 +44,7 @@ final class LlmProviderPayloadDebugSuite extends ZSuite:
   })
 
   testZ("request capture scopes retain only requests made within that scope")(ZIO.suspendSucceed {
-    val turnId = LlmProviderPayloadDebug.newTurnId()
+    val turnId = TurnId.fresh
     val path = Path.of("debug", s"$turnId-request.json")
     ZIO.scoped {
       for {
@@ -66,7 +67,7 @@ final class LlmProviderPayloadDebugSuite extends ZSuite:
           ZIO.attempt(Files.deleteIfExists(path)).orDie
         )
         _ <- LlmDebugCapture.withDirectory(file) {
-          LlmProviderPayloadDebug.captureFailure("test-turn", "test", "model", "failed", ujson.Obj())
+          LlmProviderPayloadDebug.captureFailure(TurnId.fresh, "test", "model", "failed", ujson.Obj())
         }
       } yield assert(Files.isRegularFile(file))
     }
@@ -74,8 +75,8 @@ final class LlmProviderPayloadDebugSuite extends ZSuite:
 
   testZ("sensitive workflow suppresses request and response capture and restores capture afterwards")(
     ZIO.suspendSucceed {
-      val privateId = LlmProviderPayloadDebug.newTurnId()
-      val publicId = LlmProviderPayloadDebug.newTurnId()
+      val privateId = TurnId.fresh
+      val publicId = TurnId.fresh
       val publicPath = Path.of("debug", s"$publicId-request.json")
       val response = fmgp.yallmo.model.llm.AgentTurnResponse(
         Chunk(fmgp.yallmo.model.MessagePayload.Assistant("private")),

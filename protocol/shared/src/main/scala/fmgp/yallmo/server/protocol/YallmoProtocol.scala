@@ -903,7 +903,7 @@ object YallmoProtocol {
     val method: String = "turn.started"
 
     /** Registration/admission notification, not confirmation of prompt persistence. */
-    final case class Params(@jsonExplicitNull requestId: Json, commandId: String, runId: String, sessionId: SessionId)
+    final case class Params(@jsonExplicitNull turnId: Json, commandId: String, runId: String, sessionId: SessionId)
         derives JsonCodec
   }
 

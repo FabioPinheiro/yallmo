@@ -3,7 +3,7 @@ package fmgp.yallmo.provider.openai
 import fmgp.yallmo.tool.FunctionKey
 import fmgp.yallmo.orchestration.config.OAuthCredentialsConfig
 import fmgp.yallmo.provider.SandboxProviderHttpClient
-import fmgp.yallmo.model.YallmoError
+import fmgp.yallmo.model.{TurnId, YallmoError}
 import fmgp.yallmo.*
 import fmgp.yallmo.model.llm.*
 import zio.*
@@ -123,9 +123,9 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
       model: String
   ): Task[OpenAiCodexResponse] =
     for {
-      turnId <- ZIO.succeed(LlmProviderPayloadDebug.newTurnId())
+      turnId = TurnId.fresh
       _ <- ZIO.logInfo(
-        s"Calling OpenAI Codex model=$model turnId=$turnId historyItems=${history.value.size} tools=${tools.map(_.definition.name).mkString("[", ",", "]")}"
+        s"Calling OpenAI Codex model=$model turnId=${TurnId.value(turnId)} historyItems=${history.value.size} tools=${tools.map(_.definition.name).mkString("[", ",", "]")}"
       )
       response <- completeAuthenticated(accessToken, accountId, requestBody(history, tools, options, model), turnId)
     } yield response
@@ -133,7 +133,7 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
   /** Completes a provider-native wire request without accepting or returning agent turn types. */
   private[openai] def complete(
       body: ujson.Obj,
-      turnId: String,
+      turnId: TurnId,
       inference: Option[fmgp.yallmo.model.InferenceMetadata] = None
   ): IO[YallmoError, OpenAiCodexResponse] =
     (for {
@@ -151,7 +151,7 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
       accessToken: String,
       accountId: Option[String],
       body: ujson.Obj,
-      turnId: String,
+      turnId: TurnId,
       inference: Option[fmgp.yallmo.model.InferenceMetadata] = None
   ): Task[OpenAiCodexResponse] = {
     val request = Request

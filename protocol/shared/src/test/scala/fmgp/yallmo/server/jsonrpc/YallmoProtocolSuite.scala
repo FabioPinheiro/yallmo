@@ -41,7 +41,7 @@ final class YallmoProtocolSuite extends FunSuite {
 
   test("message event and snapshot projections retain normalized inference without private output") {
     val metadata = InferenceMetadata(
-      RequestId.fresh,
+      TurnId.fresh,
       ExecutionId.fresh,
       Some(fmgp.yallmo.orchestration.config.ProviderId.unsafe("local")),
       "fixture",

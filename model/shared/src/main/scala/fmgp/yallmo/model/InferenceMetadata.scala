@@ -19,11 +19,12 @@ final case class ModelUsage(
     reportedTotalTokens: Option[Long] = None
 ) derives JsonCodec
 
-opaque type RequestId = String
-object RequestId {
-  def fresh: RequestId = UUID.randomUUID().toString
-  def value(id: RequestId): String = id
-  given JsonCodec[RequestId] = JsonCodec.string.transform(identity, value)
+/** Host identity for one model turn, shared by its request, inference metadata and debug captures. */
+opaque type TurnId = String
+object TurnId {
+  def fresh: TurnId = UUID.randomUUID().toString
+  def value(id: TurnId): String = id
+  given JsonCodec[TurnId] = JsonCodec.string.transform(identity, value)
 }
 
 opaque type ExecutionId = String
@@ -35,7 +36,7 @@ object ExecutionId {
 
 /** Best-effort recorded-response correlation, outside the message's content address and provider-visible payload. */
 final case class InferenceMetadata(
-    requestId: RequestId,
+    turnId: TurnId,
     executionId: ExecutionId,
     providerId: Option[ProviderId],
     model: String,
@@ -48,7 +49,7 @@ object InferenceMetadata {
   def logUnstored(inference: Option[InferenceMetadata]): UIO[Unit] =
     ZIO.foreachDiscard(inference)(value =>
       ZIO.logWarning(
-        s"Model response not stored requestId=${RequestId.value(value.requestId)} executionId=${ExecutionId.value(value.executionId)} usage=${value.usage.toJson}"
+        s"Model response not stored turnId=${TurnId.value(value.turnId)} executionId=${ExecutionId.value(value.executionId)} usage=${value.usage.toJson}"
       )
     )
 }

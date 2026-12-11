@@ -1,6 +1,6 @@
 package fmgp.yallmo.model.llm
 
-import fmgp.yallmo.model.{Blob, BlobId, MessagePayload, YallmoError, ExecutionId, InferenceMetadata}
+import fmgp.yallmo.model.{Blob, BlobId, MessagePayload, YallmoError, ExecutionId, InferenceMetadata, CacheKey, TurnId}
 import fmgp.yallmo.tool.{FunctionToolDefinition, SkillsToolDefinition}
 import fmgp.yallmo.skill.Skill
 import zio.*
@@ -37,7 +37,11 @@ final case class AgentTurnRequest(
     skills: Seq[Skill] = Seq.empty,
     // Host-only correlation, never projected into provider JSON or retained by cached adapters as current state.
     executionId: Option[ExecutionId] = None,
-    providerId: Option[ProviderId] = None
+    providerId: Option[ProviderId] = None,
+    // Host-selected cache grouping, serialized only by compatible provider mappers.
+    cacheKey: Option[CacheKey] = None,
+    // Host-only turn identity. New requests get a fresh ID; copies preserve it. Never projected into provider JSON.
+    turnId: TurnId = TurnId.fresh
 ) {
 
   /** Pure final-input projection. Raw input stays catalog-free, so filtering/validation never duplicates guidance. */

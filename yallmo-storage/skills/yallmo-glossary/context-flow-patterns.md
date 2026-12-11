@@ -53,8 +53,9 @@ Input / Prompt --> Model --> Output / Completion
 - **Input:** A single input combining the system prompt, audio, and any additional instructions.
 - **Output:** The audio transcription.
 
+See type 'TurnId'
 
-## Multi-turn
+## Multi turn
 
 A conversation continued across multiple user turns, where each prompt includes conversation history and the new user message so the model can build on previous exchanges.
 
@@ -82,6 +83,8 @@ History + user message --> Model --> Completion (user turn)
                             v                                         |
                          Tool call --> Harness executes tool --> Tool result
 ```
+
+See type 'TurnLoopId'
 
 # Patterns
 

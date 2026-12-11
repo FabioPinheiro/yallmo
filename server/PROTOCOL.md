@@ -390,7 +390,9 @@ Collections encode as arrays. Protocol-local codecs do not alter storage formats
 - `AgentTask = {prompt: String}`; `AgentResult = {agentId: AgentId, text: String}`.
 - `Message = {id: MessageId, data: {agentId: AgentId, parentId?: MessageId, timestamp: String, payload: MessagePayload}, inference?: InferenceMetadata}`.
   The shared codec verifies `id` against the canonical encoded `data`; payload variants retain their existing tagged JSON.
-- `InferenceMetadata = {requestId: String, executionId: String, providerId?: String, model: String, usage?: ModelUsage}`.
+- `InferenceMetadata = {turnId: TurnId, executionId: String, providerId?: String, model: String, usage?: ModelUsage}`.
+  `turnId` is the host-only `AgentTurnRequest` identity, also used in native debug capture filenames and metadata;
+  it is never sent in provider request JSON.
   This is best-effort metadata for one native model response, not an exact ledger or session total. `ModelUsage` contains
   optional normalized nonnegative token counters; absent values remain unknown, not zero. Input includes cached input.
   Only one generated message owns the response metadata. Hashing still covers `MessageData` only, and replay/rebase

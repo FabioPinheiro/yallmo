@@ -208,11 +208,11 @@ object RpcWebSocketClient extends RpcWebSocketClientPlatform {
               }
                 .tapError(error =>
                   ZIO.logTrace(
-                    s"RpcWebSocket client RPC call failed connectionId=$connectionId requestId=$id code=${errorCode(error)}"
+                    s"RpcWebSocket client RPC call failed connectionId=$connectionId turnId=$id code=${errorCode(error)}"
                   )
                 )
                 .onInterrupt(
-                  ZIO.logTrace(s"RpcWebSocket client RPC call interrupted connectionId=$connectionId requestId=$id")
+                  ZIO.logTrace(s"RpcWebSocket client RPC call interrupted connectionId=$connectionId turnId=$id")
                 )
                 .ensuring(state.update(current => current.copy(pending = current.pending - id)))
             } yield value

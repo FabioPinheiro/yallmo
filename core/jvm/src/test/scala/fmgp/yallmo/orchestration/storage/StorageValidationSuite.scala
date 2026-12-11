@@ -8,6 +8,22 @@ import munit.FunSuite
 import zio.*
 
 final class StorageValidationSuite extends FunSuite {
+  test("legacy inference requestId loads as turnId without rewriting existing storage") {
+    directory { root =>
+      val inference = InferenceMetadata(TurnId.fresh, ExecutionId.fresh, None, "test-model", None)
+      val stored = CanonicalArtifactHash.store(message("legacy inference")).copy(inference = Some(inference))
+      val contents = envelope(stored).replace("\"turnId\":", "\"requestId\":") + "\n"
+      Files.writeString(root.resolve("objects.jsonl"), contents)
+
+      val storage = run(StorageFS.open(root))
+      val loaded = run(storage.getMessage(stored.id)).get
+      assertEquals(loaded.inference, Some(inference))
+      assertEquals(loaded.id, stored.id)
+      assertEquals(Files.readString(root.resolve("objects.jsonl")), contents)
+      assert(envelope(stored).contains("\"turnId\":"))
+    }
+  }
+
   test("hash failures identify the physical record and stored/computed IDs without disclosing message content") {
     directory { root =>
       val first = CanonicalArtifactHash.store(message("first"))

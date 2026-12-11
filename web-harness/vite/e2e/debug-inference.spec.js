@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 // Synthetic public message snapshots only; unexpected RPCs fail instead of reaching a server/provider.
 const id = letter => `sha256:${letter.repeat(64)}`;
 const inference = {
-  requestId: '00000000-0000-4000-8000-000000000001',
+  turnId: '00000000-0000-4000-8000-000000000001',
   executionId: '00000000-0000-4000-8000-000000000002',
   providerId: `configured-${'long-id-'.repeat(40)}`,
   model: `<img src=x onerror=alert(1)>${'long-model-'.repeat(30)}`,
@@ -15,9 +15,9 @@ const messages = [
   { id: id('a'), role: 'user', content: 'Synthetic question' },
   { id: id('b'), parentId: id('a'), role: 'reasoning', content: 'Synthetic public reasoning', inference },
   { id: id('c'), parentId: id('b'), role: 'tool_call', toolName: 'fixture', content: '{}',
-    inference: { ...inference, requestId: 'tool-request', providerId: null, usage: null } },
+    inference: { ...inference, turnId: 'tool-request', providerId: null, usage: null } },
   { id: id('d'), parentId: id('c'), role: 'assistant', content: 'Synthetic partial answer',
-    inference: { ...inference, requestId: 'partial-request', usage: { cachedInputTokens: 0, outputTokens: 0 } } },
+    inference: { ...inference, turnId: 'partial-request', usage: { cachedInputTokens: 0, outputTokens: 0 } } },
 ].map((message, index) => ({ agentId: 'assistant', timestamp: `2026-01-01T00:00:0${index}Z`, blobIds: [], ...message }));
 const session = { id: 'debug-fixture', head: id('d'), agentIds: ['assistant'], messageCount: messages.length,
   info: { title: 'Debug fixture' }, revision: 1, meta: { revision: 0 } };
@@ -68,7 +68,7 @@ async function expectField(panel, label, value) {
 async function expectFullMetadata(panel) {
   await expect(panel).toBeVisible();
   await expect(panel.getByText('Inference details', { exact: true })).toBeVisible();
-  await expectField(panel, 'Request ID', inference.requestId);
+  await expectField(panel, 'Turn ID', inference.turnId);
   await expectField(panel, 'Execution ID', inference.executionId);
   await expectField(panel, 'Configured provider ID', inference.providerId);
   await expectField(panel, 'Model', inference.model);
@@ -82,6 +82,21 @@ async function toggleWithoutRequests(page, requests) {
   await page.locator('.debug-toggle').click();
   expect(requests.length).toBe(before);
 }
+
+test('DEBUG exposes turn identity without changing execution identity', async ({ page }) => {
+  await setup(page, 'chat');
+  await page.locator('.conversation-list button').filter({ hasText: 'Debug fixture' }).click();
+  const cards = page.locator('.chat-main .message');
+  await expect(cards).toHaveCount(4);
+  await page.locator('.debug-toggle').click();
+  await cards.nth(1).getByRole('button', { name: 'Expand message', exact: true }).click();
+  await expect(cards.nth(1)).toContainText('Synthetic public reasoning');
+  const panel = cards.nth(1).locator('.message-debug-inference');
+  await expect(panel).toBeVisible();
+  await expectField(panel, 'Turn ID', inference.turnId);
+  await expectField(panel, 'Execution ID', inference.executionId);
+  await expect(panel.locator('dt', { hasText: /^Request ID$/ })).toHaveCount(0);
+});
 
 test('Chat reacts to DEBUG, preserves collapse, and distinguishes missing metadata/usage/zero', async ({ page }) => {
   const requests = await setup(page, 'chat');

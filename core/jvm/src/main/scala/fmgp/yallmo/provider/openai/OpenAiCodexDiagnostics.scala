@@ -1,6 +1,7 @@
 package fmgp.yallmo.provider.openai
 
 import fmgp.yallmo.LlmProviderPayloadDebug
+import fmgp.yallmo.model.TurnId
 import zio.*
 
 /** Local failure evidence only: keep client errors payload-free and honor sensitive-workflow capture suppression. */
@@ -19,7 +20,7 @@ private[openai] object OpenAiCodexDiagnostics {
   )
 
   def capture(
-      turnId: String,
+      turnId: TurnId,
       model: String,
       status: Int,
       reason: String,

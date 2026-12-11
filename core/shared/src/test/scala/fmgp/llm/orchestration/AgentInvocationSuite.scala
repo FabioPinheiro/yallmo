@@ -45,7 +45,7 @@ final class AgentInvocationSuite extends ZSuite {
 
   testZ("invoke returns the model payload and its optional inference metadata together") {
     val inference = InferenceMetadata(
-      RequestId.fresh,
+      TurnId.fresh,
       ExecutionId.fresh,
       None,
       "fixture-model",

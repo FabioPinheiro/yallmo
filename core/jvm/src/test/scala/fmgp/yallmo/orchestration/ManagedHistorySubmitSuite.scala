@@ -101,7 +101,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                   for {
                     _ <- captured.succeed(history)
                     fresh <- SystemOneHistoryDecision("jev-latest")
-                      .prepare(history, current.executionId) { active =>
+                      .prepare(history, current) { active =>
                         if scenario == "no-candidate" then None
                         else
                           active
@@ -120,6 +120,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                       }
                       .provideEnvironment(ZEnvironment[SOMProvider](advisor))
                     _ <- ZIO.succeed(assertEquals(fresh.executionId, current.executionId))
+                    _ <- ZIO.succeed(assertEquals(fresh.cacheKey, current.cacheKey))
                     _ <- ZIO.succeed(assert(current.executionId.nonEmpty))
                     result <- native.nextManaged(task, context, fresh, history)
                   } yield result
@@ -142,6 +143,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
               val applied = scenario == "rebase" || scenario == "competing-pointer"
               assertEquals(seen.size, 1)
               assertEquals(seen.head.tools, Chunk.empty)
+              assertEquals(seen.head.cacheKey.map(_.value), Some(sessionId.value))
               assertEquals(
                 seen.head.input,
                 active.dropRight(1).map(_.payload) :+ MessagePayload.Instructions(context.systemPrompt)
@@ -229,7 +231,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                 for {
                   _ <- captured.succeed(history)
                   _ <- SystemOneHistoryDecision("jev-latest")
-                    .prepare(gated, current.executionId)(active =>
+                    .prepare(gated, current)(active =>
                       Some((active(1).id, active.last.id, Some(active.head.id), "Drop a superseded temporary note."))
                     )
                     .provideEnvironment(ZEnvironment[SOMProvider](advisor))
@@ -321,7 +323,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                   active <- history.messages
                   _ <- before.set(active)
                   _ <- SystemOneHistoryDecision("jev-latest")
-                    .prepare(history, current.executionId)(active =>
+                    .prepare(history, current)(active =>
                       Some(
                         (
                           active(1).id,
@@ -557,7 +559,11 @@ final class ManagedHistorySubmitSuite extends FunSuite {
             originals <- Ref.make(Chunk.empty[Message])
             run = new AgentExecution[Any] {
               val agentId = ManagedHistorySubmitSuite.this.agentId
-              private[orchestration] def run(task: AgentTask, history: ManagedHistory) = for {
+              private[orchestration] def run(
+                  task: AgentTask,
+                  history: ManagedHistory,
+                  cacheKey: Option[fmgp.yallmo.model.CacheKey]
+              ) = for {
                 _ <- captured.succeed(history)
                 _ <- history.append(Chunk(MessagePayload.Assistant("actual")))
                 current <- history.messages
@@ -621,7 +627,11 @@ final class ManagedHistorySubmitSuite extends FunSuite {
             captured <- Promise.make[Nothing, ManagedHistory]
             execution = new AgentExecution[Any] {
               val agentId = ManagedHistorySubmitSuite.this.agentId
-              private[orchestration] def run(task: AgentTask, history: ManagedHistory) = for {
+              private[orchestration] def run(
+                  task: AgentTask,
+                  history: ManagedHistory,
+                  cacheKey: Option[fmgp.yallmo.model.CacheKey]
+              ) = for {
                 _ <- captured.succeed(history)
                 current <- history.messages
                 external <- orchestrator.append(sessionId, userId, Chunk(MessagePayload.User("competitor")))
@@ -668,7 +678,11 @@ final class ManagedHistorySubmitSuite extends FunSuite {
           captured <- Promise.make[Nothing, ManagedHistory]
           execution = new AgentExecution[Any] {
             val agentId = ManagedHistorySubmitSuite.this.agentId
-            private[orchestration] def run(task: AgentTask, history: ManagedHistory) = for {
+            private[orchestration] def run(
+                task: AgentTask,
+                history: ManagedHistory,
+                cacheKey: Option[fmgp.yallmo.model.CacheKey]
+            ) = for {
               _ <- captured.succeed(history)
               prompt <- history.messages
               _ <- history.append(Chunk(MessagePayload.Assistant("queued")))
@@ -782,7 +796,11 @@ final class ManagedHistorySubmitSuite extends FunSuite {
               captured <- Promise.make[Nothing, ManagedHistory]
               execution = new AgentExecution[Any] {
                 val agentId = ManagedHistorySubmitSuite.this.agentId
-                private[orchestration] def run(task: AgentTask, history: ManagedHistory) = for {
+                private[orchestration] def run(
+                    task: AgentTask,
+                    history: ManagedHistory,
+                    cacheKey: Option[fmgp.yallmo.model.CacheKey]
+                ) = for {
                   _ <- captured.succeed(history)
                   _ <- history.append(Chunk(MessagePayload.Assistant("actual")))
                   before <- history.messages
@@ -855,7 +873,11 @@ final class ManagedHistorySubmitSuite extends FunSuite {
             captured <- Promise.make[Nothing, ManagedHistory]
             execution = new AgentExecution[Any] {
               val agentId = ManagedHistorySubmitSuite.this.agentId
-              private[orchestration] def run(task: AgentTask, history: ManagedHistory) =
+              private[orchestration] def run(
+                  task: AgentTask,
+                  history: ManagedHistory,
+                  cacheKey: Option[fmgp.yallmo.model.CacheKey]
+              ) =
                 captured.succeed(history) *> history.messages.flatMap(current =>
                   history.rebase(seed.messages.head.id, current.last.id, None)
                 ) *> ZIO.never
@@ -916,7 +938,11 @@ final class ManagedHistorySubmitSuite extends FunSuite {
             )
             execution = new AgentExecution[Any] {
               val agentId = ManagedHistorySubmitSuite.this.agentId
-              private[orchestration] def run(task: AgentTask, history: ManagedHistory) = for {
+              private[orchestration] def run(
+                  task: AgentTask,
+                  history: ManagedHistory,
+                  cacheKey: Option[fmgp.yallmo.model.CacheKey]
+              ) = for {
                 _ <- history.append(scenario match {
                   case "missing-result"   => Chunk(callPayload("one"))
                   case "missing-call"     => Chunk(outputPayload("one"))
@@ -987,7 +1013,11 @@ final class ManagedHistorySubmitSuite extends FunSuite {
           orchestrator <- make(probe)
           execution = new AgentExecution[Any] {
             val agentId = ManagedHistorySubmitSuite.this.agentId
-            private[orchestration] def run(task: AgentTask, history: ManagedHistory) = for {
+            private[orchestration] def run(
+                task: AgentTask,
+                history: ManagedHistory,
+                cacheKey: Option[fmgp.yallmo.model.CacheKey]
+            ) = for {
               current <- history.messages
               rejected <- history.rebase(current.last.id, current.last.id, Some(output.id)).exit
               after <- history.messages
@@ -1030,7 +1060,11 @@ final class ManagedHistorySubmitSuite extends FunSuite {
             orchestrator <- make(probe)
             execution = new AgentExecution[Any] {
               val agentId = ManagedHistorySubmitSuite.this.agentId
-              private[orchestration] def run(task: AgentTask, history: ManagedHistory) = for {
+              private[orchestration] def run(
+                  task: AgentTask,
+                  history: ManagedHistory,
+                  cacheKey: Option[fmgp.yallmo.model.CacheKey]
+              ) = for {
                 current <- history.messages
                 _ <- failWrites.set(true)
                 rejected <- history.rebase(current.head.id, current.last.id, Some(destination.last.id)).exit
@@ -1088,7 +1122,11 @@ final class ManagedHistorySubmitSuite extends FunSuite {
               copies <- Ref.make(Chunk.empty[Message])
               execution = new AgentExecution[Any] {
                 val agentId = ManagedHistorySubmitSuite.this.agentId
-                private[orchestration] def run(task: AgentTask, history: ManagedHistory) = for {
+                private[orchestration] def run(
+                    task: AgentTask,
+                    history: ManagedHistory,
+                    cacheKey: Option[fmgp.yallmo.model.CacheKey]
+                ) = for {
                   _ <- captured.succeed(history)
                   prompt <- history.messages
                   _ <- history.append(if reasoningOnly then Chunk(reasoningPayload)
@@ -1325,7 +1363,11 @@ final class ManagedHistorySubmitSuite extends FunSuite {
           stopped <- Ref.make(false)
           inspectAudit = new AgentExecution[Any] {
             val agentId = ManagedHistorySubmitSuite.this.agentId
-            private[orchestration] def run(task: AgentTask, history: ManagedHistory) =
+            private[orchestration] def run(
+                task: AgentTask,
+                history: ManagedHistory,
+                cacheKey: Option[fmgp.yallmo.model.CacheKey]
+            ) =
               execution(agent, tool).run(task, history).catchAll { error =>
                 // A trusted test program exposes the audit after the runner stops; it never resumes the loop.
                 stopped
@@ -1383,7 +1425,11 @@ final class ManagedHistorySubmitSuite extends FunSuite {
             seed <- orchestrator.append(sessionId, userId, Chunk(MessagePayload.User("seed")))
             execution = new AgentExecution[Any] {
               val agentId = ManagedHistorySubmitSuite.this.agentId
-              private[orchestration] def run(task: AgentTask, history: ManagedHistory) = for {
+              private[orchestration] def run(
+                  task: AgentTask,
+                  history: ManagedHistory,
+                  cacheKey: Option[fmgp.yallmo.model.CacheKey]
+              ) = for {
                 _ <- history.append(Chunk(protocol))
                 current <- history.messages
                 rejected <- history.rebase(seed.messages.head.id, current.last.id, None).exit
@@ -1417,7 +1463,11 @@ final class ManagedHistorySubmitSuite extends FunSuite {
           seed <- orchestrator.append(sessionId, userId, Chunk(MessagePayload.User("seed")))
           execution = new AgentExecution[Any] {
             val agentId = ManagedHistorySubmitSuite.this.agentId
-            private[orchestration] def run(task: AgentTask, history: ManagedHistory) = for {
+            private[orchestration] def run(
+                task: AgentTask,
+                history: ManagedHistory,
+                cacheKey: Option[fmgp.yallmo.model.CacheKey]
+            ) = for {
               current <- history.messages
               rewrite <- history.rebase(seed.messages.head.id, current.last.id, None).fork
               _ <- entered.await
@@ -1549,7 +1599,11 @@ final class ManagedHistorySubmitSuite extends FunSuite {
             }
             execution = new AgentExecution[Any] {
               val agentId = ManagedHistorySubmitSuite.this.agentId
-              private[orchestration] def run(task: AgentTask, history: ManagedHistory) = {
+              private[orchestration] def run(
+                  task: AgentTask,
+                  history: ManagedHistory,
+                  cacheKey: Option[fmgp.yallmo.model.CacheKey]
+              ) = {
                 captured.succeed(history) *> new AgentRunner[Any](Map.empty)
                   .execution(agent, context)
                   .run(task, history)
@@ -1603,7 +1657,11 @@ final class ManagedHistorySubmitSuite extends FunSuite {
           captured <- Promise.make[Nothing, ManagedHistory]
           execution = new AgentExecution[Any] {
             val agentId = ManagedHistorySubmitSuite.this.agentId
-            private[orchestration] def run(task: AgentTask, history: ManagedHistory) = for {
+            private[orchestration] def run(
+                task: AgentTask,
+                history: ManagedHistory,
+                cacheKey: Option[fmgp.yallmo.model.CacheKey]
+            ) = for {
               _ <- captured.succeed(history)
               accepted <- history.messages
               _ <- history.rebase(accepted.last.id, accepted.last.id, None)
@@ -1666,7 +1724,11 @@ final class ManagedHistorySubmitSuite extends FunSuite {
           captured <- Promise.make[Nothing, ManagedHistory]
           execution = new AgentExecution[Any] {
             val agentId = ManagedHistorySubmitSuite.this.agentId
-            private[orchestration] def run(task: AgentTask, history: ManagedHistory) = for {
+            private[orchestration] def run(
+                task: AgentTask,
+                history: ManagedHistory,
+                cacheKey: Option[fmgp.yallmo.model.CacheKey]
+            ) = for {
               _ <- captured.succeed(history)
               _ <- history.append(Chunk(MessagePayload.Assistant("actual")))
               original <- history.messages
@@ -1762,7 +1824,11 @@ final class ManagedHistorySubmitSuite extends FunSuite {
             orchestrator <- make(probe)
             execution = new AgentExecution[Any] {
               val agentId = ManagedHistorySubmitSuite.this.agentId
-              private[orchestration] def run(task: AgentTask, history: ManagedHistory) =
+              private[orchestration] def run(
+                  task: AgentTask,
+                  history: ManagedHistory,
+                  cacheKey: Option[fmgp.yallmo.model.CacheKey]
+              ) =
                 history
                   .append(Chunk(MessagePayload.Assistant("only generated message")))
                   .as(AgentTurnResult(AgentResult(agentId, "done"), RunContext(executionId = None)))
@@ -2087,7 +2153,8 @@ final class ManagedHistorySubmitSuite extends FunSuite {
               val agentId: AgentId = ManagedHistorySubmitSuite.this.agentId
               private[orchestration] def run(
                   task: AgentTask,
-                  history: ManagedHistory
+                  history: ManagedHistory,
+                  cacheKey: Option[fmgp.yallmo.model.CacheKey]
               ): IO[YallmoError, AgentTurnResult] =
                 for {
                   _ <- history.append(Chunk(MessagePayload.Assistant("canonical")))
@@ -2128,7 +2195,8 @@ final class ManagedHistorySubmitSuite extends FunSuite {
               val agentId: AgentId = ManagedHistorySubmitSuite.this.agentId
               private[orchestration] def run(
                   task: AgentTask,
-                  history: ManagedHistory
+                  history: ManagedHistory,
+                  cacheKey: Option[fmgp.yallmo.model.CacheKey]
               ): IO[YallmoError, AgentTurnResult] = history.messages.flatMap { messages =>
                 val accepted = RunContext(messages.map(_.payload), executionId = None)
                 val extended = accepted.append(MessagePayload.Assistant(task.prompt))

@@ -19,7 +19,7 @@ private[webharness] object MessageUsageFixtures {
     reportedTotalTokens = Some(25076L)
   )
   val inference = InferenceMetadata(
-    RequestId.fresh,
+    TurnId.fresh,
     ExecutionId.fresh,
     Some(fmgp.yallmo.orchestration.config.ProviderId.unsafe("configured-local")),
     "fixture-model",
@@ -41,11 +41,11 @@ private[webharness] object MessageUsageFixtures {
     case (previous, (payload, index)) =>
       val metadata = index match {
         case 1 => Some(inference)
-        case 3 => Some(inference.copy(requestId = RequestId.fresh, usage = None))
+        case 3 => Some(inference.copy(turnId = TurnId.fresh, usage = None))
         case 5 =>
           Some(
             inference.copy(
-              requestId = RequestId.fresh,
+              turnId = TurnId.fresh,
               usage = Some(ModelUsage(cachedInputTokens = Some(0L), outputTokens = Some(0L)))
             )
           )

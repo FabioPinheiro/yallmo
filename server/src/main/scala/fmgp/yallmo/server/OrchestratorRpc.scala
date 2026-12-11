@@ -152,10 +152,10 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
               else ZIO.logErrorCause("RPC failed", cause).as(Left(JsonRpc.Error.InternalError))
             }
             .map { outcome =>
-              id.map { requestId =>
+              id.map { turnId =>
                 outcome match {
-                  case Right(result) => JsonRpc.Success(requestId, result).toJson
-                  case Left(error)   => JsonRpc.Failure(requestId, error).toJson
+                  case Right(result) => JsonRpc.Success(turnId, result).toJson
+                  case Left(error)   => JsonRpc.Failure(turnId, error).toJson
                 }
               }
             }

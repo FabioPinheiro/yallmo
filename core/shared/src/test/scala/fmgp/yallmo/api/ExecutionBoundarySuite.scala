@@ -53,7 +53,8 @@ final class ExecutionBoundarySuite extends FunSuite {
       import zio.*
       new AgentExecution[Any] {
         val agentId = AgentId("bypass")
-        def run(task: AgentTask, history: ManagedHistory) =
+        def run(task: AgentTask, history: ManagedHistory, cacheKey: Option[fmgp.yallmo.model.CacheKey]
+      ) =
           ZIO.succeed(AgentTurnResult(AgentResult(agentId, "answer"), RunContext(executionId = None)))
       }
     """)

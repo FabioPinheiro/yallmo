@@ -1,7 +1,7 @@
 package fmgp.yallmo.webharness
 
 import com.raquo.laminar.api.L.*
-import fmgp.yallmo.model.{ExecutionId, InferenceMetadata, RequestId}
+import fmgp.yallmo.model.{ExecutionId, InferenceMetadata, TurnId}
 import fmgp.yallmo.orchestration.config.ProviderId
 
 private[webharness] object MessageInferenceView {
@@ -16,7 +16,7 @@ private[webharness] object MessageInferenceView {
 
   private[webharness] def fields(value: InferenceMetadata): Seq[(String, String)] = {
     val identity = Seq(
-      "Request ID" -> RequestId.value(value.requestId),
+      "Turn ID" -> TurnId.value(value.turnId),
       "Execution ID" -> ExecutionId.value(value.executionId),
       "Configured provider ID" -> value.providerId.fold("Unavailable")(ProviderId.value),
       "Model" -> value.model

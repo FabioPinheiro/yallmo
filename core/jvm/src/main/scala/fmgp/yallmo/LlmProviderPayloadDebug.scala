@@ -2,13 +2,13 @@ package fmgp.yallmo
 
 import fmgp.yallmo.model.MessagePayload
 import fmgp.yallmo.tool.FunctionCallId
+import fmgp.yallmo.model.TurnId
 import fmgp.yallmo.model.llm.AgentTurnResponse
 import zio.*
 
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, StandardOpenOption}
 import java.time.Instant
-import java.util.UUID
 
 /** Best-effort native-turn diagnostics. Provider continuations are protected; audio diagnostics are built from blob
   * references.
@@ -26,13 +26,11 @@ object LlmProviderPayloadDebug {
   def withoutCapture[R, E, A](effect: ZIO[R, E, A]): ZIO[R, E, A] =
     CaptureEnabled.locally(false)(effect)
 
-  def newTurnId(): String = UUID.randomUUID().toString
-
   /** Runs an operation while retaining its most recent successfully captured provider request. */
   def withRequestCapture[R, E, A](effect: ZIO[R, E, A]): ZIO[R, E, (A, Option[Path])] =
     ScopedRequestCapture.locally(None)(effect.zip(ScopedRequestCapture.get))
 
-  def captureRequest(turnId: String, provider: String, model: String, payload: ujson.Value): UIO[Unit] =
+  def captureRequest(turnId: TurnId, provider: String, model: String, payload: ujson.Value): UIO[Unit] =
     CaptureEnabled.get.flatMap { enabled =>
       if !enabled then ZIO.unit
       else if containsInlineAudio(payload) then
@@ -43,7 +41,7 @@ object LlmProviderPayloadDebug {
           .catchAll(logFailure)
     }
 
-  def captureResponse(turnId: String, provider: String, model: String, response: AgentTurnResponse): UIO[Unit] =
+  def captureResponse(turnId: TurnId, provider: String, model: String, response: AgentTurnResponse): UIO[Unit] =
     write(
       turnId,
       "response",
@@ -72,7 +70,7 @@ object LlmProviderPayloadDebug {
     * same sensitive-workflow suppression as successful turn capture.
     */
   private[yallmo] def captureFailure(
-      turnId: String,
+      turnId: TurnId,
       provider: String,
       model: String,
       reason: String,
@@ -82,26 +80,27 @@ object LlmProviderPayloadDebug {
       turnId,
       "failure",
       ujson.Obj("provider" -> provider, "model" -> model, "reason" -> reason, "payload" -> redact(payload))
-    ).flatMap(path => ZIO.logError(s"Provider response failure turnId=$turnId reason=$reason responseCapture=$path"))
-      .catchAll(logFailure)
+    ).flatMap(path =>
+      ZIO.logError(s"Provider response failure turnId=${TurnId.value(turnId)} reason=$reason responseCapture=$path")
+    ).catchAll(logFailure)
       .whenZIO(CaptureEnabled.get)
       .unit
 
-  private def write(turnId: String, kind: String, document: ujson.Obj): Task[Path] =
+  private def write(turnId: TurnId, kind: String, document: ujson.Obj): Task[Path] =
     for {
       directory <- LlmDebugCapture.directory
       path <- ZIO.attemptBlocking {
         Files.createDirectories(directory)
         // Keep capture metadata first for quick inspection, and the potentially large wire payload last.
         val payload = document.value.get("payload")
-        val captured = ujson.Obj("turnId" -> turnId, "capturedAt" -> Instant.now().toString)
+        val captured = ujson.Obj("turnId" -> TurnId.value(turnId), "capturedAt" -> Instant.now().toString)
         document.value.iterator
           .filterNot(_._1 == "payload")
           .foreach { case (key, value) =>
             captured(key) = value
           }
         payload.foreach(value => captured("payload") = value)
-        val path = directory.resolve(s"$turnId-$kind.json")
+        val path = directory.resolve(s"${TurnId.value(turnId)}-$kind.json")
         Files.writeString(
           path,
           ujson.write(captured, indent = 2),

@@ -41,9 +41,13 @@ final case class OAILlmProvider private[yallmo] (
           .map(YallmoError.InvalidConfig.apply)
       )
       resolved <- resolveAudio(audio, readBlob)
-      captureId = LlmProviderPayloadDebug.newTurnId()
       body = OAIChatCompletionsMapper.audioRequestBody(selectedModel, prompt, audio)
-      _ <- LlmProviderPayloadDebug.captureRequest(captureId, "OpenAI-compatible endpoint", selectedModel, body)
+      _ <- LlmProviderPayloadDebug.captureRequest(
+        TurnId.fresh,
+        "OpenAI-compatible endpoint",
+        selectedModel,
+        body
+      )
       wire = OAIChatCompletionsMapper.audioRequestBody(selectedModel, prompt, audio, Map(audio.blobId -> resolved))
       response <- complete(wire)
       _ <- ZIO

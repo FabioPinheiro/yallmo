@@ -55,10 +55,15 @@ private[orchestration] object RunnerTestSupport {
           .execution(agent, staticContext, budget)
           .run(
             task,
-            history
+            history,
+            runContext.cacheKey
           )
         transcript <- history.messages.map(messages =>
-          RunContext(messages.map(_.payload), executionId = turn.runContext.executionId)
+          RunContext(
+            messages.map(_.payload),
+            executionId = turn.runContext.executionId,
+            cacheKey = turn.runContext.cacheKey
+          )
         )
         _ <- ZIO.dieMessage("Runner did not save its final transcript").unless(transcript == turn.runContext)
       } yield turn

@@ -1,15 +1,23 @@
 package fmgp.yallmo.webharness
 
-import fmgp.yallmo.model.{ExecutionId, ModelUsage, RequestId}
+import fmgp.yallmo.model.{ExecutionId, ModelUsage, TurnId}
 import munit.FunSuite
 
 final class MessageInferenceViewSuite extends FunSuite {
-  test("fields retain request identity, configured provider and all eight exact reported counters") {
+  test("turn identity uses Turn ID while execution identity stays unchanged") {
+    val inference = MessageUsageFixtures.inference
+    val fields = MessageInferenceView.fields(inference).toMap
+    assertEquals(fields("Turn ID"), TurnId.value(inference.turnId))
+    assertEquals(fields("Execution ID"), ExecutionId.value(inference.executionId))
+    assert(!fields.contains("Request ID"))
+  }
+
+  test("fields retain turn identity, configured provider and all eight exact reported counters") {
     val inference = MessageUsageFixtures.inference
     assertEquals(
       MessageInferenceView.fields(inference),
       List(
-        "Request ID" -> RequestId.value(inference.requestId),
+        "Turn ID" -> TurnId.value(inference.turnId),
         "Execution ID" -> ExecutionId.value(inference.executionId),
         "Configured provider ID" -> "configured-local",
         "Model" -> "fixture-model",

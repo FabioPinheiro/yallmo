@@ -11,7 +11,7 @@ final class StorageInMemorySuite extends ZSuite {
     val author = AgentId("native")
     val session = SessionId.unsafe("usage")
     val metadata = InferenceMetadata(
-      RequestId.fresh,
+      TurnId.fresh,
       ExecutionId.fresh,
       None,
       "test",
@@ -24,7 +24,7 @@ final class StorageInMemorySuite extends ZSuite {
       _ <- storage.createSession(session, Seq(author))
       _ <- storage.putMessage(message)
       replay <- storage.putMessage(message.copy(inference = None))
-      replaced <- storage.putMessage(message.copy(inference = Some(metadata.copy(requestId = RequestId.fresh))))
+      replaced <- storage.putMessage(message.copy(inference = Some(metadata.copy(turnId = TurnId.fresh))))
       saved <- storage.putMessagesAndUpdateSession(session, None, Seq(message.copy(inference = None)))
       fork <- storage.fork(session, SessionId.unsafe("fork"))
       _ <- storage.compareAndSetSessionHead(session, Some(message.id), None)

@@ -127,7 +127,8 @@ final class OrchestratorSubmitSuite extends FunSuite {
             override val agentId: AgentId = AgentId("unknown")
             override private[orchestration] def run(
                 task: AgentTask,
-                history: ManagedHistory
+                history: ManagedHistory,
+                cacheKey: Option[fmgp.yallmo.model.CacheKey]
             ): IO[YallmoError, AgentTurnResult] =
               ZIO.dieMessage("Unknown execution must not run")
           }
@@ -151,7 +152,8 @@ final class OrchestratorSubmitSuite extends FunSuite {
             override val agentId: AgentId = userId
             override private[orchestration] def run(
                 task: AgentTask,
-                history: ManagedHistory
+                history: ManagedHistory,
+                cacheKey: Option[fmgp.yallmo.model.CacheKey]
             ): IO[YallmoError, AgentTurnResult] =
               ZIO.dieMessage("A user has no executable agent")
           }
@@ -175,7 +177,8 @@ final class OrchestratorSubmitSuite extends FunSuite {
             override val agentId: AgentId = assistantId
             override private[orchestration] def run(
                 task: AgentTask,
-                history: ManagedHistory
+                history: ManagedHistory,
+                cacheKey: Option[fmgp.yallmo.model.CacheKey]
             ): IO[YallmoError, AgentTurnResult] =
               ZIO.succeed(AgentTurnResult(AgentResult(userId, "bad"), RunContext(executionId = None)))
           }
@@ -199,7 +202,8 @@ final class OrchestratorSubmitSuite extends FunSuite {
             override val agentId: AgentId = assistantId
             override private[orchestration] def run(
                 task: AgentTask,
-                history: ManagedHistory
+                history: ManagedHistory,
+                cacheKey: Option[fmgp.yallmo.model.CacheKey]
             ): IO[YallmoError, AgentTurnResult] =
               ZIO.succeed(AgentTurnResult(AgentResult(assistantId, "done"), RunContext(executionId = None)))
           }

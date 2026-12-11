@@ -56,7 +56,7 @@ final class OrchestrationEventsSuite extends FunSuite {
         base <- StorageInMemory.make
         _ <- base.createSession(id, Seq(author))
         metadata = InferenceMetadata(
-          RequestId.fresh,
+          TurnId.fresh,
           ExecutionId.fresh,
           None,
           "fixture",
@@ -64,7 +64,7 @@ final class OrchestrationEventsSuite extends FunSuite {
         )
         original = child.copy(inference = Some(metadata))
         incoming = original.copy(inference = if omitInference then None
-        else Some(metadata.copy(requestId = RequestId.fresh)))
+        else Some(metadata.copy(turnId = TurnId.fresh)))
         _ <- base.putMessage(root)
         _ <- base.putMessage(original)
         updates <- OrchestrationEvents.make
@@ -329,7 +329,11 @@ final class OrchestrationEventsSuite extends FunSuite {
         invocations <- Ref.make(0)
         execution = new AgentExecution[Any] {
           val agentId = author
-          private[orchestration] def run(task: AgentTask, history: ManagedHistory) =
+          private[orchestration] def run(
+              task: AgentTask,
+              history: ManagedHistory,
+              cacheKey: Option[fmgp.yallmo.model.CacheKey]
+          ) =
             invocations.update(_ + 1) *> history
               .append(Chunk(MessagePayload.Assistant(task.prompt)))
               .as(AgentTurnResult(AgentResult(author, task.prompt), RunContext(executionId = None)))
@@ -794,7 +798,11 @@ final class OrchestrationEventsSuite extends FunSuite {
       _ <- live.createSession(id, Chunk(author)) *> live.createSession(other, Chunk(author))
       execution = new AgentExecution[Any] {
         val agentId = author
-        private[orchestration] def run(task: AgentTask, history: ManagedHistory) = for {
+        private[orchestration] def run(
+            task: AgentTask,
+            history: ManagedHistory,
+            cacheKey: Option[fmgp.yallmo.model.CacheKey]
+        ) = for {
           initial <- history.messages
           origin <- live.events.executionOrigin.get
           saved <- live.loadSession(origin.get.sessionId)
@@ -877,7 +885,11 @@ final class OrchestrationEventsSuite extends FunSuite {
       scoped <- live.events.subscribe(EventScope.Session(id))
       execution = new AgentExecution[Any] {
         val agentId = author
-        private[orchestration] def run(task: AgentTask, history: ManagedHistory) =
+        private[orchestration] def run(
+            task: AgentTask,
+            history: ManagedHistory,
+            cacheKey: Option[fmgp.yallmo.model.CacheKey]
+        ) =
           live.append(id, author, Chunk(MessagePayload.User("competitor"))) *>
             history.append(Chunk(MessagePayload.Assistant("side-branch"))) *> ZIO.never
       }

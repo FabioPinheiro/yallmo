@@ -3,9 +3,10 @@ package fmgp.yallmo.provider.openai
 import fmgp.yallmo.orchestration.RunContext
 import fmgp.yallmo.LlmProviderPayloadDebug
 import fmgp.yallmo.fs.{FsRead, FsWrite}
-import fmgp.yallmo.model.{Agent, AgentId, MessagePayload, YallmoError}
+import fmgp.yallmo.model.{Agent, AgentId, MessagePayload, TurnId, YallmoError}
 import fmgp.yallmo.model.llm.{AgentTurnRequest, AgentTurnResponse}
 import fmgp.yallmo.orchestration.{AgentTool, ToolWiring}
+import fmgp.yallmo.orchestration.config.ProviderId
 import fmgp.yallmo.tool.scalamode.{AgentToolWirings}
 import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor, ScalaCodeExecutors}
 import zio.*
@@ -24,7 +25,7 @@ final class ChatGPTAgent(
     scalaCodeExecutor: ScalaExecutor = ScalaCodeExecutors.make(),
     filesystem: Option[FsRead] = None,
     filesystemWrite: Option[FsWrite] = None,
-    providerId: Option[fmgp.yallmo.orchestration.config.ProviderId] = None
+    providerId: Option[ProviderId] = None
 ) extends Agent[Any] {
   override def toolWirings(tools: Seq[AgentTool[RunContext]]): IO[YallmoError, Seq[AgentTool[RunContext]]] =
     for {
@@ -35,25 +36,29 @@ final class ChatGPTAgent(
   override def turn(request: AgentTurnRequest): IO[YallmoError, AgentTurnResponse] =
     (for {
       body <- ZIO.fromEither(OpenAiCodexTurnMapper.requestBody(request).left.map(YallmoError.InvalidConfig.apply))
-      turnId = LlmProviderPayloadDebug.newTurnId()
-      _ <- LlmProviderPayloadDebug.captureRequest(turnId, "OpenAI Codex", request.model, body)
+      _ <- LlmProviderPayloadDebug.captureRequest(
+        request.turnId,
+        "OpenAI Codex",
+        request.model,
+        body
+      )
       _ <- ZIO.logInfo(
-        s"Calling OpenAI Codex model=${request.model} turnId=$turnId inputItems=${request.input.size} tools=${request.tools.map(_.name).mkString("[", ",", "]")}"
+        s"Calling OpenAI Codex model=${request.model} turnId=${TurnId.value(request.turnId)} inputItems=${request.input.size} tools=${request.tools.map(_.name).mkString("[", ",", "]")}"
       )
       inference = fmgp.yallmo.model.InferenceMetadata(
-        fmgp.yallmo.model.RequestId.fresh,
+        request.turnId,
         request.executionId.getOrElse(fmgp.yallmo.model.ExecutionId.fresh),
         providerId.orElse(request.providerId),
         request.model,
         None
       )
-      response <- provider.complete(body, turnId, Some(inference))
+      response <- provider.complete(body, request.turnId, Some(inference))
       metadata = Some(inference.copy(usage = response.usage))
       turn <- ZIO
         .fromEither(OpenAiCodexTurnMapper.response(response).left.map(YallmoError.ProtocolFailure.apply))
         .tapError(_ => fmgp.yallmo.model.InferenceMetadata.logUnstored(metadata))
       accounted = turn.copy(inference = metadata)
-      _ <- LlmProviderPayloadDebug.captureResponse(turnId, "OpenAI Codex", request.model, turn)
+      _ <- LlmProviderPayloadDebug.captureResponse(request.turnId, "OpenAI Codex", request.model, turn)
     } yield accounted)
       .tapBoth(
         error =>

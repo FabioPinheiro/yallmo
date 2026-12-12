@@ -3,16 +3,27 @@ package fmgp.yallmo.tool
 import fmgp.yallmo.model.llm.JsonSchema
 import fmgp.yallmo.skill.Skill
 
-/** Skill activation is an in-memory read, not a filesystem capability. */
+/** Skill activation is an in-memory read, not a filesystem capability.
+  *
+  * The description discourage repeated loads of the same skill!
+  */
 object SkillsToolDefinition extends ToolDefinition {
   val ReadSkill: FunctionKey = FunctionKey.unsafe("readSkill")
   val ReadSkillDefinition: FunctionToolDefinition = FunctionToolDefinition(
     ReadSkill,
-    "Load skill's main instructions, or a specific section.",
+    "Load an available skill's main instructions or one supporting Markdown file. " +
+      "Omit section to load the main instructions. To load a supporting file, set section to its exact path relative to SKILL.md, " +
+      "as referenced in the instructions or returned by searchSkills—for example, references/testing.md. " +
+      "Reuse instructions already present in the current context; do not reload the same skill or section unless its contents are no longer available.",
     JsonSchema.ObjectSchema(
       Map(
         "name" -> JsonSchema.StringSchema(Some("Exact available skill name; must not be blank")),
-        "section" -> JsonSchema.StringSchema(Some("Optional exact skill-relative section key; must not be blank"))
+        "section" -> JsonSchema.StringSchema(
+          Some(
+            "Optional supporting Markdown file path relative to SKILL.md, e.g. references/testing.md; not a heading name. " +
+              "Use an exact key referenced by the skill or returned by searchSkills; must not be blank. Omit to load main instructions."
+          )
+        )
       ),
       required = Set("name"),
       additionalProperties = false
@@ -50,5 +61,9 @@ object SkillsToolDefinition extends ToolDefinition {
   }
 
   val ActivationGuidance: String =
-    "When a task matches an available skill, call readSkill with its name to load its instructions. Load sections as needed using their exact section keys."
+    "When a task matches an available skill, follow its instructions. " +
+      "If its main instructions are not already present in the current context, call readSkill with its name to load them. " +
+      "Load additional supporting Markdown files only as needed, using their exact paths relative to SKILL.md " +
+      "as referenced in the instructions or returned by searchSkills. Main instructions and each supporting file are independent loads. " +
+      "Reuse previously loaded instructions across turns; a new user message alone does not require reloading."
 }

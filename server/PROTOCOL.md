@@ -33,6 +33,10 @@ that internal contract is not exposed by the WebSocket host.
 
 Initialize result `configuredAgentIds`, when present, is the safe executable-assistant selection catalog. `agents.list`
 also contains human/presence IDs and is **not** an executable catalog. Provider/model configuration is not exposed by this catalog; explicit operator diagnostics may show the request model.
+Optional `defaultAgentId` is the connected user's configured initial recipient preference, drawn from this catalog and
+excluding streaming transcribers. It is omitted for users without a default and anonymous viewers. It neither executes
+an agent nor changes owned actors/capabilities. The web harness applies it on first connection and for fresh conversation
+composers while preserving selections on reconnect; the connected REPL uses it unless `--agent` was supplied.
 The server independently resolves configured assistants; it never accepts executable code or provider state from a
 turn request. Initialization binds a `UserId`, not a message author. `Identity = {id: UserId, role: Role,
 agentIds: [AgentId]}` advertises server-owned actors, separate from `configuredAgentIds` recipients. The trusted-local
@@ -348,7 +352,7 @@ watch, or persistence-format migration. Direct external-process writes are outsi
 
 | Method | `params` | `result` |
 | --- | --- | --- |
-| `initialize` | `{clientName: String, userId?: UserId}` | `{serverInstanceId: String, identity: Identity, methods: [String], notifications: [String], maxBlobChunkBytes: Int, configuredAgentIds?: [AgentId]}` |
+| `initialize` | `{clientName: String, userId?: UserId}` | `{serverInstanceId: String, identity: Identity, methods: [String], notifications: [String], maxBlobChunkBytes: Int, configuredAgentIds?: [AgentId], defaultAgentId?: AgentId}` |
 | `sessions.list` | `{}` | `[SessionSummary]` |
 | `sessions.get` | `{sessionId: SessionId}` | `SessionSnapshot` (may defer large history) |
 | `sessions.state` | `{sessionId: SessionId}` | `SessionState` (metadata/head only) |

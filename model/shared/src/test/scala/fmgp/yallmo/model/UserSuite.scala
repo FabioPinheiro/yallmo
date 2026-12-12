@@ -14,6 +14,13 @@ final class UserSuite extends FunSuite {
     assertEquals(user.toJsonAST.flatMap(_.as[User]), Right(user))
   }
 
+  test("User optionally retains a default recipient without changing legacy JSON") {
+    val user = User(UserId("fabio"), hash, Some(AgentId("sol")))
+    assertEquals(user.toJson.fromJson[User], Right(user))
+    assertEquals(user.toJsonAST.flatMap(_.as[User]), Right(user))
+    assert(user.toJson.contains("\"defaultAgentId\":\"sol\""))
+  }
+
   test("User rejects missing, null or non-string secretHash and removed plaintext fields") {
     val invalid = List(
       "{}",

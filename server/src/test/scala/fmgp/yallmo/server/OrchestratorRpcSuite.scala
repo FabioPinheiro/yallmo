@@ -25,6 +25,43 @@ final class OrchestratorRpcSuite extends ZSuite {
       ZIO.dieMessage("Viewer presence must never execute an agent")
   }))
 
+  testZ(
+    "initialize advertises only the connected user's configured default recipient without credentials or execution"
+  ) {
+    val sol = AgentId("sol")
+    val fabio = UserId("fabio")
+    val hash = "pbkdf2-sha256$600000$yallmo$a55328c40930bb6b784148df64e01cbcfdf4ed8c893457a61b574322eb854b97"
+    val config = Config(
+      agents = Map(sol -> AgentConfig("EchoAgent")),
+      users = Map(
+        fabio -> User(fabio, hash, Some(sol)),
+        UserId("alice") -> User(UserId("alice"), hash)
+      )
+    )
+    ZIO.scoped(for {
+      configured <- application.TestServerApplication.make(config = config)
+      rpc = new OrchestratorRpc(configured)
+      connection <- rpc.openAuthenticatedConnection(fabio)
+      other <- rpc.openAuthenticatedConnection(UserId("alice"))
+      viewer <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(connection) *> rpc.disconnect(other) *> rpc.disconnect(viewer))
+      initialized <- init(rpc, connection, None)
+      otherInfo <- init(rpc, other, None)
+      viewerInfo <- init(rpc, viewer, None)
+      sessions <- configured.application.master.listSessions
+    } yield {
+      val info = success[Initialize.Result](initialized)
+      assertEquals(info.defaultAgentId, Some(sol))
+      assert(info.configuredAgentIds.exists(_.contains(sol)))
+      assert(!info.identity.agentIds.contains(sol))
+      assertEquals(success[Initialize.Result](otherInfo).defaultAgentId, None)
+      assertEquals(success[Initialize.Result](viewerInfo).defaultAgentId, None)
+      assert(!initialized.contains(hash))
+      assert(!initialized.contains("secretHash"))
+      assert(sessions.isEmpty)
+    })
+  }
+
   testZ("archive is operator-only, revision-checked, reversible and preserves history and info") {
     ZIO.scoped(for {
       configured <- backend

@@ -339,7 +339,9 @@ object YallmoProtocol {
         notifications: List[String],
         maxBlobChunkBytes: Int,
         configuredAgentIds: Option[Chunk[AgentId]] = None,
-        streamingTranscribers: Chunk[StreamingTranscriberSettings] = Chunk.empty
+        streamingTranscribers: Chunk[StreamingTranscriberSettings] = Chunk.empty,
+        // Initial recipient preference only; never an acting identity or an instruction to execute.
+        defaultAgentId: Option[AgentId] = None
     ) derives JsonCodec
   }
 

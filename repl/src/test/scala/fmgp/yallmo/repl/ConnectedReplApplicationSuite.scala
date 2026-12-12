@@ -43,6 +43,48 @@ final class ConnectedReplApplicationSuite extends FunSuite {
     def close = ZIO.dieMessage("application must not own supplied connection")
   }
 
+  test("server default selects the initial agent while an explicit --agent preference takes precedence") {
+    val other = AgentId("other")
+    val client = new Reads {
+      override def capabilities = ZIO.some(
+        Initialize.Result(
+          "test",
+          Identity(UserId("human"), Role.Operator, Chunk(user)),
+          List(TurnSubmit.method),
+          Nil,
+          MaxBlobChunkBytes,
+          configuredAgentIds = Some(Chunk(agent, other)),
+          defaultAgentId = Some(agent)
+        )
+      )
+    }
+    run(for {
+      default <- ConnectedReplApplication.make(client, user)
+      explicit <- ConnectedReplApplication.make(client, user, Some(other))
+    } yield {
+      assertEquals(default.selectedAgentId, Some(agent))
+      assertEquals(explicit.selectedAgentId, Some(other))
+      assertEquals(client.calls, Vector.empty)
+    })
+  }
+
+  test("an unadvertised server default leaves the agent unselected") {
+    val client = new Reads {
+      override def capabilities = ZIO.some(
+        Initialize.Result(
+          "test",
+          Identity(UserId("human"), Role.Operator, Chunk(user)),
+          List(TurnSubmit.method),
+          Nil,
+          MaxBlobChunkBytes,
+          configuredAgentIds = Some(Chunk(agent)),
+          defaultAgentId = Some(AgentId("unknown"))
+        )
+      )
+    }
+    run(ConnectedReplApplication.make(client, user).map(app => assertEquals(app.selectedAgentId, None)))
+  }
+
   test("session list and history are fresh reads; resume loads before selecting, never fabricates run context") {
     val client = new Reads
     run(for {

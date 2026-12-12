@@ -15,13 +15,15 @@ Read this alongside [the wire protocol](../../../server/PROTOCOL.md), [the gloss
 
 All implemented requests except `initialize` require an initialized connection. `initialize` returns the methods and notifications enabled for that connection. A page must not infer capability from a configured agent's mere presence.
 
+`users.<name>.defaultAgentId` in `yallmo.yaml` optionally supplies the connected user's initial assistant recipient.
+
 ## Complete method inventory
 
 ### Implemented client-to-server requests
 
 | Method | Access | Principal parameters | Result / behavior | Purpose |
 | --- | --- | --- | --- | --- |
-| `initialize` | Connection handshake | `clientName`, optional `userId` | Server instance, identity/owned actors, enabled methods/notifications, configured agent IDs, blob chunk limit, streaming transcriber settings | Establish identity and capabilities; does not execute an agent. The transport principal takes precedence over a claimed local user. |
+| `initialize` | Connection handshake | `clientName`, optional `userId` | Server instance, identity/owned actors, enabled methods/notifications, configured agent IDs, optional per-user `defaultAgentId`, blob chunk limit, streaming transcriber settings | Establish identity and capabilities; does not execute an agent. The transport principal takes precedence over a claimed local user. |
 | `sessions.list` | Viewer | Empty | All `SessionSummary` values | Discover conversations without sending transcripts, message IDs, or heads. No pagination or temporal filter. |
 | `sessions.state` | Viewer | `sessionId` | `SessionState`: metadata, participants, message count, head | Inspect one session's current publication without putting its transcript on the wire. |
 | `sessions.get` | Viewer | `sessionId` | `SessionSnapshot`; large histories are replaced by `historyHead` for ancestry paging | Explicitly load one session's saved headers; JVM selected-history helpers additionally hydrate public bodies for terminal rendering. |

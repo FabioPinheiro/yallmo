@@ -808,6 +808,10 @@ final class YallmoProtocolSuite extends FunSuite {
       """{"serverInstanceId":"instance1","identity":{"id":"agent1","role":"viewer","agentIds":["agent1","web-user-agent1"]},"methods":[],"notifications":[],"maxBlobChunkBytes":65536,"configuredAgentIds":["agent1"],"streamingTranscribers":[]}"""
     )
     assertEquals(viewer.toJson.fromJson[Initialize.Result], Right(viewer))
+    assertEquals(viewer.defaultAgentId, None)
+    val preferred = capable.copy(defaultAgentId = Some(agentId))
+    assertEquals(preferred.toJson.fromJson[Initialize.Result], Right(preferred))
+    assert(preferred.toJson.contains(s"\"defaultAgentId\":\"${AgentId.value(agentId)}\""))
   }
 
   test("disabled commands.get draft retains codec compatibility but is not activated") {

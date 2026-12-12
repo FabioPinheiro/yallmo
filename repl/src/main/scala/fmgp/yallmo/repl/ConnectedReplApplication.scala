@@ -289,6 +289,11 @@ object ConnectedReplApplication {
       _ <- ZIO
         .fail(YallmoError.InvalidConfig("Selected agent ID is not in the server configured agent list."))
         .when(selected.exists(id => !ids.contains(id)))
+      initialAgent = selected.orElse(
+        capabilities
+          .flatMap(_.defaultAgentId)
+          .filter(id => ids.contains(id) && !capabilities.exists(_.streamingTranscribers.exists(_.agentId == id)))
+      )
       diagnostic = capabilities.exists(info =>
         info.identity.role == Role.Operator && info.methods.contains(DiagnosticsRequest.method)
       )
@@ -309,7 +314,7 @@ object ConnectedReplApplication {
     } yield new ConnectedReplApplication(
       client,
       userId,
-      selected,
+      initialAgent,
       ids.map(id => ReplAgentChoice(id, "remote ID (model/provider unknown)", Vector.empty, None)).toVector,
       executable,
       diagnostic,

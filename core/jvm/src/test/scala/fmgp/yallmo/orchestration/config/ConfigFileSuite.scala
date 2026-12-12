@@ -106,6 +106,33 @@ final class ConfigFileSuite extends FunSuite {
     }
   }
 
+  test("per-user defaultAgentId round-trips JSON/YAML and must name a configured chat recipient") {
+    val hash = "pbkdf2-sha256$600000$yallmo$a55328c40930bb6b784148df64e01cbcfdf4ed8c893457a61b574322eb854b97"
+    val user = User(UserId("fabio"), hash, Some(AgentId("sol")))
+    val config = Config(
+      agents = Map(AgentId("sol") -> AgentConfig("EchoAgent")),
+      users = Map(user.id -> user)
+    )
+    assertEquals(config.toJson.fromJson[Config], Right(config))
+    assert(!config.toJson.contains("\"id\""))
+    val yaml = s"""users:
+                  |  fabio:
+                  |    secretHash: '$hash'
+                  |    defaultAgentId: sol
+                  |agents:
+                  |  sol:
+                  |    agentType: EchoAgent
+                  |""".stripMargin
+    assertEquals(ConfigDocument.parse(Path.of("yallmo.yaml"), yaml).map(_.config), Right(config))
+    assertEquals(ConfigFile.validate(config), Right(()))
+    assert(ConfigFile.validate(config.copy(agents = Map.empty)).isLeft)
+    val transcriber = config.copy(agents = Map(AgentId("sol") -> AgentConfig(StreamingTranscriberConfig.AgentType)))
+    assert(ConfigFile.validate(transcriber).isLeft)
+    assert(
+      ConfigDocument.parse(Path.of("yallmo.yaml"), yaml.replace("defaultAgentId: sol", "defaultAgentId: 42")).isLeft
+    )
+  }
+
   test("older configs without browserAudioPort default to 5180 without rewriting") {
     withDirectory { root =>
       val path = root.resolve("yallmo.json")
@@ -267,7 +294,7 @@ final class ConfigFileSuite extends FunSuite {
     withDirectory { root =>
       val path = root.resolve("yallmo.json")
       val warning =
-        "Ignoring removed configuration keys userName, defaultAgentId, transcriberAgent; use REPL flags --user-name, --agent, --transcriber-agent instead"
+        "Ignoring removed top-level configuration keys userName, defaultAgentId, transcriberAgent; use users.<name>.defaultAgentId for per-user defaults or REPL flags --user-name, --agent, --transcriber-agent"
       val legacyFields = List(
         """"userName":"SECRET_NAME"""",
         """"defaultAgentId":"SECRET_MISSING_AGENT"""",

@@ -43,6 +43,7 @@ private[webharness] final case class ChatState(
     conversations: Map[String, ChatConversation] = Map("" -> ChatConversation()),
     sessions: List[SessionSummary] = Nil,
     agents: List[AgentId] = Nil,
+    defaultAgentId: Option[AgentId] = None,
     enabled: Boolean = false,
     pending: Option[ChatPendingTurn] = None,
     voiceBusy: Boolean = false,
@@ -242,17 +243,25 @@ private[webharness] final class ChatModel(
     stopInventory()
     summaryRevisions = Map.empty
     liveSummaries = Map.empty
+    val firstConnection = connectionInfo.isEmpty
     connectionInfo = Some(info)
     connected = true
     if wasConnected then retire()
     inventoryEnabled = refreshSessions && mounted
     initializedIdentity = info.identity.chatAgent
-    state.update(
-      _.copy(
+    val agents = info.configuredAgentIds.toList
+      .flatMap(_.toList)
+      .filterNot(id => info.streamingTranscribers.exists(_.agentId == id))
+    val defaultAgent = info.defaultAgentId.filter(agents.contains)
+    state.update(s =>
+      s.copy(
         enabled = OrchestratorWSClient.canChat(info) && initializedIdentity.nonEmpty,
-        agents = info.configuredAgentIds.toList
-          .flatMap(_.toList)
-          .filterNot(id => info.streamingTranscribers.exists(_.agentId == id))
+        agents = agents,
+        defaultAgentId = defaultAgent,
+        // Reconnecting must preserve explicit selections, including a deliberately cleared selection.
+        conversations = if firstConnection then
+          s.conversations.map { case (key, c) => key -> c.copy(agent = c.agent.orElse(defaultAgent)) }
+        else s.conversations
       )
     )
     if inventoryEnabled then refreshList()
@@ -401,7 +410,7 @@ private[webharness] final class ChatModel(
         conversations = s.conversations.updated(
           id,
           s.conversations
-            .getOrElse(id, ChatConversation(creating = id.isEmpty))
+            .getOrElse(id, ChatConversation(creating = id.isEmpty, agent = s.defaultAgentId))
             .copy(resetContinuation = true, creating = id.isEmpty, nameCollision = false)
         )
       )
@@ -459,7 +468,8 @@ private[webharness] final class ChatModel(
                 connectionInfo.fold("")(_.serverInstanceId)
               )
             ),
-            conversations = if key == s.active then conversations else conversations.updated("", ChatConversation())
+            conversations = if key == s.active then conversations
+            else conversations.updated("", ChatConversation(agent = current.defaultAgentId))
           )
         }
         submit(key)

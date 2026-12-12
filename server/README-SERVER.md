@@ -19,6 +19,7 @@ In your **private**, gitignored `yallmo.yaml` (JSON supports the same structure)
 users:
   Fabio:
     secretHash: '${YALLMO_FABIO_PASSWORD_HASH}'
+    defaultAgentId: sol # optional; must match an entry under agents
 ```
 
 Set that variable in the **server process** to a generated hash, or put the generated string directly in `secretHash`.
@@ -90,7 +91,8 @@ sbt --server -no-server 'repl/run --user-name alice --server ws://127.0.0.1:8080
 
 Type a prompt: the client creates once if necessary, retains that ID, then submits once. Later prompts reuse it.
 `/new [name]` creates explicitly; `/session list`, `/session resume <id>` and `/history` read server storage freshly.
-No selected configured agent means guidance with **zero prompt writes/session creation**; choose `--agent` or use the agent picker from the [client controls guide](../docs/CLIENT_CONTROLS.md#connected-repl-keys).
+No selected configured agent means guidance with **zero prompt writes/session creation**; configure the user's
+`defaultAgentId`, choose `--agent`, or use the agent picker from the [client controls guide](../docs/CLIENT_CONTROLS.md#connected-repl-keys).
 Initialize's optional `configuredAgentIds` supplies assistant choices, not the mixed human/presence `agents.list`.
 Remote provider/model metadata remains unknown; selection is per-client, never a global execution preference.
 

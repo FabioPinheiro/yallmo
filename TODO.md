@@ -25,7 +25,7 @@ Pending work is grouped by area. Completed items are recorded at the end; moving
 ## Server and execution
 
 - [ ] Finish authentication, cancellation/status APIs and richer run-management machinery. The completed recovery work below does not close this broader item.
-- [ ] Allow a default agent per user, for example `fabio` selecting `Ananse` on connection.
+- [x] Allow a default agent per user via `users.<name>.defaultAgentId` in `yallmo.yaml`, for example `fabio` selecting `sol` on connection.
 - [ ] Review the one-task-at-a-time interaction: why must a user wait for a reply before sending another task?
 - [ ] Handle OpenAI Codex HTTP 429 quota/billing errors in `fmgp.yallmo.provider.openai.ChatGPTAgent.turn`.
 - [ ] Add a graceful shotdown that informs any oprn WS in /rpc. FE can retry after 1 min?!

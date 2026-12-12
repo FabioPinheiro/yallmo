@@ -37,9 +37,9 @@ final class ChatModelSuite extends FunSuite {
     Chunk.empty
   )
 
-  private class Harness(recoverable: Boolean = false) {
+  private class Harness(recoverable: Boolean = false, defaultAgentId: Option[AgentId] = None) {
     private val callbacks = mutable.Queue.empty[Runnable]
-    given ExecutionContext = new ExecutionContext {
+    given executionContext: ExecutionContext = new ExecutionContext {
       def execute(runnable: Runnable): Unit = callbacks.enqueue(runnable)
       def reportFailure(error: Throwable): Unit = throw error
     }
@@ -64,7 +64,7 @@ final class ChatModelSuite extends FunSuite {
     val methods = List(TurnSubmit.method) ++ Option.when(recoverable)(TurnRecover.method)
     val initialization = socket.initialize(methods = methods, configured = Some(Chunk(assistant)))
     flush()
-    val info = initialization.value.get.get
+    val info = initialization.value.get.get.copy(defaultAgentId = defaultAgentId)
     model.enter()
     model.configure(info)
     flush()
@@ -179,6 +179,58 @@ final class ChatModelSuite extends FunSuite {
     }
     def ids: List[MessageId] = model.state.now().current.snapshot.toList.flatMap(_.messages.map(_.id))
     def close(): Unit = { owner.killSubscriptions(); model.leave(); socket.client.close(); flush() }
+  }
+
+  test("configured default selects a recipient on connection and when opening another conversation, without sending") {
+    val h = new Harness(defaultAgentId = Some(assistant))
+    assertEquals(h.model.state.now().current.agent, Some(assistant))
+    h.model.resume("saved")
+    assertEquals(h.model.state.now().current.agent, Some(assistant))
+    h.model.newConversation("")
+    assertEquals(h.model.state.now().current.agent, Some(assistant))
+    assertEquals(h.socket.sent.count(_.method == TurnSubmit.method), 0)
+    h.close()
+  }
+
+  test("reconnection retains manual recipient choices and deliberate deselection") {
+    val h = new Harness(defaultAgentId = Some(assistant))
+    val other = AgentId("other")
+    val info = h.info.copy(configuredAgentIds = Some(Chunk(assistant, other)))
+    h.model.configure(info)
+    h.model.selectAgent("other")
+    h.model.disable()
+    h.model.configure(info)
+    assertEquals(h.model.state.now().current.agent, Some(other))
+    h.model.selectAgent("")
+    h.model.disable()
+    h.model.configure(info)
+    assertEquals(h.model.state.now().current.agent, None)
+    h.close()
+  }
+
+  test("missing or unadvertised defaults leave recipient selection manual") {
+    for default <- List(None, Some(AgentId("unknown"))) do {
+      val h = new Harness(defaultAgentId = default)
+      assertEquals(h.model.state.now().current.agent, None)
+      h.model.resume("saved")
+      assertEquals(h.model.state.now().current.agent, None)
+      h.close()
+    }
+  }
+
+  test("streaming transcribers cannot be selected as the default recipient") {
+    val h = new Harness
+    val model = new ChatModel(h.socket.client)(using h.executionContext)
+    model.configure(
+      h.info.copy(
+        defaultAgentId = Some(assistant),
+        streamingTranscribers =
+          Chunk(StreamingTranscriberSettings(assistant, fmgp.yallmo.model.llm.AudioLanguage.English, false))
+      )
+    )
+    assertEquals(model.state.now().current.agent, None)
+    model.leave()
+    h.close()
   }
 
   test("conversation state retains message-owned usage from wire baselines and live pending through reload") {

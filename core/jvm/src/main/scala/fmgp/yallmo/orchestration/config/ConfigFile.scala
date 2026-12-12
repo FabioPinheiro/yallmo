@@ -57,7 +57,7 @@ object ConfigFile {
       document <- ZIO.fromEither(ConfigDocument.parse(path, text))
       _ <- ZIO
         .logWarning(
-          "Ignoring removed configuration keys userName, defaultAgentId, transcriberAgent; use REPL flags --user-name, --agent, --transcriber-agent instead"
+          "Ignoring removed top-level configuration keys userName, defaultAgentId, transcriberAgent; use users.<name>.defaultAgentId for per-user defaults or REPL flags --user-name, --agent, --transcriber-agent"
         )
         .when(
           document.json.fields.exists { case (name, _) =>
@@ -118,6 +118,15 @@ object ConfigFile {
         YallmoError.InvalidConfig(
           "Web users require a nonblank name matching User.id (up to 128 characters) and secretHash (pbkdf2-sha256$600000$<32 lowercase hex salt>$<64 lowercase hex hash>; legacy salt yallmo is also accepted)"
         )
+      )
+      _ <- Either.cond(
+        config.users.values.forall(
+          _.defaultAgentId.forall(id =>
+            config.agents.get(id).exists(_.agentType != StreamingTranscriberConfig.AgentType)
+          )
+        ),
+        (),
+        YallmoError.InvalidConfig("User defaultAgentId must reference a configured non-streaming-transcriber agent")
       )
       _ <- Either.cond(
         config.browserAudioPort >= 1 && config.browserAudioPort <= 65535,

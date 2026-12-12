@@ -227,7 +227,11 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
                                               else Nil),
                 MaxBlobChunkBytes,
                 Some(Chunk.fromIterable(summaries.map(_.id))),
-                audio
+                audio,
+                userId
+                  .flatMap(configured.application.webUsers.get)
+                  .flatMap(_.defaultAgentId)
+                  .filter(id => summaries.exists(_.id == id) && !audio.exists(_.agentId == id))
               )
             )
             _ <- ZIO.when(current == ConnectionState.Uninitialized) {

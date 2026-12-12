@@ -53,7 +53,20 @@ agents:
     config:
       model: ai/gemma4:E4B
       systemPrompt: You are Gemma, a concise assistant.
-  Ananse:
+  # Ananse:
+  #   budget:
+  #     maxTurns: 128
+  #     maxActions: 512
+  #     timeoutSeconds: 600
+  #   agentType: ChatGPTAgent
+  #   scalamodeExecution: jvm-unrestricted
+  #   providerIds:
+  #   - sbx-openai
+  #   config:
+  #     model: gpt-6.1-sol
+  #     systemPrompt: You are Ananse, a concise assistant with full access to the machine.
+  #     thinkingLevel: high
+  astra:
     budget:
       maxTurns: 128
       maxActions: 512
@@ -63,8 +76,8 @@ agents:
     providerIds:
     - sbx-openai
     config:
-      model: gpt-6.1-sol
-      systemPrompt: You are Ananse, a concise assistant with full access to the machine.
+      model: gpt-6.3-astra
+      systemPrompt: You are Astar, a concise assistant with full access to the machine.
       thinkingLevel: high
   sol:
     budget:
@@ -72,6 +85,7 @@ agents:
       maxActions: 512
       timeoutSeconds: 600
     agentType: ChatGPTAgent
+    scalamodeExecution: jvm-unrestricted
     providerIds:
     - sbx-openai
     config:

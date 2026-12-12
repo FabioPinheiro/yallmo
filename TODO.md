@@ -60,6 +60,26 @@ Reasoning records sometimes appear after the final assistant reply in the web-ha
 - [ ] Remove the in-memory storage
 - [ ] UI remove the page #messages (All messages)
 
+### ERROR
+
+#### Astra request timed out! 
+
+- Handle the error better
+- Implement the **Regenerate Context Flow Pattern**! (a button and maybe an automatically retry scheduler) 
+
+timestamp=2026-12-12T01:03:14.874251304Z level=ERROR thread=#zio-fiber-1982275831 message="AgentRunner failed: Agent 'astra' failed: OpenAI Codex request timed out" location=fmgp.yallmo.orchestration.AgentRunner.runAccepted file=AgentRunner.scala line=170 agentId=astra agentRunnerId=120a1432-a780-4ef2-9207-8a5631efbcad rpcMethod=turn.submit sessionId=97fea63b-130d-4a96-86f9-21c2b8dc87d7 connectionId=9299c7e7-41da-4b09-b70f-549fc9d83903
+timestamp=2026-12-12T01:03:14.876054596Z level=ERROR thread=#zio-fiber-1982275831 message="Session execution failed" cause="fmgp.yallmo.model.YallmoError$AgentExecutionFailed: Agent 'astra' failed: OpenAI Codex request timed out
+        at fmgp.yallmo.model.YallmoError$AgentExecutionFailed$.apply(YallmoError.scala:78)
+        at fmgp.yallmo.orchestration.NativeFunctionAgent.nextWith$$anonfun$1$$anonfun$1(NativeFunctionAgent.scala:97)
+        at zio.Cause$Fail.map(Cause.scala:998)
+        at zio.ZIO.mapError$$anonfun$1(ZIO.scala:1004)
+        at zio.ZIO.mapErrorCause$$anonfun$1(ZIO.scala:1016)
+        Suppressed: fmgp.yallmo.model.YallmoError$HttpFailure: OpenAI Codex request timed out
+                at fmgp.yallmo.model.YallmoError$HttpFailure$.apply(YallmoError.scala:154)
+                at fmgp.yallmo.provider.openai.OpenAiCodexClient.completeAuthenticated$$anonfun$1$$anonfun$5(OpenAiCodexClient.scala:207)
+                at zio.ZIO$.fail$$anonfun$1(ZIO.scala:3249)
+                at zio.ZIO$.failCause$$anonfun$1(ZIO.scala:3260)
+
 ### REPL
 
 - [ ] Agent Comands - Each agent should bring their own comments to the REPL.

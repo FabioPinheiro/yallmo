@@ -1,11 +1,11 @@
 ---
-name: yallmo-glossary
-description: "Use when discussing, documenting, designing, or implementing Yallmo agents, profiles, tools, functions, skills, providers, or memory. Defines the project's terminology, conceptual boundaries, and planned concepts. Defines architecture and internal designs of Yallmo"
+name: yallmo-guide
+description: "Yallmo's self-knowledge and architecture guide. Use when explaining, discussing, designing, or modifying Yallmo. Covers its glossary, conceptual boundaries, architecture, capabilities, internal behavior, and design decisions. Distinguishes implemented behavior from planned concepts."
 ---
 
 # Yallmo glossary
 
-See [Yallmo Glossary](yallmo-glossary.md):
+See [Yallmo Glossary](yallmo-guide.md):
 - Agent
 - Profile
 - Tool

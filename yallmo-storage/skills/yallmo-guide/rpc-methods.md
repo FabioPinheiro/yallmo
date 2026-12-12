@@ -2,7 +2,7 @@
 
 This is an implementation inventory of the Yallmo JSON-RPC protocol on `/rpc`, not a proposal for a new API. It covers every method name declared in `YallmoProtocol`, including server notifications and disabled definitions. It does not cover the separate generic RPC framework or Scalamode tool functions.
 
-Read this alongside [the wire protocol](../../../server/PROTOCOL.md), [the glossary](yallmo-glossary.md), and [the web-page layout draft](web-harness-site-map-and-layout.md). The source of truth for availability is the server dispatcher and the capabilities returned by `initialize`, not the existence of a Scala protocol definition or client adapter.
+Read this alongside [the wire protocol](../../../server/PROTOCOL.md), [the glossary](yallmo-guide.md), and [the web-page layout draft](web-harness-site-map-and-layout.md). The source of truth for availability is the server dispatcher and the capabilities returned by `initialize`, not the existence of a Scala protocol definition or client adapter.
 
 ## Reading the tables
 

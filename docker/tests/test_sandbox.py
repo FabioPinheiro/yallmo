@@ -205,7 +205,7 @@ class SandboxToolchainTests(unittest.TestCase):
         self.assertNotIn("skills", settings)
         manifest = (ROOT / "kit-pi/kit.yaml").read_text()
         self.assertIn("      path: /home/agent/.agents/skills\n", manifest)
-        self.assertNotIn("/home/agent/yallmo-skills", manifest)
+        self.assertNotIn("/home/agent/yallmo-guides", manifest)
 
     def test_pi_version_defaults_to_latest_and_is_consumed_by_the_install_layer(self):
         dockerfile = (ROOT / "kit-pi/kit.dockerfile").read_text()

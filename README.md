@@ -64,7 +64,7 @@ I'm still exploring the trade-offs, but this experience has made me less certain
 `ServerApplication` owns composition/lifetime; `AgentCatalog` caches complete executable agent generations. File reads/listings
 use the selected agent read root when configured, otherwise workspace, independently of Scala RPC; Bash/Git stay workspace-bound.
 
-- [Project glossary](yallmo-storage/skills/yallmo-glossary/SKILL.md) — definitions of agents, profiles, tools, functions, skills, providers, and memory, including planned concepts and open decisions.
+- [Project guide & glossary](yallmo-storage/skills/yallmo-guide/SKILL.md) — definitions of agents, profiles, tools, functions, skills, providers, and memory, including planned concepts and open decisions.
 - [Mental model](docs/MENTAL_MODEL.md) — responsibilities, execution flow and runtime ownership; start here for the architecture.
 - [Service wiring and component boundaries](docs/SERVICE_WIRING.md) — startup composition, agent selection, execution/persistence diagrams, tool authorization and resource ownership.
 - [Plans and delivery status](docs/PLANS.md) — active work, open acceptance checks.

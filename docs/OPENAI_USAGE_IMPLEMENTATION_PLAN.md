@@ -17,7 +17,7 @@ Not part of the initial delivery: exact crash accounting, cache warming, changin
 
 ## 1. Verified pre-Phase-1 starting point
 
-The provider subsystem owns wire parsing; the orchestrator owns conversation/storage operations. The runner executes an agent's program and functions; it does not own storage. See the [Yallmo glossary](../yallmo-storage/skills/yallmo-glossary/yallmo-glossary.md) and current source contracts.
+The provider subsystem owns wire parsing; the orchestrator owns conversation/storage operations. The runner executes an agent's program and functions; it does not own storage. See the [Yallmo glossary](../yallmo-storage/skills/yallmo-guide/yallmo-guide.md) and current source contracts.
 
 | Existing file | Behavior before Phase 1 |
 | --- | --- |

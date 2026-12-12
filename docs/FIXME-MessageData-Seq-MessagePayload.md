@@ -7,7 +7,7 @@ Related documentation:
 
 - [Model usage implementation plan](OPENAI_USAGE_IMPLEMENTATION_PLAN.md)
 - [OpenAI prompt cache and usage reference](OPENAI_PROMPT_CACHE_AND_USAGE.md)
-- [Agent types and execution flows](../yallmo-storage/skills/yallmo-glossary/agents-types.md)
+- [Agent types and execution flows](../yallmo-storage/skills/yallmo-guide/agents-types.md)
 
 ## 1. The distinction we need to preserve
 

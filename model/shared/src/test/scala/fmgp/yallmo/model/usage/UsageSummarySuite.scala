@@ -171,6 +171,18 @@ final class UsageSummarySuite extends FunSuite {
       BigInt(0)
     )
   }
+  test("content-free inference projections reuse message deduplication, conflict selection and coverage") {
+    val a = metadata(Some(ModelUsage(Some(24576), Some(12288), Some(500))))
+    val first = record(a, 0)
+    val messages =
+      Vector(first, record(a, 1), record(metadata(None), 2), first.copy(inference = Some(a.copy(model = "other"))))
+    val expected = UsageSummary.fromMessages(messages)
+    val records = messages.flatMap(message => message.inference.map(message.id -> _))
+    records.permutations.foreach(values => assertEquals(UsageSummary.fromInferences(values), expected))
+    assertEquals(expected.totals.recordedRequests, BigInt(2))
+    assertEquals(expected.totals.conflictingRequests, BigInt(1))
+    assertEquals(UsageSummary.fromInferences(Vector.empty), UsageSummary())
+  }
   test("independent reports and negative counters never fabricate calculated coverage") {
     val a = metadata(Some(ModelUsage(inputTokens = Some(-1), outputTokens = Some(5), reportedTotalTokens = Some(9))))
     val b = metadata(Some(ModelUsage(inputTokens = Some(7), cachedInputTokens = Some(-1))))

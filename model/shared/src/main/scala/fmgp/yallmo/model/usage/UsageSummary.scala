@@ -60,10 +60,14 @@ object UsageSummary {
     * JSON, independent of input order. This deterministic tie-break does not establish which report is true;
     * conflictingRequests qualifies the result. Messages without inference do not contribute a recorded request.
     */
-  def fromMessages(messages: Iterable[Message]): UsageSummary = {
-    val records = messages.iterator
-      .flatMap(message => message.inference.map(message.id -> _))
-      .toVector
+  def fromMessages(messages: Iterable[Message]): UsageSummary =
+    fromInferences(messages.flatMap(message => message.inference.map(message.id -> _)))
+
+  /** The same calculation over content-free message projections. Callers need only the owning message ID and inference
+    * metadata, not message bodies. IDs retain the deterministic conflict selection used by [[fromMessages]].
+    */
+  def fromInferences(inferences: Iterable[(MessageId, InferenceMetadata)]): UsageSummary = {
+    val records = inferences.toVector
       .groupBy(_._2.turnId)
       .valuesIterator
       .map { copies =>

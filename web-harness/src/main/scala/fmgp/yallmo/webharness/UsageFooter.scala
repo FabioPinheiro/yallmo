@@ -1,0 +1,101 @@
+package fmgp.yallmo.webharness
+
+import com.raquo.laminar.api.L.*
+import fmgp.yallmo.model.{InferenceMetadata, MessageId}
+import fmgp.yallmo.model.usage.*
+import fmgp.yallmo.server.protocol.YallmoProtocol.MessageSnapshot
+
+/** Read-only presentation of the displayed transcript and server-pending messages. All token arithmetic and request
+  * deduplication belong to the shared model; no body hydration, accounting cache or requests are needed here.
+  */
+private[webharness] object UsageFooter {
+  final case class Field(label: String, compact: String, exact: String)
+  final case class Presentation(fields: List[Field], requests: BigInt, conflicts: BigInt, model: Option[String])
+
+  private def compactCount(value: BigInt): String = {
+    val units = List(BigInt(1000000000) -> "b", BigInt(1000000) -> "m", BigInt(1000) -> "k")
+    units.find((scale, _) => value >= scale).fold(value.toString) { (scale, suffix) =>
+      val tenths = (value * 10 + scale / 2) / scale
+      s"${tenths / 10}.${tenths % 10}$suffix"
+    }
+  }
+
+  private def metric(totals: UsageTotals, key: UsageMetric, label: String): Field = {
+    val value = totals.metric(key)
+    val coverage = s"${value.reportedRequests}/${totals.recordedRequests} recorded requests"
+    if value.reportedRequests == 0 then Field(label, "N/A", s"Unknown; $coverage")
+    else {
+      val partial = if value.reportedRequests < totals.recordedRequests then " (partial)" else ""
+      Field(label, compactCount(value.knownSum) + partial, s"${value.knownSum} tokens$partial; $coverage")
+    }
+  }
+
+  /** Last means the final inference-bearing message in caller-supplied transcript order, not latest dispatch time. An
+    * unmeasured last inference deliberately clears a previous hit percentage.
+    */
+  def present(messages: List[MessageSnapshot]): Presentation =
+    presentRecords(messages.flatMap(message => message.inference.map(message.id -> _)))
+
+  private def presentRecords(records: List[(MessageId, InferenceMetadata)]): Presentation = {
+    val totals = UsageSummary.fromInferences(records).totals
+    val last = records.lastOption.map(_._2)
+    val ordinary = totals.metric(UsageMetric.OrdinaryUncached)
+    val input =
+      if ordinary.reportedRequests > 0 && ordinary.reportedRequests == totals.recordedRequests then
+        metric(totals, UsageMetric.OrdinaryUncached, "↑ Uncached")
+      else metric(totals, UsageMetric.UncachedIncludingWrites, "↑ Uncached incl. writes")
+    val writes = Option.when(totals.metric(UsageMetric.CacheWrite).reportedRequests > 0)(
+      metric(totals, UsageMetric.CacheWrite, "W Writes")
+    )
+    val hit = last
+      .flatMap(value => UsageSummary.measure(value.usage).hitRatio)
+      .fold(
+        Field("Last CH", "N/A", "Unknown: the last recorded inference has no usable input/cache pair")
+      ) { ratio =>
+        // Presentation rounding only. The model supplies exact, validated ratio operands.
+        val tenths = (ratio.cacheRead * 1000 + ratio.input / 2) / ratio.input
+        val percent = s"${tenths / 10}.${tenths % 10}%"
+        Field("Last CH", percent, s"$percent (${ratio.cacheRead}/${ratio.input} input tokens)")
+      }
+    Presentation(
+      List(input, metric(totals, UsageMetric.Output, "↓ Output"), metric(totals, UsageMetric.CacheRead, "R Read")) ++
+        writes.toList :+ hit,
+      totals.recordedRequests,
+      totals.conflictingRequests,
+      last.map(_.model)
+    )
+  }
+
+  def apply(messages: Signal[List[MessageSnapshot]], freshness: Signal[String]): HtmlElement = {
+    // Body hydration/draft edits must not recalculate usage; only IDs and inference metadata matter.
+    val data = messages.map(_.flatMap(message => message.inference.map(message.id -> _))).distinct.map(presentRecords)
+    footerTag(
+      cls := "usage-footer",
+      aria.label := "Recorded transcript usage",
+      div(
+        cls := "usage-footer-line",
+        children <-- data.map(_.fields.map(field => span(cls := "usage-metric", s"${field.label} ${field.compact}"))),
+        span(cls := "usage-model", child.text <-- data.map(_.model.fold("")(value => s"Last model: $value")))
+      ),
+      detailsTag(
+        hidden <-- UiSettings.DEBUG.signal.map(!_),
+        summaryTag(
+          child.text <-- data.combineWith(freshness).map { (value, status) =>
+            val conflicts = if value.conflicts > 0 then s" · ${value.conflicts} conflicting records" else ""
+            s"Transcript + pending · ${value.requests} recorded requests$status$conflicts"
+          }
+        ),
+        p(
+          "Loaded transcript plus server-pending messages, including inherited history. Not session-lifetime spending or a complete bill."
+        ),
+        p(
+          "Last CH is the cache-hit percentage of the last recorded inference in transcript order, not dispatch order. Missing counters are unknown, not zero."
+        ),
+        p(
+          "When uncached input includes writes, W is a reported subset, not extra input to add. Partial values sum only requests that reported the required counters."
+        ),
+        dl(children <-- data.map(_.fields.map(field => div(dt(field.label), dd(field.exact)))))
+      )
+    )
+  }
+}

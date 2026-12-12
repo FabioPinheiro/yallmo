@@ -398,6 +398,16 @@ private[webharness] object ChatView {
             voiceControls(model, voice, () => target()),
             button(typ := "button", "Send", disabled <-- state.map(!_.canSend), onClick --> (_ => model.send()))
           )
+        ),
+        UsageFooter(
+          history,
+          current
+            .map(c =>
+              if c.loading then " · loading"
+              else if c.reloadRequired || c.reviewRequired || !c.feedReady then " · not live"
+              else ""
+            )
+            .distinct
         )
       )
     )

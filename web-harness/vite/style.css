@@ -369,6 +369,16 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
 .chat-main .messages { gap: .5rem; margin-top: .5rem; }
 .chat-main .message { padding-block: .5rem; }
 .composer { flex-shrink: 0; padding: .7rem 1.2rem; border-top: 1px solid var(--border); background: var(--surface); max-height: 60%; overflow-y: auto; }
+.usage-footer { min-inline-size: 0; margin-block-start: .6rem; padding-block-start: .5rem; border-top: 1px solid var(--border); color: var(--text-muted); font-size: .75rem; overflow-wrap: anywhere; }
+.usage-footer-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .9rem; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums; }
+.usage-metric { max-inline-size: 100%; }
+.usage-model { min-inline-size: 0; margin-inline-start: auto; }
+.usage-footer summary { min-block-size: 24px; padding-block: .25rem; }
+.usage-footer p { margin-block: .4rem; }
+.usage-footer dl { margin: .4rem 0 0; }
+.usage-footer dl > div { display: flex; flex-wrap: wrap; gap: .2rem .5rem; }
+.usage-footer dt { font-weight: 600; }
+.usage-footer dd { margin: 0; min-inline-size: 0; }
 .composer > p:empty { display: none; }
 .composer textarea { display: block; width: 100%; resize: vertical; max-height: 200px; }
 .voice-controls { display: flex; align-items: center; gap: .4rem; min-width: 0; }

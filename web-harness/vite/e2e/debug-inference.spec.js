@@ -149,8 +149,14 @@ test('inference fields keep labels next to values and wrap long metadata at desk
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
     const row = panel.locator('dl > div').filter({ has: page.locator('dt', { hasText: /^outputTokens$/ }) });
-    const label = await row.locator('dt').boundingBox();
-    const value = await row.locator('dd').boundingBox();
+    // Read both boxes in one frame: transcript follow-scroll can move between separate browser calls.
+    const { label, value } = await row.evaluate(element => {
+      const box = selector => {
+        const { x, y, width } = element.querySelector(selector).getBoundingClientRect();
+        return { x, y, width };
+      };
+      return { label: box('dt'), value: box('dd') };
+    });
     expect(Math.abs(value.y - label.y)).toBeLessThan(2);
     expect(value.x - (label.x + label.width)).toBeGreaterThanOrEqual(0);
     expect(value.x - (label.x + label.width)).toBeLessThan(8);

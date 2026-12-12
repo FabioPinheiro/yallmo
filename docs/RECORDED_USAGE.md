@@ -2,7 +2,7 @@
 
 ## Scope and status
 
-Phase 1 is accepted at baseline `86fe7ab`: preserve normalized provider facts on ordinary messages. Phase 2A adds **pure read-time calculations over caller-selected loaded messages**. The user retracted Phase 2B persistent totals/origin attribution and Phase 2C automatic dispatch/lineage integration. Those implementations and their tests were removed; no background accounting state was moved into another module. Phase 3 message-level delivery to existing frontend state is verified and accepted after independent review and fresh parent checks; tests/documentation were sufficient and no production propagation changes were necessary. A separately approved DEBUG-only per-message UI slice now renders existing inference facts in Chat and Graph. Phase 4 overall (including normal-mode usage UI/footer) and Phases 5–6 remain pending.
+Phase 1 is accepted at baseline `86fe7ab`: preserve normalized provider facts on ordinary messages. Phase 2A adds **pure read-time calculations over caller-selected loaded messages**. The user retracted Phase 2B persistent totals/origin attribution and Phase 2C automatic dispatch/lineage integration. Those implementations and their tests were removed; no background accounting state was moved into another module. Phase 3 message-level delivery to existing frontend state is verified and accepted after independent review and fresh parent checks; tests/documentation were sufficient and no production propagation changes were necessary. A separately approved DEBUG-only per-message UI slice now renders existing inference facts in Chat and Graph. The separately requested normal-mode web footer is now implemented using shared model calculations over existing frontend headers. Terminal status, session details and pricing remain pending.
 
 Earlier Phase 2 integration acceptance and 899-test results are historical for discarded code, not current certification. This document describes the retained contract, not a materialized totals/recovery-index design.
 
@@ -34,6 +34,14 @@ The existing DEBUG setting reactively shows **Inference details** inside the sha
 
 This is a read-only labelled text presentation with wrapping for narrow cards, not a usage calculator. No totals, footer, price/cache-hit estimate, new toggle, persistence, RPC, storage or accounting state is introduced. Phase 3 transport remains accepted; this slice does not complete Phase 4 overall.
 
+## Web footer/status usage
+
+The shared Chat composer now includes a normal-mode usage footer (also reused by the Graph session composer). It summarizes exactly the displayed loaded transcript plus server-pending observations, including inherited history, not session-lifetime spending or a complete bill. Pending-to-confirmed delivery, replay and copied turn IDs do not add another request. Switching conversations derives a fresh summary from that conversation's headers; no accounting state is retained.
+
+The compact line shows uncached input, output, cache reads and known writes. Ordinary uncached input is shown only when every recorded request has the required input/read/write counters; otherwise it explicitly says **Uncached incl. writes**. Missing values say **N/A**, measured zero says **0**, and incomplete metric coverage says **partial**. Known writes are optional and remain a subset when the uncached figure includes them. **Last CH** uses the last inference-bearing message in displayed transcript order, not latest dispatch time; an unmeasured last inference clears any older percentage. The last recorded model is shown separately from the configured agent selection.
+
+A native keyboard-accessible disclosure contains exact counts, per-metric coverage and the scope/legend. The entire disclosure, including its **Transcript + pending** request-count summary and explanatory text, appears only while the existing **DEBUG** setting is enabled; turning DEBUG off hides it even when expanded. The compact usage/model line remains visible in normal mode. DEBUG toggles do not issue requests. It is not the proposed session-details view. Loading or stale/not-live history is labelled, and conflicting records qualify the summary. Layout wraps on narrow screens and long model names remain escaped text. No pricing, cache-miss estimate, warming, new RPC, body hydration, backend/storage change or persistent aggregate is introduced. Only compact-number/percentage presentation rounding lives in the view; token arithmetic, validity, deduplication and coverage remain in `model`.
+
 ## Pure interface
 
 ```scala
@@ -45,7 +53,7 @@ val input = summary.totals.metric(UsageMetric.Input)
 val hitRatio = summary.totals.hitRatio
 ```
 
-`fromMessages` accepts `Iterable[Message]` and returns immutable `UsageSummary(totals, groups)`. It has no IO, storage dependency, root cache, incremental index, session attribution, events, network or model calls. No UI, query or controller is wired to it yet. `measure(Option[ModelUsage])` provides the single-request arithmetic independently.
+`fromMessages` accepts `Iterable[Message]` and returns immutable `UsageSummary(totals, groups)`. `fromInferences(Iterable[(MessageId, InferenceMetadata)])` exposes exactly the same calculation for content-free projections; `fromMessages` delegates to it. It has no IO, storage dependency, root cache, incremental index, session attribution, events, network or model calls. The web footer passes existing message-header records to this interface. `measure(Option[ModelUsage])` provides the single-request arithmetic independently.
 
 A summary describes **only the supplied selection**. Selecting a transcript does not establish all work performed for its session; selecting inventory can include off-head work without proving its origin. Callers must not label either a complete provider bill or session-lifetime spending. Messages without inference are not recorded requests. An inference with `usage=None` is a recorded request with no measured token coverage.
 
@@ -70,13 +78,19 @@ With inclusive input `I`, cache read `C`, output `O`, and explicit total cache w
 - Provider `reportedTotalTokens` remains independent; it is never substituted for or silently reconciled with calculated total.
 - Input already includes cache reads/writes; output already includes reasoning. Do not double-add subsets.
 
-`hitRatio` is an exact weighted pair `(sum(C), sum(I))` over requests with **both** valid input and cache-read reports. Other input-only/cache-only requests do not enter either operand. `coveredRequests` and `eligibleRequests` expose the paired cohort and all unique recorded requests; `partial` indicates incomplete request coverage. A zero denominator returns `None`; positive input with measured zero cache returns a real zero ratio. Presentation/rounding is left to future callers.
+`hitRatio` is an exact weighted pair `(sum(C), sum(I))` over requests with **both** valid input and cache-read reports. Other input-only/cache-only requests do not enter either operand. `coveredRequests` and `eligibleRequests` expose the paired cohort and all unique recorded requests; `partial` indicates incomplete request coverage. A zero denominator returns `None`; positive input with measured zero cache returns a real zero ratio. Presentation/rounding is left to callers.
 
 ## Explicitly deferred
 
-No origin attribution, lifetime spending, latest dispatch, predecessor/reset tracking, rendering digest, continuation projection, automatic cache-rebilling formula/diagnostic or pricing is retained. Phase 1 timestamps, ancestry and request/execution identities do not prove causal comparability or session lifetime. Fork inheritance cannot be turned into own spending by guessing. Future ordering/lineage and visible UI work beyond the approved DEBUG-only message inspection requires separate approval; message metadata delivery needs no new summary query. `FIXME-MessageData-Seq-MessagePayload.md` remains unchanged and deferred.
+No origin attribution, lifetime spending, latest dispatch, predecessor/reset tracking, rendering digest, continuation projection, automatic cache-rebilling formula/diagnostic or pricing is retained. Phase 1 timestamps, ancestry and request/execution identities do not prove causal comparability or session lifetime. Fork inheritance cannot be turned into own spending by guessing. Future ordering/lineage and UI work beyond the DEBUG inspection and web footer require separate approval; message metadata delivery and this frontend-only footer need no new summary query. `FIXME-MessageData-Seq-MessagePayload.md` remains unchanged and deferred.
 
 ## Validation
+
+### Frontend-only web footer
+
+Post-format checks passed **15 model tests on JVM and 15 on Scala.js**, plus **330 web-harness Scala.js tests**, including six new footer presentation regressions. The projection entry point is checked against full-message summaries, including conflict permutations. **125 Node tests** and the complete **76-test synthetic Chromium recovery/layout suite** pass; three new browser scenarios cover normal-mode rendering from reasoning headers without body reads, keyboard access to exact values, pending/confirmation/replay, unknown versus zero, session switching, escaping, mobile wrapping and enlarged text. An existing DEBUG layout test now reads label/value rectangles atomically so transcript follow-scroll cannot move between its measurements; its alignment assertions are unchanged.
+
+`webHarness/fastLinkJS`, `webHarness/fullLinkJS`, the Vite production build and `git diff --check` pass. The Vite build reports large-chunk warnings. The default Playwright browser revision was absent; the existing executable override used installed `/opt/playwright-browsers/chromium-1255/chrome-linux-arm64/chrome`, with no browser installation or dependency changes. No real providers were called. Logs: `/tmp/yallmo-usage-footer-final-scala.log`, `/tmp/yallmo-usage-footer-all-web.log`, `/tmp/yallmo-usage-footer-node.log`, `/tmp/yallmo-usage-footer-final-browser.log`, `/tmp/yallmo-usage-footer-build.log`. This validates the web footer, not terminal status, session details, pricing or provider cache-hit behavior.
 
 ### DEBUG-only UI slice
 

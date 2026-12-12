@@ -20,6 +20,11 @@ It's very important to update this documentation / skill when:
 - Adding new term or refining the Glossary definition.
 - Changing and create logic flows or making important structural/architecture decisions that is necessary for the understanding of the application.
 
+## Context management
+
+- [Context Flow Patterns](context-flow-patterns.md): ways to control what reaches the model and when.
+- [Context optimization heuristics](Context-optimization-heuristics.md) **(proposed, not implemented)**: limiting growth, compacting context, and deciding when changing the available skills is worth a prompt-cache miss.
+
 ## Related implementation documentation
 
 - [Agent types and execution flows](agents-types.md): agent overview, concise program/logic descriptions, configuration availability, and shared execution boundaries.

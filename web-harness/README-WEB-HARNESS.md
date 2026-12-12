@@ -340,7 +340,7 @@ Send/new conversation/reconnect are blocked during dictation, while the draft st
 Leaving Chat, switching conversations, page exit/freeze or disconnect discards capture and prevents stale results from changing any draft.
 
 The resampler/WAV encoder (`vite/audio-core.js`), browser adapters (`vite/browser-audio.js`) and AudioWorklet
-(`vite/capture-worklet.js`) live in this project and are also imported by the REPL's `browser-STT-TTS/` page. One bounded mono 16 kHz PCM16 WAV (at most 960044 bytes) is uploaded through ordinary
+(`vite/capture-worklet.js`) live in this project. One bounded mono 16 kHz PCM16 WAV (at most 960044 bytes) is uploaded through ordinary
 `blobs.upload` commands, all keyed by the recording's `BlobId` (Begin echoes it; no separate upload ID);
 a normal `agents.invoke` message to `Transcriber-Gemma4` is submitted while chunks are arriving.
 Chunks are sequential and acknowledgements are checked; invocation has no ordinary read deadline. Transfers never

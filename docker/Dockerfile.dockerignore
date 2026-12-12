@@ -34,10 +34,6 @@
 !web-harness/vite/*.js
 !web-harness/vite/*.css
 !web-harness/vite/*.html
-!browser-STT-TTS/package.json
-!browser-STT-TTS/*.js
-!browser-STT-TTS/*.css
-!browser-STT-TTS/*.html
 
 # Files copied by the image Dockerfile. Publishing/tests/sandbox state stay excluded.
 !docker/Dockerfile

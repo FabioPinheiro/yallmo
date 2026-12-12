@@ -124,51 +124,6 @@ final class TerminalBrowserAudioSuite extends FunSuite {
     intercept[java.io.IOException](new BrowserTestClient(url).get("/"))
   }
 
-  test("actual packaged page and worklet are served with CSP and MIME") {
-    run(ZIO.scoped {
-      for {
-        bridge <- makeBridge
-        _ <- ZIO.attemptBlocking {
-          val client = new BrowserTestClient(bridge.setupUrl)
-          val html = client.get("/")
-          assertEquals(html.statusCode(), 200)
-          assert(html.body().contains("Enable audio"))
-          assert(html.headers().firstValue("Content-Type").orElse("").contains("text/html"))
-          assert(html.headers().firstValue("Content-Security-Policy").orElse("").contains("worker-src 'self'"))
-          assert(!html.headers().firstValue("Access-Control-Allow-Origin").isPresent)
-          for asset <- List(
-              "app.js",
-              "http-client.js",
-              "bridge-client.js",
-              "web-harness/vite/browser-audio.js",
-              "web-harness/vite/audio-core.js",
-              "web-harness/vite/capture-worklet.js",
-              "styles.css"
-            )
-          do {
-            val response = client.get(s"/$asset")
-            assertEquals(response.statusCode(), 200, asset)
-            assert(response.body().nonEmpty, asset)
-            if asset.endsWith(".js") then
-              assert(response.headers().firstValue("Content-Type").orElse("").contains("text/javascript"), asset)
-          }
-          assert(client.get("/app.js").body().contains("../web-harness/vite/browser-audio.js"))
-          assert(client.get("/app.js").body().contains("../web-harness/vite/capture-worklet.js"))
-          assert(client.get("/bridge-client.js").body().contains("../web-harness/vite/audio-core.js"))
-          assert(client.get("/web-harness/vite/capture-worklet.js").body().contains("./audio-core.js"))
-          for asset <- List(
-              "web-harness/vite/main.js",
-              "web-harness/vite/voice-recorder.js",
-              "browser-audio.js",
-              "audio-core.js",
-              "capture-worklet.js"
-            )
-          do assertEquals(client.get(s"/$asset").statusCode(), 404, asset)
-        }
-      } yield ()
-    })
-  }
-
   test("latest assistant text comes only from the supplied current conversation") {
     def state(messages: MessagePayload*) = ReplState(RunContext(Chunk.fromIterable(messages), executionId = None))
     val resumed = state(

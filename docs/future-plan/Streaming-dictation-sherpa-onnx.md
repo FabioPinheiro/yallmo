@@ -131,7 +131,7 @@ Create `docker/sherpa-onnx/` containing:
 - `Dockerfile`, pinned Python requirements, model preparation/download code.
 - A standalone streaming server, protocol documentation, contract fixtures, and tests.
 - A README with build/run, model choice, readiness, limits, remote deployment, and troubleshooting instructions.
-- Narrow build context/ignore rules; no dependency on a Yallmo build or `browser-STT-TTS/vosk.html`.
+- Narrow build context/ignore rules; no dependency on a Yallmo build or the removed standalone browser experiment.
 
 Retain the tested models:
 
@@ -400,13 +400,12 @@ Use focused tests first, then affected regressions. Expected commands include:
 sbt ';model/testOnly *AudioStreamingSuite;core/testOnly *SherpaOnnxProviderSuite;server/testOnly *LiveAudioServiceSuite *AudioRpcSuite'
 sbt ';protocol/test;webHarness/test;modelJS/testOnly *AudioStreamingSuite;protocolJS/test'
 npm --prefix web-harness/vite test
-node --test browser-STT-TTS/*.test.js
 sbt 'webHarness/fastLinkJS'
 ```
 
 Resolve new suite names to their final names during implementation. Verify model/protocol Scala.js compatibility where new shared types/codecs are added. Run scalafmt for Scala changes without accepting unrelated formatter churn; use `git diff --check`.
 
-Update `server/PROTOCOL.md`, server/web-harness READMEs, client controls for the additive action, configuration examples, standalone image README, and all references to the former experiment path. Keep `browser-STT-TTS/vosk.html` as an optional standalone test page, updating its commands/protocol adapter if retained; it is not a production image dependency. Remove the old experiment directory only after its useful tests/docs are migrated and references are updated.
+Update `server/PROTOCOL.md`, server/web-harness READMEs, client controls for the additive action, configuration examples, standalone image README, and all references to the former experiment path. The former standalone browser experiment and its tests have been removed; validate through the web harness and standalone engine tests instead. A separate experiment page is not a production image dependency.
 
 ## 5. Non-goals and completion criteria
 

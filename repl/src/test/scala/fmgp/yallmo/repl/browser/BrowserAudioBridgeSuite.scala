@@ -34,7 +34,7 @@ final class BrowserAudioBridgeSuite extends FunSuite {
         invalid <- ZIO.foreach(List(-1, 0, 65536))(port => BrowserAudioBridge.make(port).either)
       } yield {
         assertEquals(URI.create(base(bridge)).getPort, port)
-        assertEquals(page.statusCode(), 200)
+        assertEquals(page.statusCode(), 404)
         assert(invalid.forall(result => code(result) == "startup"))
       }
     })
@@ -50,7 +50,7 @@ final class BrowserAudioBridgeSuite extends FunSuite {
         host <- raw(bridge, "GET", "/", "attacker.invalid", "", Array.emptyByteArray)
       } yield {
         assertEquals(URI.create(base(bridge)).getHost, "127.0.0.1")
-        assertEquals(page.statusCode(), 200)
+        assertEquals(page.statusCode(), 404)
         assertEquals(connected.statusCode(), 200)
         assertEquals(foreign.statusCode(), 403)
         assert(host.contains("403"), host)

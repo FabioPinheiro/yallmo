@@ -175,8 +175,6 @@ Private provider login bypasses chat parsing/history and restores the same profi
 callback prompt, empty input, `cancel`, Ctrl+C or EOF cancels; during browser exchange, Enter/Ctrl+C/EOF cancels.
 See [provider configuration and credential handling](REPL.md#provider-catalog).
 
-Setup and storage/privacy details stay in [retained terminal voice documentation](REPL.md#editable-voice-insertion) and
-[browser-audio setup](../browser-STT-TTS/README.md); they do not redefine the bindings here.
 
 ## For developers: ClientHarness
 

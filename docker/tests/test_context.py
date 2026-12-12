@@ -22,7 +22,7 @@ class ContextTests(unittest.TestCase):
             "build.sbt", "project/build.properties", "project/plugins.sbt",
             "core/jvm/src/main/scala/Example.scala", "core/shared/src/main/resources/example.json",
             "web-harness/src/main/scala/Main.scala", "web-harness/vite/package-lock.json",
-            "web-harness/vite/vite.config.js", "browser-STT-TTS/index.html",
+            "web-harness/vite/vite.config.js",
             "docker/image/install-sbt.py", "docker/image/install-coursier.py", "docker/image/entrypoint.sh",
             "docker/image/coursier-env.sh", "docker/image/coursier-tool.sh",
             "docker/image/npm-tar8.patch",

@@ -22,10 +22,10 @@ sbt --server -no-server 'repl/run --user-name operator --agent bob'
 `--log-level` defaults to `warning`. `--config`/`--storage` are server-only. `--transcriber-agent` is rejected while
 connected voice integration is pending; it never activates a local fallback.
 
-**Feature preservation:** audio/voice, browser audio, debug snapshots/exports/request captures and their tests are
-retained. Their former embedded-terminal workflow is documented later in this guide. They are not removed or claimed
-broken merely because connected wiring is pending. `/debug request` is now connected as described below;
-audio/voice and `/debug print|export` retain their existing implementations but are not enabled remotely.
+**Feature preservation:** JVM audio/voice, the legacy browser-audio backend, debug snapshots/exports/request captures
+and their tests are retained. The standalone browser microphone/speech page and its asset packaging have been removed;
+the backend no longer serves a setup page. `/debug request` is now connected as described below; audio/voice and
+`/debug print|export` retain their existing implementations but are not enabled remotely.
 
 ## Server connection
 
@@ -340,41 +340,11 @@ sequenceDiagram
 
 ### Browser microphone and explicit speech
 
-1. Use a browser audio action from the [retained controls reference](CLIENT_CONTROLS.md#retained-terminal-audio-and-provider-controls)
-   to start the bridge lazily. Its setup URL is printed only while the webpage is disconnected, not during connected
-   recording or speech. With no enabled page, the action fails locally without submitting anything; text and JVM voice
-   remain available. Open the **exact** `http://127.0.0.1:5180/#token=…` URL.
-2. In a focused desktop browser with AudioWorklet, Web Audio and `speechSynthesis`, click **Enable audio** and grant microphone
-   permission. The click requests an “Audio enabled.” speech test. Keep the tab open; the microphone stream remains open/indicated
-   while enabled, although recording buffers exist only for an explicit capture operation. **Disable audio** releases it.
-3. Return to the REPL and explicitly capture or discard audio using the central controls reference. Capture is capped
-   at 30 seconds and waits for acknowledgement from the page before reporting recording. Insertion never submits the draft.
-4. The speech action explicitly reads the latest nonblank **assistant text in the current conversation**, including resumed sessions.
-   New/changed sessions use their own transcript, never cached user/tool text. Missing replies or a disconnected page produce local
-   errors. Speech waits asynchronously so editing stays responsive; a new speech request replaces previous speech. There is no automatic TTS
-   on assistant replies, no history submission, and no agent tool. Browser start/end events, not enqueueing, determine completion;
-   events still cannot prove audible output.
+The standalone browser microphone/speech page has been removed. The retained legacy bridge exposes only its API;
+its former setup page and static assets return 404. Browser capture and speech are not available through that former
+REPL workflow, and the connected CLI does not start the bridge. JVM voice code remains retained separately.
 
-The server binds `0.0.0.0` on the config file’s top-level `browserAudioPort` (default `5180`) for Docker compatibility and closes,
-cancelling pending operations, when the REPL exits. Newly created files include `"browserAudioPort": 5180`; older files without it
-use 5180 without being rewritten. Valid ports are 1–65535. Edit the file and restart to change it. No bind-address environment variable
-is used. If the configured port is occupied, startup fails locally without switching ports; text and JVM voice remain usable. The listener accepts connections on all IPv4 interfaces; use firewall rules and publish Docker only with
-`-p 127.0.0.1:5180:5180`. The browser URL and Host/Origin checks use `127.0.0.1` with the configured port (5180 in these examples); keep the Docker host/container ports identical.
-See [Docker setup](../browser-STT-TTS/README.md#docker). Assets are
-packaged classpath resources, not served from the working directory. Only one enabled page may connect. A random fragment token is
-kept in page memory and used in authenticated API headers; exact Host/Origin checks, no CORS, deadlines and bounded WAV uploads protect
-the boundary. **Keep the printed setup URL private.** The page removes its fragment from the address bar/history entry; after reload,
-reopen the original URL. Never share it or expose/forward the listener publicly.
-
-Browser WAV is canonical in-memory 16 kHz mono PCM16, at most **960,044 bytes** (30 seconds plus 44-byte header). Only stopped,
-valid audio goes through the configured transcription agent; capture cancelled or failed before ingestion is discarded.
-Once ingestion begins, failure or interruption does not delete the stored audio. Speech text is sent only by
-the explicit speech action and lives in memory, but browser/OS speech engines may use **network services**: local synthesis is not guaranteed.
-
-Permission revocation, autoplay rules, suspended audio contexts, device loss and background/frozen tabs may interrupt audio even after
-setup. Focus the page and explicitly Enable again; permissions and background execution are not permanent guarantees. Failed operations
-are not replayed. If a disconnect was uncertain, wait five seconds before reconnecting. Setup is not a browser extension and requires no
-frontend installation or external encoder. See [browser audio details and manual acceptance checklist](../browser-STT-TTS/README.md).
+Use the [web harness](../web-harness/README-WEB-HARNESS.md#dictation) for browser dictation and speech.
 
 ### Initialization
 
@@ -450,16 +420,8 @@ may contain sensitive text. The editable transcript is untrusted user input and 
 No transcription debug section or hash lookup command is added.
 
 Microphone access belongs to the machine running the REPL process. If `yallmo` is launched on a remote SSH host,
-JVM capture attempts to use that remote host’s microphone—not the local SSH client’s microphone. Browser capture instead uses the device
-running the setup page. Same-machine loopback is the supported default; an optional SSH loopback tunnel must preserve the exact same
-port and canonical host on both ends, for example:
-
-```sh
-ssh -N -L 127.0.0.1:5180:127.0.0.1:5180 user@host
-```
-
-Open the original setup URL unchanged locally. `localhost`, a different forwarded port, or an occupied local port will fail the
-Host/Origin boundary. This does not expose a remote listener or guarantee browser/SSH audio support.
+JVM capture attempts to use that remote host’s microphone—not the local SSH client’s microphone. The former browser
+setup page and its SSH-forwarding workflow have been removed.
 
 ## Agent tools
 

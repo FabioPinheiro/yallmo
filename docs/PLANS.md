@@ -50,12 +50,12 @@ The [REPL guide](REPL.md) and [server guide](../server/README.md) own the curren
 ### Voice/browser manual acceptance
 
 The embedded browser-audio and transcriber implementations passed their recorded automated/review gates.
-They are retained, but the client-only CLI does not enable them remotely. Their earlier passing suites do not
-supersede the later voice failures above.
+Their legacy backends are retained, but the standalone browser setup page has been removed and the client-only CLI
+does not enable them remotely. Earlier passing suites do not supersede the later voice failures above.
 
 - [ ] Verify real JVM and browser microphones, intelligible configured-provider transcription, audible browser/OS TTS, and actual UI/storage/debug output.
 - [ ] Verify cancellation, consecutive recordings, chat-agent switching, disabled voice and draft/cursor preservation without auto-submission.
-- [ ] Complete the [browser manual acceptance checklist](../browser-STT-TTS/README.md#manual-acceptance-not-performed-by-node-tests): CSP/worklet loading, permissions/device changes, background/re-enable behavior, disconnection and optional SSH forwarding where used.
+- [ ] For any future terminal browser-audio replacement, verify permissions/device changes, background/re-enable behavior and disconnection. The former setup page and its manual checklist have been removed.
 
 The old inline/redacted-audio design is superseded by [blob storage](../lixo/completed/orchestration/ATTACHMENTS_AND_BLOB_STORAGE_PLAN.md).
 Recordings are retained as blobs; message hashes have no audio exception. Multi-step session/audio/transcript

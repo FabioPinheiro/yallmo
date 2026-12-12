@@ -308,30 +308,6 @@ lazy val repl = project
   .settings(
     name := "yallmo-repl",
     Compile / mainClass := Some("fmgp.yallmo.repl.ReplMain"),
-    Compile / resourceGenerators += Def.task {
-      Def.uncached {
-        val root = (LocalRootProject / baseDirectory).value
-        val assets = root / "browser-STT-TTS"
-        val output = (Compile / resourceManaged).value / "browser-STT-TTS"
-        val sharedOutput = (Compile / resourceManaged).value / "web-harness"
-        // Both source directories are external inputs; remove obsolete assets after moves.
-        IO.delete(output)
-        IO.delete(sharedOutput)
-        val pageResources = (assets ** "*").get().filter(_.isFile).flatMap { file =>
-          IO.relativize(assets, file).map { relative =>
-            val target = output / relative
-            IO.copyFile(file, target)
-            target
-          }
-        }
-        val audioResources = Seq("browser-audio.js", "audio-core.js", "capture-worklet.js").map { name =>
-          val target = sharedOutput / "vite" / name
-          IO.copyFile(root / "web-harness" / "vite" / name, target)
-          target
-        }
-        pageResources ++ audioResources
-      }
-    }.taskValue,
     Compile / run / fork := true,
     libraryDependencies ++= Seq(
       // JLine 4.0.14 is also the terminal stack used by the Scala 3.9.0 REPL.

@@ -73,7 +73,6 @@ use the selected agent read root when configured, otherwise workspace, independe
 - [JSON/YAML configuration and explicit migration](docs/CONFIG_AGENT_PROVIDER.md#json-and-yaml-configuration)
 - [Interactive REPL](docs/REPL.md) — startup, connections, commands and retained feature details.
 - [Client controls — quick reference](docs/CLIENT_CONTROLS.md) — keyboard/mode tables for the website and REPL, dictation and ClientHarness.
-- [Browser audio setup, privacy and manual checks](browser-STT-TTS/README.md) — plain loopback page, no frontend installation.
 - [Capabilities architecture](docs/Capabilities_Architecture.md) — configuration inheritance, restrictions, enforcement flow, and REPL voice policy.
 - [Typed RPC](rpc/README-RPC.md) — standalone service contracts, JVM/Node WebSocket clients, typed errors, streaming and scoped connection authority.
 - [ChatGPT subscription profiles](docs/HOW_TO_RUN.md#chatgpt-subscription-profiles)
@@ -153,7 +152,6 @@ See the [RPC guide](rpc/README-RPC.md) for runnable examples, authentication, re
 - `repl/` — the JVM interactive terminal client and lazy scoped browser audio bridge.
 - `server/` — JVM-only JSON-RPC WebSocket host and packaged SPA over an existing orchestrator.
 - `web-harness/` — Scala.js/Laminar session inspector and Chat UI, with Vite for development and bundling.
-- `browser-STT-TTS/` — packaged browser microphone/speech page and dependency-free Node tests.
 
 ### Module dependencies
 
@@ -189,7 +187,7 @@ pinned dependencies, never the whole application classpath. JVM core packages is
 the server adds the four reviewed JS API products. Bundling tooling does not make it a snippet compile/link dependency.
 The fixture project depends on `scalamode` and is used by core through `test->compile` only; its artifacts contain
 reviewed helpers rather than test suites or test-framework dependencies and are not bundled into the application.
-`browser-STT-TTS/` and the shared browser-audio JavaScript are assets, not sbt modules; they are packaged by the clients/server.
+The web harness’s browser-audio JavaScript is bundled with its frontend, not a separate sbt module.
 
 ### Infrastructure — Docker Sandbox development setup
 

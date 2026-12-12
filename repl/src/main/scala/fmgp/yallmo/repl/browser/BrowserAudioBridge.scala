@@ -92,7 +92,6 @@ object BrowserAudioBridge {
       _ <- verifySite(request, port)
       response <-
         if path.startsWith("/api/") then authenticate(request, token) *> api(request, path, session)
-        else if request.method == Method.GET then asset(path)
         else ZIO.fail(failure("not_found"))
     } yield response
     action
@@ -184,36 +183,6 @@ object BrowserAudioBridge {
       .mapError(_ => failure("bad_request"))
       .timeoutFail(failure("timeout"))(4.seconds)
       .flatMap(bytes => if bytes.size <= limit then ZIO.succeed(bytes) else ZIO.fail(failure("too_large")))
-
-  private def asset(path: String): IO[BrowserAudioError, Response] = {
-    val resource = path match {
-      case "/web-harness/vite/browser-audio.js" | "/web-harness/vite/audio-core.js" |
-          "/web-harness/vite/capture-worklet.js" =>
-        path
-      case "/"                                                       => "/browser-STT-TTS/index.html"
-      case asset if asset.matches("/[A-Za-z0-9_-]+\\.(html|js|css)") => s"/browser-STT-TTS$asset"
-      case _                                                         => ""
-    }
-    if resource.isEmpty then ZIO.fail(failure("not_found"))
-    else
-      ZIO
-        .attemptBlocking {
-          val stream = getClass.getResourceAsStream(resource)
-          if stream == null then None
-          else
-            try Some(Chunk.fromArray(stream.readNBytes(256 * 1024 + 1)))
-            finally stream.close()
-        }
-        .mapError(_ => failure("not_found"))
-        .flatMap {
-          case Some(bytes) if bytes.size <= 256 * 1024 =>
-            val contentType = if resource.endsWith(".html") then "text/html; charset=utf-8"
-            else if resource.endsWith(".css") then "text/css; charset=utf-8"
-            else "text/javascript; charset=utf-8"
-            ZIO.succeed(Response(body = Body.fromChunk(bytes)).addHeader("Content-Type", contentType))
-          case _ => ZIO.fail(failure("not_found"))
-        }
-  }
 
   private def errorResponse(error: BrowserAudioError): Response = {
     val status = error.code match {

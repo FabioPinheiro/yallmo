@@ -106,6 +106,7 @@ We have use capture-checking to make sure those tools don't space the resquet
 
 ### CLEANUP
 
-- deprecate the browser-STT-TTS and the voice in REPL
-- cleanup the TODO.md
+- [x] Remove `browser-STT-TTS/`, its REPL asset packaging/static routes, and obsolete references/tests. Web-harness audio remains unchanged.
+- [ ] Deprecate voice in the REPL, including JVM microphone capture and the retained legacy browser-audio backend.
+- [ ] Clean up `TODO.md`.
 - Old implemented plans moved to `lixo/completed/`; unfinished proposals remain in `docs/PLANS.md`.

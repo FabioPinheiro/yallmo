@@ -649,6 +649,31 @@ final class ChatModelSuite extends FunSuite {
     h.close()
   }
 
+  ExecutionIssue.values.foreach { issue =>
+    test(s"accepted ${issue.code} is visible in chat without replaying the prompt") {
+      val h = new Harness
+      h.model.resume(h.target.value)
+      h.baseline(List(first))
+      val turn = h.send()
+      val session = SessionState.from(SessionSnapshot(h.target, Chunk(assistant), Chunk(first)))
+      h.socket.reply(
+        turn,
+        TurnOutcome.Failed(
+          PromptAcceptance.Accepted,
+          Some(session),
+          ApplicationError(issue.code, issue.guidance)
+        ): TurnOutcome
+      )
+      h.flush()
+      val state = h.model.state.now()
+      assert(h.notices.exists(n => n.level == "error" && n.message.contains(issue.guidance)))
+      assert(state.current.notice.contains(issue.guidance))
+      assert(state.current.reviewRequired && !state.canSend)
+      assertEquals(h.socket.sent.count(_.method == TurnSubmit.method), 1)
+      h.close()
+    }
+  }
+
   test("failure retains confirmed history and next draft, removes pending observations, and requires explicit review") {
     val h = new Harness
     h.model.resume(h.target.value)

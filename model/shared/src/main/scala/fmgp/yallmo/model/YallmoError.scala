@@ -152,6 +152,20 @@ object YallmoError {
   final case class InvalidConfig(message: String) extends RuntimeException(message) with YallmoError
   final case class AuthenticationFailure(message: String) extends RuntimeException(message) with YallmoError
   final case class HttpFailure(message: String) extends RuntimeException(message) with YallmoError
+
+  /** Provider quota/billing exhaustion is distinct from temporary throttling; neither implies an automatic retry. */
+  final case class ProviderQuotaExceeded(provider: String)
+      extends RuntimeException(s"$provider quota or billing limit reached (HTTP 429)")
+      with YallmoError
+  final case class ProviderRateLimited(provider: String)
+      extends RuntimeException(s"$provider temporarily rate limited the request (HTTP 429)")
+      with YallmoError
+  final case class ProviderTooManyRequests(provider: String)
+      extends RuntimeException(s"$provider returned HTTP 429 (unclassified limit)")
+      with YallmoError
+  final case class ProviderTimedOut(provider: String)
+      extends RuntimeException(s"$provider request timed out")
+      with YallmoError
   final case class ProtocolFailure(message: String) extends RuntimeException(message) with YallmoError
   final case class EmptyResponse(message: String) extends RuntimeException(message) with YallmoError
   final case class LlmUnknownTool(name: FunctionKey)

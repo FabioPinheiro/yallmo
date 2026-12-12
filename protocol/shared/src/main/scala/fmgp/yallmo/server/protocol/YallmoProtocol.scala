@@ -325,6 +325,37 @@ object YallmoProtocol {
   }
   final case class ApplicationError(code: String, message: String) derives JsonCodec
 
+  /** Known execution error codes. Clients can render local guidance without trusting a remote error message.
+    * ApplicationError.code stays open to unknown codes from other server versions.
+    */
+  enum ExecutionIssue(val code: String, val guidance: String) {
+    case QuotaExceeded
+        extends ExecutionIssue(
+          "provider_quota_exceeded",
+          "Provider quota or billing limit reached (HTTP 429). Check the account's usage limits, plan and billing."
+        )
+    case RateLimited
+        extends ExecutionIssue(
+          "provider_rate_limited",
+          "Provider rate limit reached (HTTP 429). Wait before submitting another request."
+        )
+    case TooManyRequests
+        extends ExecutionIssue(
+          "provider_too_many_requests",
+          "The provider returned HTTP 429; the limit type is unknown. Check account usage and limits."
+        )
+    case ProviderTimedOut
+        extends ExecutionIssue(
+          "provider_timed_out",
+          "The provider request timed out before a complete response arrived."
+        )
+    case AgentTimedOut
+        extends ExecutionIssue(
+          "agent_timed_out",
+          "The agent run budget expired. Review saved progress before continuing."
+        )
+  }
+
   object Initialize {
     val method: String = "initialize"
 

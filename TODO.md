@@ -27,7 +27,7 @@ Pending work is grouped by area. Completed items are recorded at the end; moving
 - [ ] Finish authentication, cancellation/status APIs and richer run-management machinery. The completed recovery work below does not close this broader item.
 - [x] Allow a default agent per user via `users.<name>.defaultAgentId` in `yallmo.yaml`, for example `fabio` selecting `sol` on connection.
 - [ ] Review the one-task-at-a-time interaction: why must a user wait for a reply before sending another task?
-- [ ] Handle OpenAI Codex HTTP 429 quota/billing errors in `fmgp.yallmo.provider.openai.ChatGPTAgent.turn`.
+- [x] Handle OpenAI Codex HTTP 429 quota/billing errors in `fmgp.yallmo.provider.openai.ChatGPTAgent.turn` via the shared Codex connection. Distinguish temporary throttling and unknown 429s.
 - [ ] Add a graceful shotdown that informs any oprn WS in /rpc. FE can retry after 1 min?!
 
 ## Reasoning order and chat presentation
@@ -53,10 +53,10 @@ Explore before choosing a fix:
 
 ## Provider timeout handling
 
-- [ ] Handle Astra/OpenAI Codex request timeouts better.
+- [x] Report Astra/OpenAI Codex request timeouts to the frontend separately from agent run timeouts, without replaying the turn.
 - [ ] Implement the **Regenerate Context Flow Pattern**, with an explicit button and possibly an automatic retry scheduler. Retry behavior still needs review.
 
-Observed failure, retained for investigation:
+Original timeout report (before typed provider failures):
 
 ```text
 timestamp=2026-12-12T01:03:14.874251304Z level=ERROR thread=#zio-fiber-1982275831 message="AgentRunner failed: Agent 'astra' failed: OpenAI Codex request timed out" location=fmgp.yallmo.orchestration.AgentRunner.runAccepted file=AgentRunner.scala line=170 agentId=astra agentRunnerId=120a1432-a780-4ef2-9207-8a5631efbcad rpcMethod=turn.submit sessionId=97fea63b-130d-4a96-86f9-21c2b8dc87d7 connectionId=9299c7e7-41da-4b09-b70f-549fc9d83903

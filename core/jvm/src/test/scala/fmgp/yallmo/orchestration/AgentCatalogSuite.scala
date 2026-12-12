@@ -324,6 +324,46 @@ final class AgentCatalogSuite extends FunSuite {
   private def runtime(definition: Config = config, client: Client = noNetwork): AgentCatalog[Any] =
     run(AgentCatalog.make(ConfigService.fixed(definition)).provideEnvironment(ZEnvironment(client)))
 
+  test("configured native programs retain typed Codex limits and timeouts as their execution failure cause") {
+    val quota = YallmoError.ProviderQuotaExceeded("OpenAI Codex")
+    val rate = YallmoError.ProviderRateLimited("OpenAI Codex")
+    val unknown = YallmoError.ProviderTooManyRequests("OpenAI Codex")
+    val timeout = YallmoError.ProviderTimedOut("OpenAI Codex")
+    val responses = Seq(
+      ZIO.succeed(
+        Response
+          .text("""{"error":{"type":"usage_limit_reached","message":"PRIVATE_DETAIL"}}""")
+          .status(Status.TooManyRequests)
+      ) -> quota,
+      ZIO.succeed(
+        Response
+          .text("""{"error":{"code":"rate_limit_exceeded","message":"PRIVATE_DETAIL"}}""")
+          .status(Status.TooManyRequests)
+      ) -> rate,
+      ZIO.succeed(Response.text("PRIVATE_DETAIL").status(Status.TooManyRequests)) -> unknown,
+      ZIO.fail(new java.net.SocketTimeoutException("PRIVATE_DETAIL")) -> timeout
+    )
+    responses.foreach { case (response, expected) =>
+      val definitions = config.copy(
+        providers = Map(chatId -> ProviderConfig.ChatGPT(Some(credentials("first")))),
+        agents = Map(eve -> AgentConfig("ChatGPTAgent", Seq(chatId)))
+      )
+      val catalog = runtime(definitions, fakeClient(_ => response))
+      val result = run(for {
+        adapter <- catalog.getAgent(eve)
+        program = NativeFunctionAgent[Agent[Any]](eve, "model").bind[Any](adapter)
+        result <- program.next(AgentTask("Hello"), StaticContext[Any]("Test"), RunContext(executionId = None)).either
+      } yield result)
+      result match {
+        case Left(error: YallmoError.AgentExecutionFailed) =>
+          assertEquals(error.getCause, expected)
+          assertEquals(error.getCause.getCause, null)
+          assert(!error.getMessage.contains("PRIVATE_DETAIL"))
+        case other => fail(s"Expected wrapped provider failure, got $other")
+      }
+    }
+  }
+
   test("both agents and providers initialize lazily and repeated effects reuse cached instances") {
     val definition = config.copy(providers =
       config.providers.updated(

@@ -2256,6 +2256,82 @@ final class ServerSubmissionSuite extends FunSuite {
     })
   }
 
+  List(
+    ("insufficient_quota", "provider_quota_exceeded"),
+    ("rate_limit_exceeded", "provider_rate_limited"),
+    ("unknown_private_code", "provider_too_many_requests"),
+    ("transport_timeout", "provider_timed_out")
+  ).foreach { (failureKind, expectedCode) =>
+    test(s"Codex $expectedCode reaches accepted turn and branch failures without retries or pointer changes") {
+      val payload = java.util.Base64.getUrlEncoder.withoutPadding.encodeToString(
+        """{"https://api.openai.com/auth":{"chatgpt_account_id":"synthetic"}}""".getBytes(
+          java.nio.charset.StandardCharsets.UTF_8
+        )
+      )
+      val codex = config.copy(
+        agents = Map(first -> definition.copy(agentType = "ChatGPTAgent")),
+        providers = Map(
+          provider -> ProviderConfig.ChatGPT(
+            Some(
+              fmgp.yallmo.orchestration.config
+                .OAuthCredentialsConfig(s"header.$payload.signature", "synthetic", Long.MaxValue)
+            )
+          )
+        )
+      )
+      run(ZIO.scoped {
+        for {
+          calls <- Ref.make(0)
+          app <- application(
+            _ =>
+              calls.update(_ + 1) *> (if failureKind == "transport_timeout" then
+                                        ZIO.fail(new java.net.http.HttpTimeoutException("PRIVATE transport body"))
+                                      else
+                                        ZIO.succeed(
+                                          Response
+                                            .text(
+                                              s"""{"error":{"code":"$failureKind","message":"PRIVATE provider body"}}"""
+                                            )
+                                            .status(Status.TooManyRequests)
+                                        )),
+            codex
+          )
+          session <- seed(app, human, Some(SessionId.unsafe("typed-failure")))
+          turn <- app.submit(human, TurnSubmit.Target.Existing(session.id), first, "keep once")
+          before <- app.application.master.loadSession(session.id)
+          parent = before.messages.last.id
+          branch <- app.submitBranch(human, parent, first, "branch once")
+          after <- app.application.master.loadSession(session.id)
+          inventory <- app.application.master.listMessages
+          count <- calls.get
+        } yield {
+          val failedTurn = turn.asInstanceOf[TurnOutcome.Failed]
+          val failedBranch = branch.asInstanceOf[BranchOutcome.Failed]
+          assertEquals(failedTurn.acceptance, PromptAcceptance.Accepted)
+          assertEquals(failedTurn.error.code, expectedCode)
+          assertEquals(failedTurn.session.map(_.head), Some(Some(parent)))
+          assert(failedTurn.error.message.contains("refresh session"))
+          assertEquals(before.messages.map(_.payload), Chunk(MessagePayload.User("keep once")))
+          assertEquals(failedBranch.acceptance, PromptAcceptance.Accepted)
+          assertEquals(failedBranch.error.code, expectedCode)
+          assert(failedBranch.error.message.contains("inspect saved messages"))
+          assertEquals(failedBranch.newMessages.map(_.role), Chunk("user"))
+          assertEquals(inventory.count(_.payload == MessagePayload.User("branch once")), 1)
+          assertEquals(failedBranch.newMessages.head.parentId, Some(parent))
+          assertEquals(failedBranch.promptId, failedBranch.head)
+          assertEquals(failedBranch.head, Some(failedBranch.newMessages.head.id))
+          assertEquals(after, before)
+          assertEquals(count, 2)
+          List(turn.toJson, branch.toJson).foreach { json =>
+            assert(!json.contains("PRIVATE"))
+            assert(!json.contains("unknown_private_code"))
+            assert(json.contains("No automatic retry"))
+          }
+        }
+      })
+    }
+  }
+
   private def application(
       respond: Request => Task[Response],
       configuration: Config = config

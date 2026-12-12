@@ -133,7 +133,10 @@ final class ServerExecutionService private[application] (
                     if failure.acceptedSession.nonEmpty then PromptAcceptance.Accepted
                     else PromptAcceptance.Unknown,
                     Some(SessionState.from(failure.acceptedSession.getOrElse(previous))),
-                    ApplicationError("execution_failed", "Execution failed; refresh session before continuing")
+                    ExecutionFailure.applicationError(
+                      failure.error,
+                      ApplicationError("execution_failed", "Execution failed; refresh session before continuing")
+                    )
                   ),
                 turn =>
                   TurnOutcome.Succeeded(
@@ -202,9 +205,12 @@ final class ServerExecutionService private[application] (
                     failure.promptId,
                     failure.head,
                     failure.newMessages.map(MessageSnapshot.from),
-                    ApplicationError(
-                      "execution_failed",
-                      "Branch execution failed; inspect saved messages before continuing"
+                    ExecutionFailure.applicationError(
+                      failure.error,
+                      ApplicationError(
+                        "execution_failed",
+                        "Branch execution failed; inspect saved messages before continuing"
+                      )
                     )
                   )
                 )

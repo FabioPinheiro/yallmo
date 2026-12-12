@@ -173,38 +173,47 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
     // Cache grouping is session-stable; client request tracing follows the independent per-call turn identity.
     val sessionRequest = cacheKey.fold(request)(key => request.addHeader("session-id", key.value))
 
-    (LlmProviderPayloadDebug.captureRequest(turnId, "OpenAI Codex", model, body) *> Client
+    val http = Client
       .batched(accountId.fold(sessionRequest)(value => sessionRequest.addHeader("chatgpt-account-id", value)))
       .provideEnvironment(ZEnvironment(client))
-      .flatMap { response =>
-        response.body.asString.flatMap { responseBody =>
-          def capture(reason: String): UIO[Unit] =
-            OpenAiCodexDiagnostics.capture(
-              turnId,
-              body.obj.get("model").flatMap(_.strOpt).getOrElse(defaultModel),
-              response.status.code,
-              reason,
-              responseBody,
-              Seq(accessToken) ++ accountId.toSeq
-            )
-          val accounting = fmgp.yallmo.provider.OpenAiUsage.sse(responseBody)
-          LlmProviderPayloadDebug.captureResponseBody(turnId, "OpenAI Codex", model, responseBody) *>
-            accounting.logDiagnostics *> (if response.status.isSuccess then
-                                            ZIO
-                                              .fromEither(parseSseResponseDetailed(responseBody))
-                                              .map(_.copy(originalBody = Some(responseBody)))
-                                              .tapError(capture)
-                                              .mapError(_ =>
-                                                YallmoError
-                                                  .ProtocolFailure("Invalid or failed OpenAI Codex response stream")
-                                              )
-                                          else {
-                                            val message = s"OpenAI Codex returned HTTP ${response.status.code}"
-                                            capture(message) *> ZIO.fail(YallmoError.HttpFailure(message))
-                                          }).tapError(_ => accounting.logUnstored(inference))
-        }
+      .flatMap(response => response.body.asString.map(responseBody => (response.status, responseBody)))
+      .mapError {
+        case error if isTransportTimeout(error) => YallmoError.ProviderTimedOut("OpenAI Codex")
+        case error                              => error
       }
-      .timeoutFail(YallmoError.HttpFailure("OpenAI Codex request timed out"))(RequestTimeout))
+      .timeoutFail(YallmoError.ProviderTimedOut("OpenAI Codex"))(RequestTimeout)
+
+    // Only the HTTP send and full body consumption are timed; local captures/accounting/parsing are not network work.
+    LlmProviderPayloadDebug.captureRequest(turnId, "OpenAI Codex", model, body) *>
+      http.flatMap { case (status, responseBody) =>
+        def capture(reason: String): UIO[Unit] =
+          OpenAiCodexDiagnostics.capture(
+            turnId,
+            model,
+            status.code,
+            reason,
+            responseBody,
+            Seq(accessToken) ++ accountId.toSeq
+          )
+        def decode: IO[YallmoError, OpenAiCodexResponse] =
+          if status.isSuccess then
+            ZIO
+              .fromEither(parseSseResponseDetailed(responseBody))
+              .map(_.copy(originalBody = Some(responseBody)))
+              .tapError(capture)
+              .mapError(_ => YallmoError.ProtocolFailure("Invalid or failed OpenAI Codex response stream"))
+          else {
+            val message = s"OpenAI Codex returned HTTP ${status.code}"
+            val error =
+              if status.code == Status.TooManyRequests.code then classifyTooManyRequests(responseBody)
+              else YallmoError.HttpFailure(message)
+            capture(message) *> ZIO.fail(error)
+          }
+
+        val accounting = fmgp.yallmo.provider.OpenAiUsage.sse(responseBody)
+        LlmProviderPayloadDebug.captureResponseBody(turnId, "OpenAI Codex", model, responseBody) *>
+          accounting.logDiagnostics *> decode.tapError(_ => accounting.logUnstored(inference))
+      }
   }
 
   private def userInput(prompt: String): ujson.Arr =
@@ -225,6 +234,44 @@ object OpenAiCodexClient {
       outgoing <- ZIO.fromEither(SandboxProviderHttpClient.configure(client, CodexResponsesUrl))
       access <- OpenAiCodexAuth.inMemory(credentials)
     } yield new OpenAiCodexClient(outgoing, access)
+
+  /** Match exception types, never exception messages (which can include credentials or provider text). */
+  private def isTransportTimeout(error: Throwable): Boolean = error match {
+    case _: java.net.SocketTimeoutException | _: java.net.http.HttpTimeoutException |
+        _: java.util.concurrent.TimeoutException | _: io.netty.handler.timeout.TimeoutException |
+        _: io.netty.channel.ConnectTimeoutException =>
+      true
+    case wrapper: java.util.concurrent.CompletionException =>
+      Option(wrapper.getCause).exists(isTransportTimeout)
+    case wrapper: java.util.concurrent.ExecutionException =>
+      Option(wrapper.getCause).exists(isTransportTimeout)
+    case _ => false
+  }
+
+  /** Only recognized structured codes/types classify a 429; unknown/malformed bodies remain unclassified. The
+    * message-only fallback is limited to OpenAI's standard quota sentence when no code/type is supplied. No
+    * provider-supplied values escape into the error, its cause or logs.
+    */
+  private def classifyTooManyRequests(body: String): YallmoError = {
+    val quotaCodes = Set("usage_limit_reached", "insufficient_quota", "billing_hard_limit_reached")
+    val fields = scala.util.Try {
+      val error = ujson.read(body).obj.get("error").flatMap(_.objOpt)
+      def field(name: String): Option[String] = error.flatMap(_.get(name)).flatMap(_.strOpt)
+      (field("code"), field("type"), field("message"))
+    }.toOption
+    fields match {
+      case Some((code, kind, message)) =>
+        val codes = code.toSeq ++ kind.toSeq
+        if codes.exists(quotaCodes.contains) then YallmoError.ProviderQuotaExceeded("OpenAI Codex")
+        else if codes.contains("rate_limit_exceeded") then YallmoError.ProviderRateLimited("OpenAI Codex")
+        else if codes.isEmpty && message.exists(
+            _.startsWith("You exceeded your current quota, please check your plan and billing details.")
+          )
+        then YallmoError.ProviderQuotaExceeded("OpenAI Codex")
+        else YallmoError.ProviderTooManyRequests("OpenAI Codex")
+      case None => YallmoError.ProviderTooManyRequests("OpenAI Codex")
+    }
+  }
 
   private def validHeaderIdentity(value: String): Boolean =
     value.nonEmpty && value.length <= 512 && value.head != ' ' && value.last != ' ' &&

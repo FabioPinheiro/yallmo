@@ -705,17 +705,23 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
     import java.nio.file.Files
     import scala.jdk.CollectionConverters.*
 
-    Seq(Status.Ok, Status.TooManyRequests).foreach { status =>
+    Seq(
+      Status.Ok -> "provider_error",
+      Status.TooManyRequests -> "provider_error",
+      Status.TooManyRequests -> "usage_limit_reached",
+      Status.TooManyRequests -> "rate_limit_exceeded"
+    ).foreach { case (status, code) =>
       val directory = Files.createTempDirectory("codex-failure-")
       try {
         val errorBody = ujson.Obj(
           "type" -> "response.failed",
           "response" -> ujson.Obj(
-            "error" -> ujson.Obj("code" -> "provider_error", "message" -> "PROVIDER_DETAIL"),
+            "error" -> ujson.Obj("code" -> code, "message" -> "PROVIDER_DETAIL"),
             "encrypted_content" -> "SECRET_REASONING",
             "access_token" -> inferenceCredentials.accessToken
           )
         )
+        if status != Status.Ok then errorBody("error") = errorBody("response")("error")
         val wireBody = if status == Status.Ok then s"data: ${ujson.write(errorBody)}\n\n" else ujson.write(errorBody)
         val client = fakeClient(_ => ZIO.succeed(Response.text(wireBody).status(status)))
         val result = run {
@@ -834,39 +840,192 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
     }
   }
 
-  test("agent and provider inference retain the HTTP response-body timeout") {
-    List(true, false).foreach { useAgent =>
-      run {
+  @scala.annotation.nowarn("cat=deprecation")
+  private def inferenceCall(provider: OpenAiCodexClient, mode: String): IO[YallmoError, Unit] = mode match {
+    case "native" =>
+      new ChatGPTAgent(AgentId("subscription-agent"), provider)
+        .turn(AgentTurnRequest("model", Chunk(MessagePayload.User("Hello"), MessagePayload.Instructions("Test"))))
+        .unit
+    case "legacy-tools" =>
+      provider.generateWithTools("Hello", Chunk.empty, ProviderGenerateOptions(), Some("model")).unit
+    case _ => provider.inferenceWithText("Hello", ProviderGenerateOptions(), Some("model")).unit
+  }
+
+  test("Codex classifies structured quota, billing and temporary limits without exposing errors or retrying") {
+    val quota = YallmoError.ProviderQuotaExceeded("OpenAI Codex")
+    val rate = YallmoError.ProviderRateLimited("OpenAI Codex")
+    val unknown = YallmoError.ProviderTooManyRequests("OpenAI Codex")
+    val codes = Seq(
+      "usage_limit_reached" -> quota,
+      "insufficient_quota" -> quota,
+      "billing_hard_limit_reached" -> quota,
+      "rate_limit_exceeded" -> rate
+    )
+    val structured = for {
+      (code, expected) <- codes
+      field <- Seq("code", "type")
+    } yield ujson.write(
+      ujson.Obj("error" -> ujson.Obj(field -> code, "message" -> "PRIVATE_PROVIDER_TEXT"))
+    ) -> expected
+    val cases = structured ++ Seq(
+      "PRIVATE_PROVIDER_TEXT" -> unknown,
+      "" -> unknown,
+      "[]" -> unknown,
+      "null" -> unknown,
+      "{bad json PRIVATE_PROVIDER_TEXT" -> unknown,
+      """{"error":"PRIVATE_PROVIDER_TEXT"}""" -> unknown,
+      """{"error":{"code":42,"type":{},"message":"PRIVATE_PROVIDER_TEXT"}}""" -> unknown,
+      """{"error":{"code":"unknown_PRIVATE_PROVIDER_TEXT","message":"quota billing PRIVATE_PROVIDER_TEXT"}}""" -> unknown,
+      """{"error":{"message":"billing account PRIVATE_PROVIDER_TEXT"}}""" -> unknown,
+      """{"error":{"code":null,"type":null,"message":"You exceeded your current quota, please check your plan and billing details. PRIVATE_PROVIDER_TEXT"}}""" -> quota,
+      """{"error":{"code":"rate_limit_exceeded","type":"requests","message":"You exceeded your current quota, please check your plan and billing details. PRIVATE_PROVIDER_TEXT"}}""" -> rate
+    )
+    for {
+      (body, expected) <- cases
+      mode <- Seq("native", "legacy-text", "legacy-tools")
+    } run {
+      ZIO.scoped {
+        val logs = new java.util.concurrent.CopyOnWriteArrayList[String]()
+        val logger = ZLogger.default.map(line => { logs.add(line); () })
         for {
-          started <- Promise.make[Nothing, Unit]
-          clock = new LoginClock(duration =>
-            ZIO.succeed(assertEquals(duration, OpenAiCodexClient.RequestTimeout)) *> started.await
-          )
-          client = fakeClient(_ =>
-            ZIO.succeed(
-              Response(body =
-                Body.fromStreamChunked(
-                  zio.stream.ZStream.fromZIO(started.succeed(()).unit *> ZIO.never.as(0.toByte))
-                )
-              )
-            )
-          )
+          _ <- (Runtime.removeDefaultLoggers >>> Runtime.addLogger(logger)).build
+          calls <- Ref.make(0)
+          client = fakeClient(_ => calls.update(_ + 1).as(Response.text(body).status(Status.TooManyRequests)))
           provider <- OpenAiCodexClient.make(Some(inferenceCredentials)).provideEnvironment(ZEnvironment(client))
-          agent = new ChatGPTAgent(AgentId("subscription-agent"), provider)
-          invocation =
-            if useAgent then
-              agent
-                .turn(
-                  AgentTurnRequest(
-                    "model",
-                    Chunk(MessagePayload.User("Hello"), MessagePayload.Instructions("Be helpful"))
-                  )
-                )
-                .unit
-            else provider.inferenceWithText("Hello", ProviderGenerateOptions(), Some("model")).unit
-          result <- invocation.withClock(clock).either
-        } yield assert(result.swap.toOption.exists(_.getMessage == "OpenAI Codex request timed out"))
+          result <- inferenceCall(provider, mode).either
+          count <- calls.get
+        } yield {
+          assertEquals(result, Left(expected), s"$mode: $body")
+          assertEquals(count, 1)
+          val error = result.swap.toOption.get
+          assertEquals(error.getCause, null)
+          assert(!error.toString.contains("PRIVATE_PROVIDER_TEXT"))
+          assert(!logs.toString.contains("PRIVATE_PROVIDER_TEXT"))
+        }
       }
+    }
+  }
+
+  test("Codex preserves non-429 HTTP behavior even with quota or rate-limit codes") {
+    for {
+      status <- Seq(Status.BadRequest, Status.Unauthorized, Status.Forbidden, Status.InternalServerError)
+      mode <- Seq("native", "legacy-text", "legacy-tools")
+    } {
+      val client = fakeClient(_ =>
+        ZIO.succeed(
+          Response.text("""{"error":{"code":"insufficient_quota","message":"PRIVATE_PROVIDER_TEXT"}}""").status(status)
+        )
+      )
+      val result = run(for {
+        provider <- OpenAiCodexClient.make(Some(inferenceCredentials)).provideEnvironment(ZEnvironment(client))
+        result <- inferenceCall(provider, mode).either
+      } yield result)
+      assertEquals(result, Left(YallmoError.HttpFailure(s"OpenAI Codex returned HTTP ${status.code}")))
+    }
+  }
+
+  test("Codex deadlines cover HTTP send and response-body consumption in native and legacy inference") {
+    for {
+      mode <- Seq("native", "legacy-text", "legacy-tools")
+      stage <- Seq("send", "body")
+    } run {
+      for {
+        started <- Promise.make[Nothing, Unit]
+        interrupted <- Ref.make(false)
+        clock = new LoginClock(duration => ZIO.succeed(assertEquals(duration, 2.minutes)) *> started.await)
+        stalled = (started.succeed(()).unit *> ZIO.never).onInterrupt(interrupted.set(true))
+        client = fakeClient(_ =>
+          if stage == "send" then stalled
+          else ZIO.succeed(Response(body = Body.fromStreamChunked(zio.stream.ZStream.fromZIO(stalled.as(0.toByte)))))
+        )
+        provider <- OpenAiCodexClient.make(Some(inferenceCredentials)).provideEnvironment(ZEnvironment(client))
+        result <- inferenceCall(provider, mode).withClock(clock).either
+        wasInterrupted <- interrupted.get
+      } yield {
+        assertEquals(result, Left(YallmoError.ProviderTimedOut("OpenAI Codex")))
+        assert(wasInterrupted)
+      }
+    }
+  }
+
+  test("Codex cancels the HTTP deadline before local response diagnostics and parsing") {
+    run {
+      ZIO.scoped {
+        val timerStopped = new java.util.concurrent.atomic.AtomicBoolean(false)
+        val observed = new java.util.concurrent.CopyOnWriteArrayList[Boolean]()
+        val logger = ZLogger.default.map { line =>
+          if line.contains("Provider response failure") then observed.add(timerStopped.get())
+          ()
+        }
+        for {
+          _ <- (Runtime.removeDefaultLoggers >>> Runtime.addLogger(logger)).build
+          timerStarted <- Promise.make[Nothing, Unit]
+          clock = new LoginClock(_ =>
+            (timerStarted.succeed(()).unit *> ZIO.never).onInterrupt(ZIO.succeed { timerStopped.set(true); () })
+          )
+          client = fakeClient(_ => timerStarted.await.as(Response.text("data: {invalid PRIVATE_DETAIL}\n\n")))
+          provider <- OpenAiCodexClient.make(Some(inferenceCredentials)).provideEnvironment(ZEnvironment(client))
+          result <- inferenceCall(provider, "native").withClock(clock).either
+        } yield {
+          assertEquals(result, Left(YallmoError.ProtocolFailure("Invalid or failed OpenAI Codex response stream")))
+          assert(!observed.isEmpty)
+          assert(observed.toArray.forall(_ == java.lang.Boolean.TRUE))
+        }
+      }
+    }
+  }
+
+  test("Codex sanitizes actual transport timeout exceptions during send and body consumption") {
+    val errors = Seq(
+      new java.net.SocketTimeoutException("PRIVATE_TRANSPORT_TEXT"),
+      new java.net.http.HttpTimeoutException("PRIVATE_TRANSPORT_TEXT"),
+      new java.util.concurrent.TimeoutException("PRIVATE_TRANSPORT_TEXT"),
+      io.netty.handler.timeout.ReadTimeoutException.INSTANCE,
+      io.netty.handler.timeout.WriteTimeoutException.INSTANCE,
+      new io.netty.channel.ConnectTimeoutException("PRIVATE_TRANSPORT_TEXT"),
+      new java.util.concurrent.CompletionException(new java.net.SocketTimeoutException("PRIVATE_TRANSPORT_TEXT")),
+      new java.util.concurrent.ExecutionException(new java.util.concurrent.TimeoutException("PRIVATE_TRANSPORT_TEXT"))
+    )
+    for {
+      error <- errors
+      stage <- Seq("send", "body")
+      mode <- Seq("native", "legacy-text", "legacy-tools")
+    } run {
+      for {
+        calls <- Ref.make(0)
+        client = fakeClient(_ =>
+          calls.update(_ + 1) *>
+            (if stage == "send" then ZIO.fail(error)
+             else ZIO.succeed(Response(body = Body.fromStreamChunked(zio.stream.ZStream.fail(error)))))
+        )
+        provider <- OpenAiCodexClient.make(Some(inferenceCredentials)).provideEnvironment(ZEnvironment(client))
+        result <- inferenceCall(provider, mode).either
+        count <- calls.get
+      } yield {
+        assertEquals(result, Left(YallmoError.ProviderTimedOut("OpenAI Codex")))
+        assertEquals(result.swap.toOption.get.getCause, null)
+        assertEquals(count, 1)
+      }
+    }
+  }
+
+  test("Codex caller interruption remains interruption, not a provider timeout") {
+    for {
+      mode <- Seq("native", "legacy-text", "legacy-tools")
+      stage <- Seq("send", "body")
+    } run {
+      for {
+        started <- Promise.make[Nothing, Unit]
+        stalled = started.succeed(()).unit *> ZIO.never
+        client = fakeClient(_ =>
+          if stage == "send" then stalled
+          else ZIO.succeed(Response(body = Body.fromStreamChunked(zio.stream.ZStream.fromZIO(stalled.as(0.toByte)))))
+        )
+        provider <- OpenAiCodexClient.make(Some(inferenceCredentials)).provideEnvironment(ZEnvironment(client))
+        fiber <- inferenceCall(provider, mode).fork
+        _ <- started.await
+        exit <- fiber.interrupt
+      } yield assert(exit.isInterrupted)
     }
   }
 

@@ -152,7 +152,7 @@ final class ConnectedReplApplication private (
                               ReplTransition(retained, Chunk(event))
                             }
                           )
-                      case TurnOutcome.Failed(acceptance, stored, _) =>
+                      case TurnOutcome.Failed(acceptance, stored, error) =>
                         val retained = stored.fold(state)(reference =>
                           state.copy(
                             sessionId = Some(reference.id.value),
@@ -160,12 +160,17 @@ final class ConnectedReplApplication private (
                             remoteNewSessionName = None
                           )
                         )
-                        val message = acceptance match {
+                        val acceptanceMessage = acceptance match {
                           case PromptAcceptance.Accepted =>
                             "Remote execution failed after prompt acceptance; the prompt remains in history."
                           case PromptAcceptance.NotAccepted => "Remote execution failed; the prompt was not accepted."
                           case PromptAcceptance.Unknown     => ConnectedReplApplication.Uncertain
                         }
+                        val message = ExecutionIssue.values
+                          .find(_.code == error.code)
+                          .fold(acceptanceMessage)(issue =>
+                            s"$acceptanceMessage ${issue.guidance} Refresh /history before continuing. No automatic retry."
+                          )
                         ZIO.foreach(stored)(reference => client.loadSession(reference.id).either).map { snapshot =>
                           val transcript = snapshot.toList
                             .flatMap(_.toOption)

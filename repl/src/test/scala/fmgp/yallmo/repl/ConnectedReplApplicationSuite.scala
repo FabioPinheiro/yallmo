@@ -450,6 +450,59 @@ final class ConnectedReplApplicationSuite extends FunSuite {
     })
   }
 
+  List(
+    ("provider_quota_exceeded", "billing"),
+    ("provider_rate_limited", "Wait"),
+    ("provider_too_many_requests", "limit type is unknown"),
+    ("provider_timed_out", "provider request timed out"),
+    ("agent_timed_out", "agent run budget"),
+    ("unrecognized_code", "")
+  ).foreach { (code, guidance) =>
+    test(s"$code uses local safe guidance and preserves acceptance, refresh and uncertainty handling") {
+      run(ZIO.foreach(List(PromptAcceptance.Accepted, PromptAcceptance.NotAccepted, PromptAcceptance.Unknown)) {
+        acceptance =>
+          val client = new Writes
+          client.outcome = TurnOutcome.Failed(
+            acceptance,
+            Some(SessionState.from(client.snapshot)),
+            ApplicationError(code, "PRIVATE remote body \u001b[31m")
+          )
+          val state = ReplState(remoteResetContinuation = true)
+          for {
+            app <- ConnectedReplApplication.make(client, user, Some(agent))
+            failed <- app.submit(state, "once")
+            blocked <-
+              if acceptance == PromptAcceptance.Unknown then app.submit(failed.state, "do not replay")
+              else ZIO.succeed(failed)
+            refreshed <- app.submit(failed.state, "/history")
+          } yield {
+            val text = failed.events.last.asInstanceOf[ReplEvent.AgentFailed].message
+            assert(!text.contains("PRIVATE"))
+            assert(!text.contains("\u001b"))
+            if guidance.nonEmpty then {
+              assert(text.contains(guidance))
+              assert(text.contains("Refresh /history"))
+              assert(text.contains("No automatic retry"))
+            }
+            acceptance match {
+              case PromptAcceptance.Accepted    => assert(text.contains("prompt remains in history"))
+              case PromptAcceptance.NotAccepted => assert(text.contains("prompt was not accepted"))
+              case PromptAcceptance.Unknown     => assert(text.contains(ConnectedReplApplication.Uncertain))
+            }
+            assertEquals(failed.state.sessionId, Some(id.value))
+            assertEquals(failed.state.remoteHeadMessageId, Some(message.id))
+            assertEquals(failed.state.remoteSubmissionUncertain, acceptance == PromptAcceptance.Unknown)
+            assertEquals(failed.state.remoteResetContinuation, acceptance != PromptAcceptance.Accepted)
+            assertEquals(failed.events.head, ReplEvent.SnapshotTranscript(client.snapshot.messages, Some(id.value)))
+            assertEquals(blocked.state, failed.state)
+            assertEquals(client.turns.size, 1)
+            assertEquals(client.calls, Vector("sessions.get:one", "sessions.get:one"))
+            assert(!refreshed.state.remoteSubmissionUncertain)
+          }
+      })
+    }
+  }
+
   test("an internal RPC error is unknown and blocks another new submit") {
     val client = new Writes
     client.turnError = Some(OrchestratorClient.Error.Remote(fmgp.yallmo.server.jsonrpc.JsonRpc.Error.InternalError))

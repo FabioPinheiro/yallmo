@@ -111,7 +111,7 @@ See type 'TurnLoopId'
 | Failed-attempt pruning | During the Agentic loop, removes failed attempts and low-value intermediate steps from subsequent model context as soon as they are no longer needed, retaining information useful for continuing the task. |
 | Tool-trace pruning | Replaces a tool call and its result in subsequent model context with the useful returned content as standalone context, preserving the knowledge while omitting its execution trace; the original interaction remains in stored history. |
 | Context retrieval   | Fetches relevant information and adds it to the next model input without requiring the full source material in conversation history. |
-| Cached specialist | Answers delegated questions in fresh runs starting from the same preloaded specialist context (instructions, skills, and references), without retaining previous questions and answers. The stable prefix is eligible for provider prompt-cache reuse, but cache hits are not guaranteed. (We can use prompt_cache_retention and prompt_cache_options for optional extended retention)|
+| Cached specialist | Specialized agents answers delegated questions in fresh runs starting from the same preloaded specialist context (instructions, skills, and references), without retaining previous questions and answers. The stable prefix is eligible for provider prompt-cache reuse, but cache hits are not guaranteed. (We can use prompt_cache_retention and prompt_cache_options for optional extended retention)|
 
 **Feature?**
 | Name                | Description |

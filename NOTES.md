@@ -65,6 +65,17 @@ YALLMO
 - Knowledge maybe be dynamic and change through time.
   - Track user knowledge decrease if the architecture change and its not review by the user.
 
+### User Context / Extrenal Tracked Context
+
+- context that is showed to the user, track in the AI context, but is not in the AI context.
+  - The model can read the context into in context.
+  - The model can query the context with tool with out readding all the context.
+- He can see the FileSystem was a Tracked Context.
+  - Find specifics - Where we can find Specific documents (or part) without reading everything in the file system
+  - Generate data - Like comparing two files using the command diff without reading the two files
+- We can generalize this abstraction o other type of context that is track LLM and is not loaded in the LLM
+  - The idea of Cached specialist Context Flow Patterns is that the requesting agent the context lodead into is context
+
 ## Usege & limit dashboard
 
 Create a dashboard on the provider page

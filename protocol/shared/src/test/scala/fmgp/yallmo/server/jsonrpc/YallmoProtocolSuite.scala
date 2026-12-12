@@ -1,16 +1,5 @@
 package fmgp.yallmo.server.jsonrpc
 
-import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
-
-import fmgp.yallmo.tool.{
-  FunctionKey,
-  FunctionToolDefinition,
-  ScalamodeApi,
-  ScalamodeServiceApi,
-  ToolDefinition,
-  ToolKey
-}
-
 import fmgp.yallmo.model.*
 import fmgp.yallmo.model.llm.{JsonSchema, ProviderContinuation, ProviderId}
 import fmgp.yallmo.orchestration.{
@@ -26,7 +15,18 @@ import fmgp.yallmo.orchestration.{
 }
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import fmgp.yallmo.server.protocol.YallmoProtocol.given
+import fmgp.yallmo.tool.{
+  FunctionKey,
+  FunctionToolDefinition,
+  ScalamodeApi,
+  ScalamodeServiceApi,
+  ToolDefinition,
+  ToolKey
+}
+import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
+
 import java.time.Instant
+
 import munit.FunSuite
 import zio.Chunk
 import zio.json.*
@@ -152,8 +152,11 @@ final class YallmoProtocolSuite extends FunSuite {
     assertEquals(MessageSnapshot.from(EventMessage.from(message)), header)
     assertEquals(MessageSnapshot.complete(message).loadedSkills, header.loadedSkills)
     assertEquals(header.toJson.fromJson[MessageSnapshot], Right(header))
-    val legacy = header.copy(loadedSkills = Chunk.empty).toJson.replace(",\"loadedSkills\":[]", "")
-    assertEquals(legacy.fromJson[MessageSnapshot], Right(header.copy(loadedSkills = Chunk.empty)))
+    assertEquals(header.loadedSkills.toJson, """["guide","guide/details.md"]""")
+    assertEquals(header.copy(loadedSkills = Vector(SkillRef("guide"))).loadedSkills.toJson, """["guide"]""")
+    val empty = header.copy(loadedSkills = Seq.empty)
+    val legacy = empty.toJson.replace(",\"loadedSkills\":[]", "")
+    assertEquals(legacy.fromJson[MessageSnapshot], Right(empty))
   }
 
   test("session head moves carry an explicit compare-and-set guard and reject extra fields") {

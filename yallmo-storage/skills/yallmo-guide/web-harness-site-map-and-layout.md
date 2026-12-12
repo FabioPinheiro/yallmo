@@ -7,7 +7,6 @@ TODO FIXME make it look Like a folder structure
 - login
 - Yallmo
   - #/Chat
-  - #/messages
   - #/graph
   - #/agents
   - #/skills
@@ -121,7 +120,7 @@ The page has two different sidebars:
 |                      | Settings stays in a separate rightmost desktop column         |
 | Views                +---------------------------------------------------------------+
 | - Chat               | Search... | Branches [Current + fork v] | Reorganize | Live   |
-| - All messages       +---------------------------------+-----------------------------+
+|                      +---------------------------------+-----------------------------+
 | - Conversation graph |                                 | Message information [Focus] |
 | - Other views        |                                 +-----------------------------+
 |                      | Graph viewport                  | Scrollable information body |

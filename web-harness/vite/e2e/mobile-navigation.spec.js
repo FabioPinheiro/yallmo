@@ -27,6 +27,7 @@ async function setup(page, viewport = { width: 390, height: 640 }) {
       });
       case 'sessions.list': return reply(sessions);
       case 'events.unsubscribe': return reply({});
+      case 'blobs.list': return reply([]);
       default: throw new Error(`Unexpected RPC: ${request.method}`);
     }
   }));
@@ -124,9 +125,9 @@ test('keyboard activation, focus containment, Escape and navigation dismissal', 
   await expect(panel(page)).toBeHidden();
   await expect(bar(page)).toBeFocused();
   await page.keyboard.press('Space');
-  await page.getByRole('link', { name: 'All messages', exact: true }).click();
+  await page.getByRole('link', { name: 'Blobs', exact: true }).click();
   await expect(panel(page)).toBeHidden();
-  await expect(page).toHaveURL(/#\/messages$/);
+  await expect(page).toHaveURL(/#\/blobs$/);
 });
 
 test('floating top-left trigger follows bar visibility and restores focus without scrolling', async ({ page }) => {

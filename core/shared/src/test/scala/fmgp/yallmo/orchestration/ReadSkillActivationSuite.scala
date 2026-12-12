@@ -5,8 +5,10 @@ import fmgp.yallmo.skill.SkillContent
 import fmgp.yallmo.model.*
 import fmgp.yallmo.model.llm.*
 import fmgp.yallmo.orchestration.config.AgentCapabilities
-import fmgp.yallmo.skill.{ReadSkillTool, Skill}
+import fmgp.yallmo.skill.{ReadSkillTool, Skill, SkillRef}
 import fmgp.yallmo.tool.*
+import java.util.concurrent.ConcurrentLinkedQueue
+import scala.jdk.CollectionConverters.*
 import munit.ZSuite
 import zio.*
 import RunnerTestSupport.*
@@ -36,6 +38,98 @@ final class ReadSkillActivationSuite extends ZSuite {
     val instructions = "decide"
     def decode(response: String, context: StaticContext[?]): IO[YallmoError, AgentDecision] =
       ZIO.succeed(AgentDecision.FinalAnswer(response))
+  }
+
+  private def captureLogs[E, A](effect: IO[E, A]): IO[E, (A, Vector[String])] =
+    ZIO.scoped {
+      val logs = new ConcurrentLinkedQueue[String]()
+      val logger = ZLogger.default.map(line => { logs.add(line); () })
+      for {
+        _ <- (Runtime.removeDefaultLoggers >>> Runtime.addLogger(logger)).build
+        result <- effect
+      } yield (result, logs.iterator().asScala.toVector)
+    }
+
+  private def runReads(
+      runner: AgentRunner[Any],
+      reads: Seq[FunctionCall],
+      initial: RunContext = RunContext(executionId = None)
+  ): IO[YallmoError, AgentTurnResult] =
+    for {
+      turns <- Ref.make(0)
+      provider = new Agent[Any] {
+        val id = ReadSkillActivationSuite.this.id
+        def turn(request: AgentTurnRequest): IO[YallmoError, AgentTurnResponse] =
+          turns.getAndUpdate(_ + 1).map {
+            case 0 =>
+              AgentTurnResponse(
+                Chunk.fromIterable(reads.zipWithIndex.map { case (read, index) =>
+                  MessagePayload.ToolCall(read.copy(id = FunctionCallId.unsafe(s"read-$index")))
+                }),
+                LlmStopReason.ToolUse
+              )
+            case _ => AgentTurnResponse(Chunk(MessagePayload.Assistant("done")), LlmStopReason.Stop)
+          }
+      }
+      program = NativeFunctionAgent[Agent[Any]](id, "model").bind[Any](provider)
+      result <- runner.runWithContext(program, AgentTask("read skills"), context, initial)
+    } yield result
+
+  testZ("repeated reads warn for exact main and section references without blocking or logging contents") {
+    val runner = new AgentRunner[Any](Map(reader.definition.name -> reader))
+    captureLogs(runReads(runner, Seq(call("a"), call("a", true), call("a"), call("a", true), call("b"))))
+      .map { case (result, logs) =>
+        val warnings = logs.filter(_.contains("level=WARN"))
+        assertEquals(warnings.size, 2)
+        assert(warnings.head.contains("current context: a\""))
+        assert(warnings.last.contains("current context: a/refs/a.md\""))
+        assert(!logs.exists(line => List("MAIN A", "SECTION A", "MAIN B", "OTHER SECTION").exists(line.contains)))
+        val loaded = result.runContext.messages.collect { case MessagePayload.ToolOutput(value: SkillLoaded) =>
+          value.skills
+        }
+        assertEquals(
+          loaded.toList,
+          List(
+            Map(a.ref -> a.instructions),
+            Map(SkillRef("a", Some("refs/a.md")) -> SkillContent("SECTION A")),
+            Map(a.ref -> a.instructions),
+            Map(SkillRef("a", Some("refs/a.md")) -> SkillContent("SECTION A")),
+            Map(b.ref -> b.instructions)
+          )
+        )
+        assertEquals(result.result.text, "done")
+      }
+  }
+
+  testZ("resumed context warns, failed reads do not, and the same runner does not remember another context") {
+    val runner = new AgentRunner[Any](Map(reader.definition.name -> reader))
+    val previous = SkillLoaded(
+      FunctionCallId.unsafe("previous"),
+      Map(
+        a.ref -> a.instructions,
+        SkillRef("a", Some("missing.md")) -> SkillContent("OLD SECTION"),
+        SkillRef("unknown") -> SkillContent("OLD SKILL")
+      )
+    )
+    val initial = RunContext(Seq(MessagePayload.ToolOutput(previous)), executionId = None)
+    val missingSection = call("a").copy(argumentsJson = """{"name":"a","section":"missing.md"}""")
+    for {
+      resumed <- captureLogs(runReads(runner, Seq(call("a"), missingSection, call("unknown")), initial))
+      fresh <- captureLogs(runReads(runner, Seq(call("a"))))
+    } yield {
+      val (result, logs) = resumed
+      assertEquals(logs.count(_.contains("level=WARN")), 1)
+      assert(logs.exists(_.contains("current context: a\"")))
+      assertEquals(
+        result.runContext.messages.count {
+          case MessagePayload.ToolOutput(_: FunctionGenericOutput) => true; case _ => false
+        },
+        2
+      )
+      assert(!fresh._2.exists(_.contains("level=WARN")))
+      assertEquals(fresh._1.runContext.loadedSkills, Seq(a.ref))
+      assertEquals(result.result.text, "done")
+    }
   }
 
   testZ("recording provider loop loads main then explicit section through matching ordinary tool results") {

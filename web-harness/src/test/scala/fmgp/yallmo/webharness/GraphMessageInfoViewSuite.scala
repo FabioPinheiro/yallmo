@@ -17,7 +17,7 @@ final class GraphMessageInfoViewSuite extends FunSuite {
       "tool_result",
       None,
       Chunk.empty,
-      loadedSkills = Chunk.fromIterable(refs.map(SkillRef(_)))
+      loadedSkills = refs.map(SkillRef(_))
     )
 
   test("loaded skills are distinct, sorted and restricted to the selected ancestry") {
@@ -33,7 +33,7 @@ final class GraphMessageInfoViewSuite extends FunSuite {
 
   test("sections stay distinct and missing ancestry is not presented as an empty complete list") {
     val root = message("root", None, "guide")
-    val selected = message("selected", Some(root)).copy(loadedSkills = Chunk(SkillRef("guide", Some("details.md"))))
+    val selected = message("selected", Some(root)).copy(loadedSkills = Seq(SkillRef("guide", Some("details.md"))))
     assertEquals(
       GraphLoadedSkillsView.loadedSkills(selected, Map(root.id -> root)),
       (List(SkillRef("guide"), SkillRef("guide", Some("details.md"))), true)

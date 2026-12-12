@@ -17,7 +17,7 @@ A real Chromium test of the SPA with a synthetic RPC peer observed:
 | Other views | None |
 | Reconnected Chat | One new inventory/session pair; old socket subscriptions are gone |
 
-The test repeats Chat → Graph → Chat three times, selects the already-mounted Chat route, leaves for All messages,
+The test repeats Chat → Graph → Chat three times, selects the already-mounted Chat route, leaves for Blobs,
 returns, and closes/reconnects the socket. Subscriptions do not accumulate. It also verifies that those read-only
 transitions send neither `turn.submit` nor `sessions.list`.
 

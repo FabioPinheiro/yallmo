@@ -140,7 +140,8 @@ private[webharness] final class ScalamodeModel(
         execution = None,
         jsNodeAvailable = false,
         notice =
-          if s.pending then "Execution outcome unknown. Reconnect and inspect All messages before a manual repeat."
+          if s.pending then
+            "Execution outcome unknown. Reconnect and inspect the conversation graph before a manual repeat."
           else s.notice
       )
     )
@@ -193,14 +194,17 @@ private[webharness] final class ScalamodeModel(
             if correlated then state.update(_.copy(pending = false, result = Some(ScalamodeResult(message))))
             else
               state.update(
-                _.copy(pending = false, notice = "Uncorrelated tool response. Inspect All messages before repeating.")
+                _.copy(
+                  pending = false,
+                  notice = "Uncorrelated tool response. Inspect the conversation graph before repeating."
+                )
               )
           case Failure(error) if requestVersion == version =>
             state.update(
               _.copy(
                 pending = false,
                 notice =
-                  s"${Option(error.getMessage).getOrElse("Invocation failed")}. Input may have been saved; inspect All messages before repeating."
+                  s"${Option(error.getMessage).getOrElse("Invocation failed")}. Input may have been saved; inspect the conversation graph before repeating."
               )
             )
           case _ => ()

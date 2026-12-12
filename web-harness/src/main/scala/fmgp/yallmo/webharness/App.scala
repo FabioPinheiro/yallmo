@@ -499,11 +499,7 @@ object App {
               case ViewRoute.Providers => ProvidersView(providers, refreshes)
               case ViewRoute.Skills    =>
                 SkillsView(skills, chat.state.signal.map(_.agents.map(AgentId.value).toList), refreshes)
-              case ViewRoute.Sdlc     => SdlcView(refreshes)
-              case ViewRoute.Messages =>
-                listPage("All messages", "No messages.", () => client.messageInventory(), refreshes)(messages =>
-                  messageList(messages, client, speech, getMessage)
-                )
+              case ViewRoute.Sdlc  => SdlcView(refreshes)
               case ViewRoute.Graph =>
                 ConversationGraphView(
                   client,
@@ -618,19 +614,6 @@ object App {
         case LoadState.Loading         => p(cls := "muted", role := "status", "Loading…")
         case LoadState.Failed(message) => p(cls := "error", role := "alert", message)
         case _                         => emptyNode
-      }
-    )
-
-  private[webharness] def messageList(
-      messages: Signal[List[MessageSnapshot]],
-      client: OrchestratorWSClient,
-      speech: MessageSpeech,
-      getMessage: MessageId => Future[MessageSnapshot]
-  ): HtmlElement =
-    div(
-      cls := "messages",
-      children <-- messages.split(_.id) { (_, initial, message) =>
-        messageCard(initial, message, client, speech, getMessage = Some(getMessage))
       }
     )
 

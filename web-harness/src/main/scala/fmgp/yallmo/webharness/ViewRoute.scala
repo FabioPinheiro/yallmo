@@ -5,7 +5,6 @@ import fmgp.yallmo.clientharness.ControlAction
 /** Small hash router: ordinary links provide bookmarks and back/forward without a routing dependency. */
 enum ViewRoute(val title: String) {
   case Chat extends ViewRoute("Chat")
-  case Messages extends ViewRoute("All messages")
   case Graph extends ViewRoute("Conversation graph")
   case Agents extends ViewRoute("Agents")
   case Skills extends ViewRoute("Skills")
@@ -16,7 +15,6 @@ enum ViewRoute(val title: String) {
 
   def command: ControlAction = this match {
     case Chat      => ControlAction.Chat
-    case Messages  => ControlAction.Messages
     case Graph     => ControlAction.Graph
     case Agents    => ControlAction.AgentRegistry
     case Skills    => ControlAction.Skills
@@ -28,7 +26,6 @@ enum ViewRoute(val title: String) {
 
   def href: String = this match {
     case Chat      => "#/chat"
-    case Messages  => "#/messages"
     case Graph     => "#/graph"
     case Agents    => "#/agents"
     case Skills    => "#/skills"
@@ -43,7 +40,6 @@ object ViewRoute {
   val tabs: List[ViewRoute] =
     List(
       ViewRoute.Chat,
-      ViewRoute.Messages,
       ViewRoute.Graph,
       ViewRoute.Agents,
       ViewRoute.Skills,
@@ -55,7 +51,6 @@ object ViewRoute {
 
   def parse(hash: String): ViewRoute = hash match {
     case "#/chat"                                                      => ViewRoute.Chat
-    case "#/messages"                                                  => ViewRoute.Messages
     case "#/graph"                                                     => ViewRoute.Graph
     case "#/agents"                                                    => ViewRoute.Agents
     case value if value == "#/skills" || value.startsWith("#/skills/") => ViewRoute.Skills

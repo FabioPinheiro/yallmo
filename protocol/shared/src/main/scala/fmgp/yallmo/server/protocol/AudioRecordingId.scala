@@ -2,6 +2,7 @@ package fmgp.yallmo.server.protocol
 
 import java.util.UUID
 import scala.util.Try
+
 import zio.json.JsonCodec
 
 /** Connection-owned recording identity, not authority, recognition segment identity or stored blob identity. */

@@ -30,9 +30,9 @@ final class ViewWebSuite extends FunSuite {
   }
 
   test("navigation shortcuts come from typed catalog actions and preserve remaining bindings") {
-    assertEquals(ViewRoute.tabs.flatMap(_.command.shortcut), List("1", "3", "4", "5", "p", "6", "7", "8"))
+    assertEquals(ViewRoute.tabs.flatMap(_.command.shortcut), List("1", "4", "5", "p", "6", "7", "8"))
     assertEquals(
-      ViewRoute.tabs.slice(3, 7),
+      ViewRoute.tabs.slice(2, 6),
       List(ViewRoute.Agents, ViewRoute.Skills, ViewRoute.Providers, ViewRoute.Blobs)
     )
     assertEquals(ViewRoute.Skills.command.shortcut, None)

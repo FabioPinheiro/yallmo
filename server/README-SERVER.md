@@ -462,7 +462,6 @@ submission uses `turn.recover` and a fresh canonical history baseline, never res
 Eight hash-linked tabs preserve browser back/forward; the conversation sidebar selects sessions:
 
 - Chat: session picker, ordered transcript and composer.
-- All messages: each stored message once, including shared/forked history.
 - Conversation graph: interactive Cytoscape DAG of all stored messages (no depth cutoff), missing-parent placeholders
   and distinct session → published-head pointers. Stable timestamp/ancestry lanes, gesture pan/zoom and query-only keyboard-selectable search results.
   Session nodes sit below heads; one draggable message-card inspector closes on outside click or Escape.

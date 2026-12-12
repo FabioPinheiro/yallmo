@@ -33,7 +33,7 @@ test('Chat and Graph keep only their intended subscriptions across navigation an
           });
         }
         case 'events.unsubscribe': connection.active.delete(request.params.subscriptionId); return reply({});
-        case 'messages.list': return reply([]);
+        case 'blobs.list': return reply([]);
         default: throw new Error(`Unexpected RPC during subscription audit: ${request.method}`);
       }
     });
@@ -56,7 +56,7 @@ test('Chat and Graph keep only their intended subscriptions across navigation an
     await page.getByRole('link', { name: 'Chat', exact: true }).click();
     await expect.poll(activeScopes).toEqual(['inventory', 'session']);
   }
-  await page.getByRole('link', { name: 'All messages', exact: true }).click();
+  await page.getByRole('link', { name: 'Blobs', exact: true }).click();
   await expect.poll(activeScopes).toEqual([]);
   await page.getByRole('link', { name: 'Chat', exact: true }).click();
   await expect.poll(activeScopes).toEqual(['inventory', 'session']);

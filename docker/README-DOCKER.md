@@ -79,6 +79,8 @@ installs npm/Pi: this patch does not remediate npm installations performed later
 # Build
 docker buildx build --pull --no-cache --load --provenance=false -f docker/Dockerfile --target runtime -t yallmo:local .
 
+### Scan on docker vs Scan on macOS ###
+
 # Scan exactly as CI does
 mkdir -p /tmp/yallmo-scan
 docker save --output /tmp/yallmo-scan/image.tar yallmo:local
@@ -239,17 +241,80 @@ in `.pi/skills/` are also trackable; other Yallmo storage and Pi state stay igno
 Review skills for private content before adding them to Git. Ignoring the other
 files only excludes them from Git; it never prevents editing them through the bind mount.
 
-This is one-time initialization, not synchronization: edit
-`docker/yallmo-sandbox/pi/agent/models.json` directly to change the running sandbox's
-`/home/agent/.pi/agent/models.json` through the bind mount. Open `/model` in Pi to
-reload the file, then reselect the model (or restart Pi); no `prepare.py` rerun,
-image rebuild or sandbox recreation is needed. Templates only seed new profiles;
-rerunning setup never overwrites your edits. The custom `sbx-openai` provider does
-not inherit built-in Codex model metadata: its Sol limits and thinking levels are
-explicitly configured in the live file and the template. Zero token prices are
-intentional for this host-managed subscription route, not API pricing estimates.
-**Never copy real OAuth credentials into `auth.json`, run Pi
-`/login` here, or put secrets in the workspace:** real ChatGPT tokens stay on the host.
+#### List and update Pi models
+
+`prepare.py` is one-time initialization, not synchronization. The custom
+`sbx-openai` provider uses an explicit model list; it does not inherit Pi's built-in
+OpenAI Codex catalog or discover every model accepted by the sandbox proxy.
+
+**List the current configuration.** Inside Pi, open `/model` to see models with
+usable authentication. From a sandbox shell:
+
+```bash
+pi --list-models
+# Inspect the explicit sandbox model definitions, including context/output limits:
+jq '.providers["sbx-openai"].models[] |
+    {id, name, contextWindow, maxTokens, thinkingLevelMap}' \
+  /home/agent/.pi/agent/models.json
+```
+
+**Find a new model's exact ID and metadata.** Browse <https://pi.dev/models> and
+check the **OpenAI Codex** provider for this ChatGPT/Codex subscription route.
+Refresh Pi's catalog from a sandbox shell with:
+
+```bash
+pi update --models
+```
+
+This refreshes Pi's model catalog, **not** the custom entries in `models.json`.
+For an offline reference, the current npm installation also bundles Codex metadata
+at the following internal path (the layout can change between Pi versions):
+
+```bash
+jq '.[][] | select(.id == "gpt-6.3-astra") |
+    {id, name, reasoning, input, contextWindow, maxTokens, thinkingLevelMap}' \
+  "$(npm root -g)/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/providers/data/openai-codex.json"
+```
+
+Change the model ID to inspect another model, or remove `select(...) |` to list
+all bundled Codex entries. The bundled snapshot is not updated by
+`pi update --models`; consult the online catalog if it lacks a newly released model.
+Neither catalog proves that your account or the sandbox gateway accepts a model.
+The gateway's `GET /backend-api/codex/models?client_version=...` response was also
+incomplete when tested here: it omitted the working Sol model, so do not use it to
+replace the configured list automatically.
+
+**Add or update a custom model manually:**
+
+1. Edit `docker/yallmo-sandbox/pi/agent/models.json` from the repository root, or
+   `/home/agent/.pi/agent/models.json` inside the sandbox. These are the same
+   bind-mounted file. Add an object under `providers["sbx-openai"].models`, keeping
+   existing entries unless you intentionally want to remove one.
+2. Use the exact catalog `id`, model-specific `contextWindow`, `maxTokens`, input
+   types and `thinkingLevelMap`. Copy the existing sandbox entry's `samplingParams`
+   (`instructions` and `store: false`) and zero `cost` fields. Keep the provider's
+   endpoint, `openai-responses` API, headers, compatibility settings and sentinel
+   authentication unchanged; do not copy the built-in provider's API/auth setup.
+   Zero token prices are intentional for this subscription route, not API prices.
+   For example, `gpt-6.3-astra` has a 272,000-token context and 128,000-token maximum
+   output in the bundled Codex catalog; do not copy Sol's 500,000-token context.
+3. Make the same model-list change in
+   `docker/yallmo-sandbox/kit-pi/templates/models.json` for future profiles. The live
+   profile is Git-ignored; the template is versioned. Editing the template or
+   rerunning `prepare.py` never overwrites an existing live file.
+4. Check JSON syntax with `jq empty /home/agent/.pi/agent/models.json` inside the
+   sandbox. Open `/model` to reload it, then select the new model and try a short
+   prompt to verify gateway/account access. **No image rebuild or sandbox recreation
+   is needed.** Changing the available models does not change the default; use
+   `Ctrl+S` in `/model` if you also want to save a new default.
+
+**Authentication:** `sbx-openai` already uses host-managed ChatGPT credentials;
+never copy real OAuth tokens into that entry or put secrets in the workspace.
+The Pi launcher also permits independent normal `/login` credentials for other
+providers, either alone or alongside `sbx-openai`; this does not connect the built-in
+providers to the sandbox's sentinel flow. Those logins store credentials in the
+private mounted profile. `prepare.py` still requires sentinel-only authentication,
+so do not rerun it after adding normal logins.
 
 Bash opens normally; **Yallmo starts in the background, Pi stays manual**:
 

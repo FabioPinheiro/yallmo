@@ -302,12 +302,6 @@ final class OrchestratorWSClient private[webharness] (
   def diagnostic(id: SessionId): Future[DiagnosticsRequest.Result] =
     request(DiagnosticsRequest.method, DiagnosticsRequest.Params(id))
 
-  /** A temporary header feed supplies bounded inventory pages; it is released after assembly, not kept live. */
-  def messageInventory(): Future[List[MessageSnapshot]] = {
-    val feed = subscribeEvents(_ => ())
-    feed.result.map(_.messages.toList).andThen { case _ => feed.cancel() }
-  }
-
   def messages(): Future[List[MessageSnapshot]] =
     request[Empty, MessagesList.Result](MessagesList.method, Empty()).map(_.toList)
   def agents(): Future[List[String]] =

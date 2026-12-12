@@ -31,8 +31,8 @@ browser Origin. It also proxies `/api/sdlc` over HTTP to `http://127.0.0.1:8080`
 `127.0.0.1:5173:5173`), or use a trusted network. Backend loopback binding alone does not protect the Vite proxy.
 
 Static assets and SDLC inspection use HTTP; other application requests and attachment bytes use JSON-RPC. No Scala.js/Vite sbt
-bridge is needed: Vite imports the output of the separately-running linker. Nine hash-linked navigation links provide chat,
-all messages, an interactive timestamp-based conversation DAG,
+bridge is needed: Vite imports the output of the separately-running linker. Eight hash-linked navigation links provide chat,
+an interactive timestamp-based conversation DAG,
 registry agents with separate on-demand tool and skill inspection, the Skills explorer, stored blob IDs, the Scalamode playground, SDLC inspection and Providers. Sessions are available
 from the conversation sidebar, sorted by `meta.updatedAt` (falling back to `meta.createdAt`), newest first.
 Unknown dates come last; equal dates use session ID order. These audit dates track metadata changes, not message activity.
@@ -118,7 +118,7 @@ selection changes, unmount and disconnect, with no implicit retries.
 
 ## Shared Markdown and code blocks
 
-SDLC descriptions/steps and all server message cards (Chat, All messages and Graph) share the
+SDLC descriptions/steps and all server message cards (Chat and Graph) share the
 sanitized Markdown renderer. Fenced `scala` blocks use highlight.js with only the Scala grammar bundled, in the shared
 dark palette. Language tags are case-insensitive; unknown/unlabeled languages and Scala blocks over 50,000 characters
 remain readable plain code. Inline code stays inline. Fenced `mermaid` blocks retain diagram rendering and source access
@@ -293,8 +293,8 @@ Source, pending state and the last result live at application root and survive t
 page reload. Editing while running does not change the submitted code. Double clicks cannot
 submit twice; only a matching author/parent/call ID/tool name response is accepted. Reconnect is blocked while a run
 is pending. Disconnect invalidates stale callbacks and never replays the request: admitted backend work may finish.
-Inspect All messages before a manual repeat after an uncertain outcome. The input and response are saved there,
-without creating a chat session. Leaving the page does not cancel execution.
+Inspect the conversation graph before a manual repeat after an uncertain outcome. The input and response are stored
+as independent messages visible in the graph, without creating a chat session. Leaving the page does not cancel execution.
 
 ## Read messages aloud
 
@@ -345,7 +345,7 @@ The resampler/WAV encoder (`vite/audio-core.js`), browser adapters (`vite/browse
 a normal `agents.invoke` message to `Transcriber-Gemma4` is submitted while chunks are arriving.
 Chunks are sequential and acknowledgements are checked; invocation has no ordinary read deadline. Transfers never
 replay across reconnect and never create/submit a chat session. The server persists audio, input and final response
-through the generic APIs; those messages appear in All messages, not as a new conversation.
+through the generic APIs; those messages appear in the conversation graph, not as a new conversation.
 
 The transcript replaces the selection/inserts at the cursor remembered before clicking Dictation. If the draft was edited
 in the meantime or no usable cursor exists, it appends to the latest originating draft instead. Nothing is sent to a

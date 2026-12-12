@@ -374,6 +374,13 @@ final class AgentRunner[R](
       )
     execute
       .provideSomeEnvironment[R](_.add[RunContext](current))
+      .tap {
+        case ExternalFunctionResult.SkillsLoaded(skills) if call.functionKey == SkillsToolDefinition.ReadSkill =>
+          ZIO.foreachDiscard(current.loadedSkills.filter(skills.contains)) { ref =>
+            ZIO.logWarning(s"readSkill reloaded a skill already present in the current context: ${ref.value}")
+          }
+        case _ => ZIO.unit
+      }
       .fold(
         error => toolMessage(functionCall, ExternalFunctionResult(toolErrorOutput(error)), selected),
         output => toolMessage(functionCall, output, selected)

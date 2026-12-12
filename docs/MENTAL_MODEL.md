@@ -193,7 +193,7 @@ not live service acceptance.
   than the current pointer; `newMessages` is execution audit, not the active transcript.
 - `Orchestrator.listMessages` is the global immutable object inventory, not a per-session transcript. Follow IDs and
   parent IDs to inspect original, copied and stale-output branches after writes drain, including filesystem reopen.
-  The web **All messages** and [**Conversation graph**](CONVERSATION_GRAPH.md) views use this inventory. Click a graph
+  The web [**Conversation graph**](CONVERSATION_GRAPH.md) view uses this inventory. Click a graph
   node (or select a search result) to inspect ID, parent, author and payload. Shared ancestors
   appear once, without a depth cutoff. Distinct session nodes point to published heads, including shared heads and
   empty sessions. Outside highlighted ancestry does not mean discarded; this is not an unpublished-head selector.

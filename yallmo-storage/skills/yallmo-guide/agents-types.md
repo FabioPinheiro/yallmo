@@ -106,3 +106,4 @@ keeps bounded/redacted failure evidence.
 - Native adapters currently select protocol integrations; their names do not make a persona/profile a different program.
 - `ProviderFreeAgentProgram` adapts Echo text replies into final decisions and denies direct tool invocations.
 - `AgentRunner` owns tool execution and limits; orchestration owns conversation persistence.
+- Successful `readSkill` calls warn when an exact main/section reference is already present in the current `RunContext`. Reads still return their contents normally. Only references are logged; failed reads do not emit duplicate-read warnings, and the runner retains no cross-context loaded-skill cache.

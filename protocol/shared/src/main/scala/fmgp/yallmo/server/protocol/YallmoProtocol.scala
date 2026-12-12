@@ -1,11 +1,7 @@
 package fmgp.yallmo.server.protocol
 
-import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
-
 import fmgp.yallmo.model.{AgentId, BlobId, BlobUploadLimits, Message, MessageId, UserId}
-import fmgp.yallmo.tool.{FunctionToolDefinition, FunctionKey, ToolDefinition, ToolKey}
-
-import fmgp.yallmo.model.llm.{JsonSchema, AudioLanguage, AudioSegmentId}
+import fmgp.yallmo.model.llm.{AudioLanguage, AudioSegmentId, JsonSchema}
 import fmgp.yallmo.orchestration.{
   AgentResult,
   AgentTask,
@@ -19,7 +15,11 @@ import fmgp.yallmo.orchestration.{
   SessionMetadata,
   SessionSummary
 }
+import fmgp.yallmo.tool.{FunctionKey, FunctionToolDefinition, ToolDefinition, ToolKey}
+import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
+
 import java.time.Instant
+
 import zio.Chunk
 import zio.json.*
 import zio.json.ast.Json
@@ -51,7 +51,7 @@ object YallmoProtocol {
       blobIds: Chunk[BlobId],
       toolName: Option[FunctionKey] = None,
       executionEnvironment: Option[ScalaExecutionEnvironment] = None,
-      loadedSkills: Chunk[fmgp.yallmo.skill.SkillRef] = Chunk.empty,
+      loadedSkills: Seq[fmgp.yallmo.skill.SkillRef] = Seq.empty,
       inference: Option[fmgp.yallmo.model.InferenceMetadata] = None
   ) derives JsonCodec
 
@@ -66,7 +66,7 @@ object YallmoProtocol {
       message.blobIds,
       message.toolName,
       message.executionEnvironment,
-      message.loadedSkills,
+      message.loadedSkills.toSeq,
       message.inference
     )
 

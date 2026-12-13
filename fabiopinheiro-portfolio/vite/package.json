@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1",
-    "test": "playwright test"
+    "test": "node --test checks/backend-proxy.test.js && playwright test"
   },
   "devDependencies": {
     "vite": "7.3.7",

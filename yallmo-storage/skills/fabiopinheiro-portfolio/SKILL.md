@@ -11,7 +11,8 @@ Keep the reviewable explanation here rather than repeating it in chat or paralle
 
 - [How to Run](how-to-run.md)
 - [Architecture](architecture.md)
-- [UI layout draft](layout.md): structure, responsive behavior and chat features for review.
+- [UI layout](layout.md): agent-first interface, responsive behavior and server-selected assistant boundary.
+- [Experience evidence skill](../fabiopinheiro-portfolio-experiences/SKILL.md): separate ownership of the [project index and draft evidence](../fabiopinheiro-portfolio-experiences/README.md); not publication-approved website copy.
 
 ## Developer flow
 
@@ -29,61 +30,63 @@ Keep the reviewable explanation here rather than repeating it in chat or paralle
 
 Running Yallmo instances use startup skill snapshots. Restart to discover this skill or refresh edits, subject to configured skill availability.
 
+## Skill ownership
+
+`fabiopinheiro-portfolio` owns website development, architecture, flows and validation. `fabiopinheiro-portfolio-experiences` owns the experience evidence bank, project index and template. The former `experiences/` subtree has moved to that sibling skill, with the 15 project entries and their draft status unchanged. No experience files remain as sections of this developer skill. The move alone did not enable runtime access. The subsequent knowledge-reading configuration grants only the experience skill plus `scala-developer` and `yallmo-guide`, not this website-development skill. Draft evidence still requires factual care; skills are background references, not secrets or visitor-facing file dumps.
+
 ## Current user requirements
 
 - A personal portfolio website for Fábio Pinheiro.
+- **Latest direction: agent-first conversational portfolio.** The user wants a different portfolio that looks like an agent chatbot at first glance. This supersedes the conventional portfolio-first page plan; the conversation is the primary interface, not a secondary demo. The conversational UI is implemented. A dedicated portfolio agent is now configured; live remote activation/inference remains unverified.
 - Initially part of the Yallmo repository, later moved to a separate project.
 - **Only `fabiopinheiro-portfolio` remains.** Remove `fabiopinheiro-server`; Vite serves the webpage for now.
 - Module/directory and npm name: `fabiopinheiro-portfolio`; sbt project ID: `fabiopinheiroPortfolio`. The original Scala package `fmgp.yallmo.fabiopinheiro.web` is intentionally unchanged.
 - Make the build similar to `web-harness`.
 - Automatically authenticate with username **`fabiopinheiro_portfolio`** and password **`nopassword`**; hardcoding these in the webpage is explicitly allowed.
-- Minimal chat UI: an editable message text box and Send button, with sent/received conversation history above it. Use one-third of the screen width, horizontally centered. Continue sending to **`Echo`** over authenticated RPC.
+- Keep an editable message text box, Send button and history above the composer. The agent-first draft gives chat the dominant desktop panel alongside compact identity/context, rather than the old centered one-third column. Use the authenticated handshake's **`defaultAgentId`** as recipient, validated against `configuredAgentIds`. Do not hardcode an agent name or fall back to Echo/the first configured agent.
 - Use Vite development port **5173** for now. It is shared with the web harness; only one can use it at a time.
+- The upstream backend remains **https://yallmo.fabiopinheiro.com** / **wss://yallmo.fabiopinheiro.com/rpc**. The browser now uses same-origin `/auth/*` and `/rpc`; Vite proxies local development to that fixed HTTPS domain, never to the old localhost backend.
+- When disconnected, lock the input/suggestions, show the exact placeholder **“Backend https://yallmo.fabiopinheiro.com not connected.”**, and replace **Send** with **Retry connection** in the composer. Remove the verbose visible backend error and redundant disconnected status line. Keep drafts and never replay prompts on retry.
+- Remove public draft/preview/development labels and explanatory development notices. Keep the connection state/action and a concise AI-assistant disclosure.
+- Configure a dedicated Yallmo `ChatGPTAgent` with **`gpt-6.1-sol`**, set it as `users.fabiopinheiro_portfolio.defaultAgentId`, and remove unnecessary tools. The initial tool-less setup is superseded: allow only `skills`, paired `readSkill`/`searchSkills`, and `fabiopinheiro-portfolio-experiences`, `scala-developer`, `yallmo-guide`. Keep no agent filesystem or command/execution tools. Use relevant skill facts to answer naturally and ask useful follow-ups, without displaying skill files or lookup narration. Skills are not secret; file dumps are outside the portfolio goal. Yallmo is user-confirmed as Fábio's latest public project and the backend powering this assistant.
 - Keep this skill up to date as the website's reviewable architecture and behavior record.
 
 ## Review map
 
-- [Quick sandbox startup](hot-to-run.md): existing terminal commands and mapped host URL.
+- [Startup](how-to-run.md): existing terminal commands; development URL is port 5173 (sandbox host mapping may use 15173).
 
 - [Architecture and flows](architecture.md): dependencies, authentication/RPC sequence, lifecycle and extraction considerations.
 - [Preview and validation](preview-and-validation.md): startup commands, expected output and verification evidence.
 
-## Current output — minimal Echo chat
+## Current output — agent-first visual draft
 
-A plain English-language page, not a finished CV:
+A conversational interface in the existing application: compact Fábio profile, dominant **Portfolio agent** chat, warm neutral/green styling, and four editable suggested questions. The subtitle is **“Fábio Pinheiro · Conversational portfolio”**, and the footer says **“You’re chatting with an AI assistant about Fábio’s work. Ask for clarification whenever you need it.”** Public draft/preview badges, the development notice and draft-status footer are removed. There is no conventional long CV page and no fabricated portfolio response.
 
-1. Heading **Fábio Pinheiro**, subtitle **Chat with Echo**.
-2. A scrollable **Conversation history** above the composer. Initially: **Your conversation will appear here.**
-3. A visible **Message** label, single-line editable input and **Send** button. Enter submits through the native form (no custom key handler).
-4. On Send, append the submitted text as **You**, clear the input, disable Send until completion and announce **Waiting for Echo…**. The user can type the next draft meanwhile.
-5. On success, append the actual reply as **Echo**, announce **Echo replied.**, and enable Send. Repeated sends preserve ordered history and scroll to new messages.
-6. On failure, retain history and any next draft; show the actionable error below the composer and enable an explicit new send. Never fabricate a reply or retry automatically. An unknown delivery outcome does not prove backend work was cancelled.
+Mount authenticates/initializes a live connection to the fixed remote domain before enabling the composer; no prompt or conversation is created by that check. The initial connect deadline is 15 seconds. The socket remains open between turns; close/error/offline locks the composer. Explicit Retry connection reconciles saved history before enabling sends. Suggestions fill/focus Message without submitting. Native Send/Enter, pending/unconfirmed messages, session ancestry and the 30-second send/restore deadline remain. Unsent drafts survive connection retries; unknown authoring outcomes are never replayed.
 
-**User-directed layout:** the chat column occupies one-third of desktop width and is horizontally centered; history is above the input.
-**Implemented developer choices, not yet visually approved:** white page, restrained gray/blue message bubbles, You aligned right/Echo left, 55vh scrollable history. Below 60rem viewport width, expand to a readable centered column with 1rem side gutters (maximum 32rem).
+`PortfolioPage.scala` owns the static profile/welcome shell; `App.scala` owns chat state/lifecycle; `PortfolioConversation.scala` owns auth/session transport. The browser does not import the raw evidence bank or know the recipient's name/model. `PortfolioConversation` uses the authenticated `initialize.defaultAgentId`, requiring it to exist in the advertised configured-agent catalog before unlocking. Assistant sender labels come from saved message agent IDs. The detailed visible behavior, source boundaries and mobile layout live in [layout.md](layout.md); evidence is in [preview and validation](preview-and-validation.md).
 
-History is page-local, not a backend conversation session or a history read. Reload clears it and sends nothing. Each submitted message independently authenticates, initializes RPC and invokes Echo once. Empty/whitespace-only messages do not contact the backend. No login form, Markdown/HTML rendering, persistence or automatic greeting.
-The browser tab is **Fábio Pinheiro · Portfolio**. Without JavaScript, an explicit preview limitation notice is displayed; no RPC runs.
+The tab remains **Fábio Pinheiro · Portfolio**. Without JavaScript, the page says **“Enable JavaScript to use this conversational portfolio.”** No new dependencies or test application were created. Existing `yallmo.yaml` now defines `agents.portfolio` (`ChatGPTAgent`, provider `sbx-openai`, model `gpt-6.1-sol`, low thinking, read-only skill capabilities, no filesystem) and sets the portfolio user's default to it. Its prompt includes curated background and directs on-demand skill reading, not eager injection of every note. It identifies Yallmo as the latest public project and the backend powering the assistant. The budget permits 10 turns / 8 actions / 120 seconds; lookup results and assistant Commentary do not render as conversation bubbles. Only user messages and non-commentary assistant answers render, while the full saved head remains intact for continuation. Agent/config snapshots require a server restart to activate; no remote restart or live model call was performed.
 
 ## Decisions and constraints
 
 | Status | Decision / consequence |
 | --- | --- |
 | User-directed change | The separate website server, routes, tests and packaging task are removed. There is no website HTTP process on port 8081. |
-| User-directed approach | Vite serves the page. It proxies `/auth` and `/rpc` to the existing Yallmo server on port 8080, matching web-harness transport conventions. |
+| User-directed change | Vite serves assets and proxies same-origin auth/RPC to the fixed HTTPS domain. Exact incoming Origin checks precede HTTP/WS forwarding; TLS and cookie/CSRF protections remain unchanged. No arbitrary target or old localhost backend fallback is allowed. |
 | Implemented developer choice | Reuse `protocolJS` and its domain/codecs, not the web-harness application. Scala.js/Laminar, ES-module linking and explicit Vite bundling follow the harness build. |
-| Implemented developer choice | Use one independent `agents.invoke` per submitted message, not a session-aware conversation or managed tool loop. UI history does not become model context; no event subscription or history read is necessary. |
+| Preserved session behavior | Use session-backed `turn.submit`, session state and saved-history reads; no independent `agents.invoke`. The conversation URL survives reload and no authoring request is automatically replayed. |
 | Implemented developer choice | Authenticate over HTTP before opening WebSocket; RPC `initialize` is a handshake, **not password authentication**. Select the owned website actor returned by the server, not a spoofed user ID. |
-| Implemented developer choice | One 15-second overall deadline per send; close resources on success, failure, timeout or unmount. No reconnect/replay; accepted work may persist after a lost reply. |
+| Connection lifecycle | One 15-second open/auth/initialize deadline and 30 seconds per send/restore. Successful requests retain the live socket; failure/timeout/unmount closes it. Explicit retry only, no authoring replay. |
 | Preserved existing configuration | Vite uses `host: true` for Docker/network access and `strictPort: true` on 5173. The test runner uses a separate loopback-only port, 5189. |
 
 ## Demo credentials and account scope — important
 
 These credentials are deliberately public, not a secret. They remain protected by the server's normal cookie authentication and same-origin/CSRF checks; no authentication bypass was added.
-**The existing server treats an authenticated user as an operator, not an Echo-only account.** This minimal page only invokes Echo, but its source code is not an authorization restriction. Do not expose this shared account against a sensitive/public Yallmo server without a separately designed permission policy.
+**The existing server treats an authenticated user as an operator, not a portfolio-only account.** The agent has only skill-reading tools, but that does not restrict this login's other RPC/operator permissions or access to other configured agents. The website selecting its default is not an authorization restriction. Do not expose this shared account against a sensitive/public Yallmo server without a separately designed permission policy.
 
-Login sets the existing HttpOnly session cookie. The browser does not store passwords/tokens in localStorage. Cookies are shared by host, not port: automatic login can replace the web harness login on that host. Closing the probe closes its socket, **not** the HTTP login session; it does not log the shared account out.
-The user called the renamed identity an agent; in the current configuration, `fabiopinheiro_portfolio` is the login account under `users`, while `Echo` remains the recipient under `agents`. The server returns its owned website actor as `web-user-fabiopinheiro_portfolio`. The repository already contains `users.fabiopinheiro_portfolio` and `agents.Echo` configuration. This change does not edit that configuration or create a new backend account.
+Login uses same-origin fetch credentials and the existing HttpOnly session cookie; WebSocket cookies are browser-managed. The browser does not store passwords/tokens in localStorage. Cookies are shared by host, not port: automatic login can replace another login on that backend host. The repository backend has no CORS, enforces same-origin requests and uses SameSite=Strict; the development proxy keeps browser requests same-origin and validates HTTP/WS origins before normalizing the upstream Origin. The Node HTTPS agent honors the operator's egress proxy settings (Node 24.5+), without granting blocked network access. Production must expose equivalent same-origin routes. No CORS, CSRF or cookie protection was weakened. Closing the probe closes its socket, **not** the HTTP login session; it does not log the shared account out.
+`fabiopinheiro_portfolio` remains the existing login account under `users`; its backend-configured `defaultAgentId` now points to the new `portfolio` recipient under `agents`. Echo remains available independently but is not a website fallback. The server still returns the owned actor `web-user-fabiopinheiro_portfolio`; recipient and acting identity remain distinct. The browser never hardcodes `portfolio`.
 
 ## Superseded foundation
 
@@ -91,14 +94,18 @@ The initial two-module standalone static host and its `/healthz`, asset-serving 
 
 ## Open decisions — not implemented
 
-- CV audience, content, structure, visual direction and languages.
-- Public hosting, account permissions, TLS and credentials policy before any launch.
+- Visual acceptance of the [agent-first draft](layout.md), profile wording and languages.
+- Restart/deploy the updated backend configuration and verify the live model/default-agent handshake. Verify the newly enabled skill-reading flow and factual answer quality; configuring access does not prove a live model used the skills. Visitor authorization, privacy, source references and public hosting still need explicit design.
+- Confirm dates, attribution, public evidence, confidentiality and publishable metrics from the experience bank before release.
+- Public hosting, account permissions, TLS and credentials policy before any launch. Direct cross-origin access is not used. Vite needs outbound permission to the domain on 443; the user reports connectivity is working, but no new live skill-backed inference was performed.
 - Static/prerendered versus client-rendered CV, including search visibility and no-JavaScript content.
 - Contact links, downloadable CV, projects or writing.
 - What an eventual extracted project uses for the Yallmo protocol dependency and backend hosting.
 
 ## Acceptance status
 
-- Vite-only module, authenticated Echo sends and minimal chat: implemented; current verification evidence is in [preview and validation](preview-and-validation.md).
-- Architecture and flows: available for user review.
-- CV content, visual design and rendered-output acceptance: **not yet reviewed or approved**.
+- Vite-only module, authenticated saved Echo conversations, agent-first visual draft and connection-gated composer: implemented; verification evidence is in [preview and validation](preview-and-validation.md).
+- Fixed remote HTTPS/WSS endpoints and simplified disconnected copy/action are implemented and covered by synthetic tests. A successful live remote connection is **not verified**.
+- Earlier portfolio-first proposal: superseded by the user’s agent-first clarification.
+- Dedicated knowledge-reading `gpt-6.1-sol` agent and per-user default selection: **configured and covered by tests**. Skill files/lookups/Commentary are excluded from rendered visitor chat, without deleting saved context. Remote server restart/activation, provider credentials and live model answers: **not verified**.
+- Public content and rendered-output acceptance: **pending user review**. A running preview and screenshots are provided, not a claim of visual approval.

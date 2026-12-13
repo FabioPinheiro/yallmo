@@ -78,7 +78,7 @@ keeps bounded/redacted failure evidence.
 - Implemented in `core/shared/src/main/scala/fmgp/yallmo/orchestration/NativeFunctionAgent.scala`.
 - Prepares native input from conversation payloads and effective instructions, tools and skill metadata.
 - Calls a bound agent adapter with the selected model and generation settings.
-- Converts returned function calls into requested runner actions, or non-blank assistant text into a final answer.
+- Rejects truncated or filtered output before executing actions. Otherwise, function calls become runner actions; without calls, only nonblank assistant text outside `Commentary` contributes to `AgentDecision.FinalAnswer`. A phase alone does not stop the loop.
 - Retains the complete native response as one ordered `AgentTurn.output` sequence, including interleaved assistant text, reasoning continuations and calls; stored messages and subsequent model history keep that order. Existing histories are not rewritten.
 - The first generated/stored message owns optional inference metadata once; other response messages and function results have none.
 - The runner validates output/action correspondence before execution, materializes only decision-only calls, and enforces authorization and budgets. Single-message invocation remains a final-answer contract.

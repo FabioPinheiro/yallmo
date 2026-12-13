@@ -1,11 +1,36 @@
-# Test for the 
+# Portfolio test requests
 
+Do not create a new test Portfolio application without explicit user approval. The visual draft changes the existing app and narrowly updates its existing synthetic E2E suite; no separate test application is introduced.
 
-## Request list:
-
-List here the features that needs to be tested and a short description on how it should be tested and what is the acceptance criteria.
-Name all the request/features like $-1, $-2, ... We may have multiple tests for one feature
+## Request list
 
 - $-1 Portfolio browser title — User-approved correction to the existing conversation E2E test: on desktop and mobile, the page title must be exactly `Fábio Pinheiro · Portfolio`.
+- $-2 Experience/publication boundaries — Before connecting a portfolio-aware agent, review the knowledge subset against approved experience files. Accept when voluntary/experimental work is distinguished and raw private notes, unresolved placeholders, unapproved metrics and invented contact details cannot become public answers. A tool-less portfolio agent is now configured with a conservative curated prompt, but full evidence ingestion/source retrieval and live model verification remain unimplemented.
+- $-3 Agent-first responsive layout — Update the existing geometry assertions for the user’s clarified direction: the chat fills its column, is larger than the profile on desktop and is centered on mobile. Check no horizontal overflow, readable controls and a visible composer on representative desktop/mobile screens. Review a running preview; successful compilation is not visual acceptance. This supersedes the earlier one-third-width assertions and proposed long-CV section checks.
+- $-4 Saved conversation regression — Run the existing synthetic auth/session suite against the actual app. Accept when native submission, cookie reuse, session creation/continuation, saved-history restore, pending/error handling and no-JavaScript behavior remain. Do not write live backend smoke-test conversations for this visual draft.
+- $-5 Suggested questions and AI disclosure — Extend the existing main E2E scenario to verify the concise AI-assistant footer and that selecting a suggested question fills/focuses Message without auth or RPC. Verify the keyboard skip link focuses Message without overwriting the saved conversation URL. No fabricated portfolio messages or automatic greeting.
 
-## implemented test
+- $-6 Connection-gated composer and fixed remote backend — Extend the existing suite (not a new application) to cover startup authentication/validated handshake without session creation, locked input/suggestions while connecting or disconnected, connection timeout/rejected auth/missing capability, live socket loss and browser offline, retained drafts, explicit retry, and read-only reconciliation before resuming after an unknown turn outcome. The user's refined offline UI must use exactly `Backend https://yallmo.fabiopinheiro.com not connected.` as the placeholder and replace Send with an enabled `Retry connection` in the same composer. Assert the verbose error block is absent and the redundant status line is empty; connected mode returns to Send. Assert HTTPS auth and WSS RPC use `yallmo.fabiopinheiro.com`, never a localhost backend. Reconnect must never replay a prompt or silently replace a missing session. Mock cross-origin HTTP responses explicitly; do not weaken the real backend's same-origin/cookie policy or send live test prompts.
+
+- $-7 Public copy cleanup — Update the existing desktop/mobile scenario to assert no public draft/preview wording or `.draft-badge`/`.preview-notice`, while retaining the concise AI-assistant footer. The no-JavaScript page must say exactly `Enable JavaScript to use this conversational portfolio.` Keep connection-gating and session regression coverage unchanged; no new application is created.
+
+- $-8 Server-selected default recipient — Mock arbitrary `initialize.defaultAgentId` values, with an unused agent first in the catalog, and assert every turn targets the announced default. Missing defaults, defaults outside `configuredAgentIds` or a missing catalog must lock messaging without creating a session; never fall back to Echo or the first entry. Saved assistant author labels must use actual message agent IDs.
+- $-9 Knowledge-reading portfolio agent configuration — Supersedes the initial tool-less fixture. In the existing `ConfigFileSuite`, validate a portfolio user's default pointing to a `ChatGPTAgent` with `gpt-6.1-sol`, only the `skills` tool group and paired `readSkill`/`searchSkills` functions, and exactly `fabiopinheiro-portfolio-experiences`, `scala-developer` and `yallmo-guide`. Keep no filesystem, low thinking, sequential calls and bounded budget (10 turns, 8 actions, 120 seconds). No model/network call is needed; do not broaden operator-account permissions.
+
+- $-10 Same-origin remote development proxy — Existing browser checks must use same-origin `/auth/*` and `/rpc`, without mocked CORS permission. Add focused Node checks for the fixed HTTPS domain, TLS validation, preserved cookie flags, exact Origin/port checks, opaque/foreign/missing privileged-origin rejection, and conditional HTTP/WS Origin normalization. Add an existing-suite request check proving a foreign login Origin gets local 403 before upstream contact. Do not change backend CORS/cookie/CSRF policy or use a permissive proxy. These are checks of the existing app/proxy, not a new test Portfolio application.
+
+- $-11 Separate experience skill — For the user-requested move to `fabiopinheiro-portfolio-experiences`, verify the 15 project entries, index and template are preserved byte-for-byte; the old subtree is absent; the new skill has valid name/description metadata; and all local links in the new skill and affected portfolio documentation resolve. Run the existing skill-service suite. Do not create a test Portfolio application, enable agent permissions, publish evidence or restart the backend as part of this move.
+
+- $-12 Knowledge-backed answers, not skill display — Update the existing synthetic browser suite with saved assistant Commentary, skill tool calls/results, context, reasoning and system messages followed by a final answer. Accept when only visitor messages and non-commentary assistant answers appear, on submission and reload; full saved context/head remains usable for the next turn, without replay. Legacy assistant messages without phase still render. Prompt/skill guidance must request relevant evidence-backed answers and useful follow-ups, not file dumps, lookup narration or claims that skills are secret. Yallmo is user-confirmed as Fábio's latest public project and the backend powering the portfolio. No separate test application or live paid inference is needed.
+
+## Implementation/verification
+
+- $-1 remains covered by the existing desktop/mobile conversation scenario.
+- $-3 and $-5 are narrow updates to `vite/e2e/foundation.spec.js`, not a new suite/application.
+- $-4 uses the existing synthetic backend; no real user conversation or live account is accessed by those checks.
+- $-6, $-7 and $-8 are implemented in the same suite: **48 desktop/mobile checks passed**. Mock CORS responses permit synthetic browser verification without changing the real server's security policy or accessing the live domain.
+- $-9 now verifies the restricted skill-reader configuration: existing configuration suite **18 tests passed**, with synthetic credentials and no provider call.
+- $-11 verified: all 17 moved files (15 entries, index and template) preserved byte-for-byte, new metadata/size limits checked, old subtree absent, and 47 local links resolved. Existing `FileSkillServiceSuite`: **18 tests passed**. Subsequent skill-guidance edits are separate from that unchanged-content move.
+- Current run results and browser-preview evidence are recorded in [preview and validation](preview-and-validation.md).
+
+- $-10 and $-12 verified: **7 Node proxy tests and 52 desktop/mobile browser tests passed**. The new existing-suite scenario proves lookup/commentary hiding across send/reload/continuation while all internal messages remain saved. Build, scoped formatting/check and production bundle passed. Live model adherence to conversational instructions remains a separate runtime check.

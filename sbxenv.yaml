@@ -70,9 +70,12 @@ sandboxOptions:
   pullPolicy: always
   writableEnvFiles: false
 
-# This is for the yallmo-sherpa-onnx (running on the host)
 lifecycle:
   postCreate:
+   # Speech recognition service running on the host.
     - name: Allow host port 6006 (yallmo-sherpa-onnx)
       command: sbx policy allow network --sandbox "$SBX_SANDBOX_NAME" localhost:6006
+   # Portfolio backend: HTTPS authentication and WSS chat.
+    - name: Allow Yallmo portfolio backend
+      command: sbx policy allow network --sandbox "$SBX_SANDBOX_NAME" yallmo.fabiopinheiro.com:443
 

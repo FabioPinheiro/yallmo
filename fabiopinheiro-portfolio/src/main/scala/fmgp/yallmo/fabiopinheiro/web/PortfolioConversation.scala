@@ -1,6 +1,6 @@
 package fmgp.yallmo.fabiopinheiro.web
 
-import fmgp.yallmo.model.{AgentId, MessageId, UserId}
+import fmgp.yallmo.model.{MessageId, UserId}
 import fmgp.yallmo.orchestration.{AgentTask, SessionId}
 import fmgp.yallmo.server.jsonrpc.JsonRpc
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
@@ -19,13 +19,28 @@ private[web] final case class SavedConversation(
     failure: Option[String] = None
 )
 
-/** One authenticated exchange to restore or advance a saved conversation. Never retries an authoring request. A fresh
-  * exchange per send avoids holding idle sockets; the backend session, not this connection, owns history.
+/** The fixed backend is reached through same-origin routes. Vite proxies local development to the HTTPS domain;
+  * production must expose equivalent routes on the site's origin. Never send browser cookies across origins.
   */
-private[web] final class PortfolioConversation(id: SessionId)(using ExecutionContext) {
+private[web] object PortfolioBackend {
+  val origin = "https://yallmo.fabiopinheiro.com"
+  val sessionPath = "/auth/session"
+  val loginPath = "/auth/login"
+  def rpc: String = {
+    val scheme = if dom.window.location.protocol == "https:" then "wss:" else "ws:"
+    s"$scheme//${dom.window.location.host}/rpc"
+  }
+}
+
+/** One authenticated connection for the mounted chat. Readiness requires a validated RPC handshake; session history
+  * remains backend-owned. Failed connections require an explicit reconnect and never replay authoring requests.
+  */
+private[web] final class PortfolioConversation(id: SessionId, disconnected: Throwable => Unit)(using ExecutionContext) {
   private val abort = new dom.AbortController()
   private val opened = Promise[Unit]()
-  private val completed = Promise[SavedConversation]()
+  private val initialized = Promise[Initialize.Result]()
+  private var completed = Option.empty[Promise[SavedConversation]]
+  private var started = false
   private var socket = Option.empty[dom.WebSocket]
   private var pending = Option.empty[(String, Promise[Json])]
   private var timer = Option.empty[SetTimeoutHandle]
@@ -39,9 +54,11 @@ private[web] final class PortfolioConversation(id: SessionId)(using ExecutionCon
   /** New allocates only on first Send; Existing checks the last confirmed head before appending. */
   def submit(prompt: String, previous: Option[SessionState]): Future[SavedConversation] = exchange { info =>
     val actor = info.identity.websiteAgent.getOrElse(throw new RuntimeException("Website actor is unavailable."))
+    val recipient =
+      info.defaultAgentId.getOrElse(throw new RuntimeException("The portfolio account has no default agent."))
     val params = TurnSubmit.Params(
       previous.fold[TurnSubmit.Target](TurnSubmit.Target.New(Some(id)))(_ => TurnSubmit.Target.Existing(id)),
-      AgentId("Echo"),
+      recipient,
       AgentTask(prompt),
       actor,
       expectedHead = previous.flatMap(_.head)
@@ -57,14 +74,15 @@ private[web] final class PortfolioConversation(id: SessionId)(using ExecutionCon
 
   def close(): Unit = terminate(new RuntimeException("Conversation connection closed."))
 
-  private def exchange(work: Initialize.Result => Future[SavedConversation]): Future[SavedConversation] = {
-    // One overall deadline includes history hydration; unknown execution is never automatically replayed.
-    timer = Some(setTimeout(30000) {
-      terminate(
-        new RuntimeException(
-          "Conversation request timed out. Work may already be saved; reload to read the session. Nothing was retried."
-        )
-      )
+  def isConnected: Boolean = !retired && initialized.isCompleted && socket.exists(_.readyState == dom.WebSocket.OPEN)
+
+  /** Authenticate and validate the live socket without creating a session or submitting a message. */
+  def open(): Future[Unit] = {
+    if retired then return Future.failed(new RuntimeException("Backend connection is closed."))
+    if started then return initialized.future.map(_ => ())
+    started = true
+    timer = Some(setTimeout(15000) {
+      terminate(new RuntimeException("Backend connection timed out. Check network access and try again."))
     })
     val options = new dom.RequestInit {
       method = dom.HttpMethod.POST
@@ -81,7 +99,7 @@ private[web] final class PortfolioConversation(id: SessionId)(using ExecutionCon
       text.fromJson[Map[String, String]].toOption.flatMap(_.get("username")).contains("fabiopinheiro_portfolio")
     // Reuse the cookie rather than re-login on every turn/refresh (login is rate-limited and revokes older cookies).
     val authenticated = dom
-      .fetch("/auth/session", sessionOptions)
+      .fetch(PortfolioBackend.sessionPath, sessionOptions)
       .toFuture
       .flatMap { response =>
         if response.ok then response.text().toFuture.map(isPortfolio)
@@ -91,7 +109,7 @@ private[web] final class PortfolioConversation(id: SessionId)(using ExecutionCon
       .flatMap { valid =>
         if valid then Future.unit
         else
-          dom.fetch("/auth/login", options).toFuture.flatMap { response =>
+          dom.fetch(PortfolioBackend.loginPath, options).toFuture.flatMap { response =>
             if !response.ok then
               Future.failed(new RuntimeException("Sign in failed. Check the portfolio account and reload."))
             else
@@ -112,26 +130,53 @@ private[web] final class PortfolioConversation(id: SessionId)(using ExecutionCon
           !Set(TurnSubmit.method, SessionsState.method, MessagesAncestors.method, MessagesRead.method).subsetOf(
             info.methods.toSet
           ) ||
-          !info.configuredAgentIds.exists(_.contains(AgentId("Echo")))
+          !info.defaultAgentId.exists(recipient => info.configuredAgentIds.exists(_.contains(recipient)))
         then
           Future.failed(
             new RuntimeException(
-              "The server must authenticate the portfolio website actor and provide Echo and conversation methods."
+              "The server must authenticate the portfolio website actor and provide a configured defaultAgentId and conversation methods."
             )
           )
-        else work(info)
+        else Future.successful(info)
       }
-    operation.onComplete { outcome =>
-      val _ = completed.tryComplete(outcome)
-      close()
+    operation.onComplete {
+      case Success(info) if !retired =>
+        clearDeadline()
+        val _ = initialized.trySuccess(info)
+      case Failure(error) => terminate(error)
+      case _              => ()
     }
-    completed.future
+    initialized.future.map(_ => ())
+  }
+
+  private def exchange(work: Initialize.Result => Future[SavedConversation]): Future[SavedConversation] = {
+    if retired || !initialized.isCompleted then return Future.failed(new RuntimeException("Backend is not connected."))
+    if completed.nonEmpty then
+      return Future.failed(new RuntimeException("A conversation request is already in progress."))
+    val result = Promise[SavedConversation]()
+    completed = Some(result)
+    // Includes history hydration. Unknown execution must be reconciled, never replayed.
+    timer = Some(setTimeout(30000) {
+      terminate(
+        new RuntimeException(
+          "Conversation request timed out. Work may already be saved. Reconnect to read history; nothing was retried."
+        )
+      )
+    })
+    initialized.future.flatMap(work).onComplete {
+      case Success(saved) if !retired =>
+        clearDeadline()
+        completed = None
+        val _ = result.trySuccess(saved)
+      case Failure(error) => terminate(error)
+      case _              => ()
+    }
+    result.future
   }
 
   private def connect(): Future[Unit] = {
     if retired then return Future.failed(new RuntimeException("Conversation connection retired."))
-    val scheme = if dom.window.location.protocol == "https:" then "wss:" else "ws:"
-    val ws = new dom.WebSocket(s"$scheme//${dom.window.location.host}/rpc")
+    val ws = new dom.WebSocket(PortfolioBackend.rpc)
     socket = Some(ws)
     ws.onopen = _ => { val _ = opened.trySuccess(()) }
     ws.onmessage = event => {
@@ -272,19 +317,30 @@ private[web] final class PortfolioConversation(id: SessionId)(using ExecutionCon
     }
   }
 
-  private def terminate(error: Throwable): Unit = {
-    retired = true
-    val _ = completed.tryFailure(error)
-    val _ = opened.tryFailure(error)
-    pending.foreach { case (_, promise) => val _ = promise.tryFailure(error) }
-    pending = None
+  private def clearDeadline(): Unit = {
     timer.foreach(clearTimeout)
     timer = None
-    abort.abort()
-    socket.foreach { ws =>
-      ws.onopen = null; ws.onmessage = null; ws.onerror = null; ws.onclose = null
-      ws.close()
+  }
+
+  private def terminate(error: Throwable): Unit = {
+    if !retired then {
+      retired = true
+      completed.foreach { promise =>
+        val _ = promise.tryFailure(error)
+      }
+      completed = None
+      val _ = initialized.tryFailure(error)
+      val _ = opened.tryFailure(error)
+      pending.foreach { case (_, promise) => val _ = promise.tryFailure(error) }
+      pending = None
+      clearDeadline()
+      abort.abort()
+      socket.foreach { ws =>
+        ws.onopen = null; ws.onmessage = null; ws.onerror = null; ws.onclose = null
+        ws.close()
+      }
+      socket = None
+      disconnected(error)
     }
-    socket = None
   }
 }

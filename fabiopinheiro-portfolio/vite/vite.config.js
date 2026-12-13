@@ -1,8 +1,10 @@
 import { fileURLToPath, URL } from "node:url";
 import { defineConfig } from "vite";
+import { backendGuardPlugin, backendProxy } from "./backend-proxy.js";
 
 // sbt compiles Scala; Vite consumes the linked output, never invoking sbt itself.
 export default defineConfig(({ command }) => ({
+  plugins: [backendGuardPlugin()],
   cacheDir: fileURLToPath(new URL("../target/vite/cache", import.meta.url)),
   resolve: {
     alias: {
@@ -21,15 +23,10 @@ export default defineConfig(({ command }) => ({
     port: 5173,
     strictPort: true,
     fs: { allow: [fileURLToPath(new URL("..", import.meta.url))] },
-    // Preserve browser Host/Origin so Yallmo's same-origin checks still apply.
+    // Browser stays same-origin. The fixed upstream remains the user-selected HTTPS domain.
     proxy: {
-      "/auth": { target: "http://127.0.0.1:8080", changeOrigin: false },
-      "/rpc": {
-        target: "ws://127.0.0.1:8080",
-        ws: true,
-        changeOrigin: false,
-        rewriteWsOrigin: false,
-      },
+      "/auth": backendProxy(),
+      "/rpc": backendProxy(true),
     },
   },
 }));

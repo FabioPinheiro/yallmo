@@ -11,7 +11,7 @@ AI context-flow patterns are reusable ways to decide what information reaches an
 - [x] Fork
   - [x] By the way (Claude Code `/btw`)
   - [ ] Edit and resubmit
-- [ ] Regenerate
+- [x] Regenerate
 - [ ] Steer message vs Follow-up queue
 - [ ] Context injection
   - (Skill injection when JIT conditions are met)
@@ -124,6 +124,10 @@ See type 'TurnLoopId'
 
 
 ### Regenerate
+
+In Yallmo Chat, **Regenerate** calls the selected agent in a new session sharing the original history through the user prompt, inclusive. The source session and its later replies stay intact. `GenerationStart` finds the prompt from the selected answer’s ancestry. Chat and the server use the same turn-boundary check: the answer must end a user turn (ignoring trailing reasoning) and cannot be `Commentary`. An older reply without a phase can qualify by position, without modifying its stored value. The server validates the full prompt and tool exchanges before execution.
+
+**Retry** after a known failure and **Continue** on an eligible saved conversation call the selected agent at the current head instead. Neither appends the prompt again. Completed tool results remain in context; the agent can choose new actions. Neither operation rolls back external effects. Both modes use [`turn.generate`](../../../server/PROTOCOL.md#manual-generation-from-saved-history), not `turn.submit` or an automatic retry.
 
 ```text
 Same starting context ─┬─> Model A ─┬─> Completion A

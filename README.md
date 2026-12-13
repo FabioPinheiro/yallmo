@@ -1,6 +1,6 @@
 # Yallmo
 
-**Yallmo** - *Yet Another Large Language Module Orchestrator* is an experimental Scala 3 and ZIO project for exploring the building blocks of LLM-agent applications.
+**Yallmo** - *Yet Another Large Language Module Orchestrator* is mine experimental Scala 3 for exploring the building blocks of LLM-agent applications.
 
 **The future of AI is local!**
 I have zero doubt about it! Primarily because of the importance and power of sovereignty.

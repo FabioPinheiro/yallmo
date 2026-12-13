@@ -54,7 +54,7 @@ Explore before choosing a fix:
 ## Provider timeout handling
 
 - [x] Report Astra/OpenAI Codex request timeouts to the frontend separately from agent run timeouts, without replaying the turn.
-- [ ] Implement the **Regenerate Context Flow Pattern**, with an explicit button and possibly an automatic retry scheduler. Retry behavior still needs review.
+- [x] Implement the [Regenerate Context Flow Pattern](yallmo-storage/skills/yallmo-guide/context-flow-patterns.md#regenerate) in Chat. Retry/Continue uses the current session; Regenerate opens a new one. Both allow another agent. No automatic retries.
 
 Original timeout report (before typed provider failures):
 

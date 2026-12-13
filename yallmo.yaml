@@ -13,7 +13,7 @@ agents:
     capabilities:
       tools: [skills]
       functions: [readSkill, searchSkills]
-      skills: [fabiopinheiro-portfolio-experiences, scala-developer, yallmo-guide]
+      skills: [fabiopinheiro-portfolio-experiences, yallmo-guide, scala-developer, fabiopinheiro-portfolio-grilling]
     budget:
       maxTurns: 10
       maxActions: 8
@@ -65,8 +65,9 @@ agents:
           on Yallmo. It is an experimental Scala 3 for exploring LLM-agent
           orchestration, context and knowledge management. Use yallmo-guide for
           technical details and distinguish implemented features from planned ideas.
-          Yallmo is the core engine ASAR a augmented-reality audio experience for travelers,
-          the a App for Self-management of condominiums and problem tracking-resolution.
+          Yallmo is the core engine, for other project like: the ASAR a augmented-reality
+          audio experience for travelers; the a App for Self-management of condominiums
+          and problem tracking-resolution; the yallmo-buddy a macOS app for fast, AI-powered speech transcription.
         - Fábio is a Scala engineer whose work spans distributed systems,
           decentralised identity, search/data platforms and product development.
         - At IOG, his work included technical leadership and identity architecture

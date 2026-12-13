@@ -13,6 +13,7 @@ Keep the reviewable explanation here rather than repeating it in chat or paralle
 - [Architecture](architecture.md)
 - [UI layout](layout.md): agent-first interface, responsive behavior and server-selected assistant boundary.
 - [Experience evidence skill](../fabiopinheiro-portfolio-experiences/SKILL.md): separate ownership of the [project index and draft evidence](../fabiopinheiro-portfolio-experiences/README.md); not publication-approved website copy.
+- [Portfolio grilling](../fabiopinheiro-portfolio-grilling/SKILL.md): maintainer interview workflow that uses evidence gaps and available `portfolio` conversations to improve confirmed experience notes.
 
 ## Developer flow
 
@@ -33,6 +34,10 @@ Running Yallmo instances use startup skill snapshots. Restart to discover this s
 ## Skill ownership
 
 `fabiopinheiro-portfolio` owns website development, architecture, flows and validation. `fabiopinheiro-portfolio-experiences` owns the experience evidence bank, project index and template. The former `experiences/` subtree has moved to that sibling skill, with the 15 project entries and their draft status unchanged. No experience files remain as sections of this developer skill. The move alone did not enable runtime access. The subsequent knowledge-reading configuration grants only the experience skill plus `scala-developer` and `yallmo-guide`, not this website-development skill. Draft evidence still requires factual care; skills are background references, not secrets or visitor-facing file dumps.
+
+### Experience improvement workflow
+
+`fabiopinheiro-portfolio-grilling` is a separate maintainer-facing skill, not a new public agent. When invoked with authorized history access or an export, it reviews accessible conversations involving the exact `portfolio` agent, records coverage and prioritized evidence gaps, grills Fábio in dependent rounds, and updates experience entries after confirmation. Visitor questions indicate demand, not facts about Fábio; assistant claims are not verification. The workflow preserves source conversations, avoids copying visitor personal data into experience files, and does not infer unique visitors from the shared login. Its instructions do not supply a history-reader integration, editing permission, scheduling or runtime grants. Creating the skill does not run a review/interview or change `agents.portfolio`.
 
 ## Current user requirements
 

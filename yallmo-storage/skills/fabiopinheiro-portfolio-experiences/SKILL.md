@@ -58,6 +58,7 @@ Ask a focused follow-up when it helps clarify the visitor's interests. Answer st
 
 ## Related skill and runtime availability
 
+- [Portfolio grilling](../fabiopinheiro-portfolio-grilling/SKILL.md): maintainer interviews informed by evidence gaps and available visitor conversations; confirmed answers improve these entries. It is not the public agent's conversation mode.
 - [Portfolio website development](../fabiopinheiro-portfolio/SKILL.md): the review surface for the website's implementation and behaviour, not the owner of these experience files.
 - Yallmo discovers skills from its storage at startup and caches their supporting Markdown sections. Restart or redeploy to discover the new skill and retire the old section paths.
 - Creating this skill does not enable it for any agent. Skill/tool allowlists and public-account permissions remain separate configuration decisions.

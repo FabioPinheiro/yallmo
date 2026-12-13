@@ -10,3 +10,7 @@ One file represents one **project, product, programme, or distinct engagement**â
 4. Only promote evidence into `CV-ready bullets` or `Cover-letter angle` after reviewing it for accuracy.
 5. For an employer with several products, create one file per product, e.g. `IOG/lace-identity-wallet.md` and `IOG/another-project.md`.
 
+## TODO
+
+- Stock Investing experience (Investing since 2019) and more Recently training experience.
+

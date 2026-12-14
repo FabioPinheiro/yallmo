@@ -103,7 +103,7 @@ trivy image \
 
 ## Development sandbox (experimental)
 
-The sandbox adds Bash, Metals, Bloop, Pi, `pi-subagents`, `pi-ssh-remote`, Playwright/MCP,
+The sandbox adds Bash, Metals (including standalone `metals-mcp`), Bloop, Pi, `pi-subagents`, `pi-ssh-remote`, Playwright/MCP,
 `gh`, `vim` and `htop`. It uses the **published** `fmgp/yallmo:latest`, not your local build.
 The Pi mixin explicitly provisions Node/npm from the official `node:latest` image and
 refreshes npm before installing Pi and Playwright, so it also supports published
@@ -123,6 +123,12 @@ The environment composes a workload and optional mixin kits:
   environment when omitting this kit.
 - `kit-zsh/` — optional mixin: Zsh configuration and separate private persistent Bash/Zsh histories.
 - `kit-docker/` — optional mixin: sandbox-local Docker Engine, Buildx and Compose; see below.
+- [`kit-mcpfs/`](yallmo-sandbox/kit-mcpfs/README.md) — optional mixin: OpenAI MCPFS,
+  FUSE 3 and runtime dependencies; requires working runtime FUSE access. SBX
+  v0.56.0 does not recognize upstream `fuse@1`; see the compatibility notes.
+  Mount trusted MCP servers manually; no server or credentials are configured.
+  With `kit-yallmo`, use `mcpfs-metals WORKSPACE MOUNTPOINT` to expose Metals tools
+  over stdio; see the kit README for build import, discovery and unmounting.
 - [`kit-git/`](yallmo-sandbox/kit-git/README.md) — optional mixin: Git preferences,
   GnuPG for commit-signature verification, and optional host-provided commit
   identity through `git-identity@1` (local SBX

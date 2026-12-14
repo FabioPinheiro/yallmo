@@ -1,0 +1,19 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: MCPFS filesystem bridge for MCP servers
+dockerfile: ./kit.dockerfile
+args:
+  image:
+    # Use the same image/digest as the workload for native library compatibility.
+    default: docker.io/fmgp/yallmo:latest
+    buildArg: YALLMO_IMAGE
+  mcpfs_revision:
+    # Pinned upstream snapshot; only full Git commit IDs are accepted.
+    default: 48b359f59fb58b7d679594d42dadaa205fd2e62c
+    buildArg: MCPFS_REVISION
+# capabilities:
+#   # Device access and mount permission must be provisioned by SBX, not a hook.
+#   # This is independent of privileged@1; require a runtime supporting fuse@1.
+#   - type: com.docker.sandbox/fuse@1
+#     description: Allow agent-owned FUSE mounts of explicitly selected MCP servers

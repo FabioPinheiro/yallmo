@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+usage() {
+  cat <<'HELP'
+Usage: mcpfs-metals WORKSPACE MOUNTPOINT
+
+Start standalone Metals MCP over stdio and expose it in a foreground MCPFS mount.
+Both directories must exist; MOUNTPOINT must be empty and outside WORKSPACE.
+Use a sandbox-local mountpoint, not a host-shared workspace.
+Unmount from another terminal: fusermount3 -u -- MOUNTPOINT
+Requires metals-mcp (kit-yallmo), mcpfs-fusefs (kit-mcpfs), and SBX fuse@1 approval.
+Build import, compilation, tests and refactorings can execute code or change files.
+HELP
+}
+if [[ $# == 1 && ( "$1" == --help || "$1" == -h ) ]]; then usage; exit 0; fi
+if [[ $# != 2 ]]; then usage >&2; exit 2; fi
+for tool in metals-mcp mcpfs-fusefs; do
+  command -v "$tool" >/dev/null || { printf 'Missing required command: %s\n' "$tool" >&2; exit 1; }
+done
+if [[ ! -r /etc/mtab ]]; then
+  echo 'Missing/unreadable /etc/mtab: fusermount3 cannot safely unmount. Rebuild the MCPFS kit or ask an administrator to restore /etc/mtab -> /proc/self/mounts.' >&2
+  exit 1
+fi
+workspace="$(realpath -e -- "$1")"
+mountpoint="$(realpath -e -- "$2")"
+[[ -d "$workspace" && -d "$mountpoint" ]] || { echo 'Workspace and mountpoint must be directories.' >&2; exit 1; }
+# Keep virtual files out of the source tree (and do not hide the source tree).
+if [[ "$workspace" == / || "$mountpoint" == / || "$mountpoint" == "$workspace" ||
+      "$mountpoint" == "$workspace/"* || "$workspace" == "$mountpoint/"* ]]; then
+  echo 'Workspace and mountpoint must be separate, non-nested directories.' >&2; exit 1
+fi
+if mountpoint -q -- "$mountpoint"; then
+  echo 'Mountpoint is already mounted; unmount explicitly first.' >&2; exit 1
+fi
+first_entry="$(find "$mountpoint" -mindepth 1 -maxdepth 1 -print -quit)"
+if [[ -n "$first_entry" ]]; then
+  echo 'Mountpoint must be empty.' >&2; exit 1
+fi
+# Remain in the foreground. MCPFS owns the stdio child and its shutdown.
+exec mcpfs-fusefs mount stdio:// "$mountpoint" -- \
+  metals-mcp --workspace "$workspace" --transport stdio

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Also works with published base images whose generic wrapper predates metals-mcp.
+source /usr/local/libexec/coursier-env.sh || exit 1
+# The server owns stdout in stdio mode: do not print launcher status there.
+exec /usr/share/coursier/bin/metals-mcp "$@"

@@ -6,11 +6,12 @@ RUN HOME=/root XDG_CACHE_HOME=/usr/share/coursier/bootstrap/xdg \
     COURSIER_CACHE=/usr/share/coursier/bootstrap/cache \
     COURSIER_ARCHIVE_CACHE=/usr/share/coursier/bootstrap/arc \
     COURSIER_JVM_CACHE=/usr/share/coursier/bootstrap/jvm \
-    /usr/share/coursier/cs install --dir /usr/share/coursier/bin --jvm system metals bloop \
+    /usr/share/coursier/cs install --dir /usr/share/coursier/bin --jvm system metals bloop metals-mcp \
     && for tool in metals bloop; do \
          ln -sf /usr/local/libexec/coursier-tool.sh "/usr/local/bin/$tool"; \
        done \
     && chmod -R a+rX,go-w /usr/share/coursier
+COPY --chmod=755 metals-mcp /usr/local/bin/metals-mcp
 COPY --chmod=755 service/control.py /opt/yallmo-service/control.py
 COPY service/supervisord.conf /opt/yallmo-service/supervisord.conf
 RUN apt-get update \
@@ -34,6 +35,7 @@ WORKDIR /home/agent/workspace
 # Fresh agent steps initialize private caches via BASH_ENV, not root's build environment.
 RUN test "$(id -u)" = 1000 && test "$HOME" = /home/agent
 RUN metals --version
+RUN metals-mcp --help
 # --help does not start a Bloop server.
 RUN bloop --help
 ENTRYPOINT ["/usr/local/bin/yallmo-sandbox-shell"]

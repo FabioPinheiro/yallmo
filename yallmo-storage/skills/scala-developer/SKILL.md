@@ -28,3 +28,8 @@ Rules:
 - If Scala changed, run scalafmt after validation; avoid silently accepting broad unrelated formatter rewrites.
 
 Output: be concise, show file paths, explain important type/API choices, and include validation results or why validation was skipped.
+
+For compiler-aware code exploration through mounted shell tools, use
+[`metals-mcpfs`](../metals-mcpfs/SKILL.md). It covers setup, build/index readiness,
+source/docs queries, timeout limits and cleanup; availability alone does not prove
+full semantic navigation is working.

@@ -1,7 +1,8 @@
 package fmgp.yallmo.webharness
 
-import fmgp.yallmo.model.{AgentId, MessageId}
+import fmgp.yallmo.model.{AgentId, AssistantPhase, MessageId}
 import fmgp.yallmo.orchestration.{
+  EventOrigin,
   EventSession as PublishedSession,
   SessionId,
   SessionInfo,
@@ -79,6 +80,87 @@ final class ConversationGraphModelSuite extends FunSuite {
     def flush(): Unit = while callbacks.nonEmpty do callbacks.dequeue().run()
     def start(): Feed = { model.refresh(); feeds.last }
     def ids: Set[MessageId] = model.state.now().snapshot.get.messages.map(_.id).toSet
+  }
+
+  test("Graph generation follows complete confirmed paths, not detached siblings, previews or stale connections") {
+    val h = new Harness
+    val answer = last.copy(role = "assistant", phase = Some(AssistantPhase.FinalAnswer), content = None)
+    val next = first.copy(id = MessageId.sha256("next"), parentId = Some(answer.id))
+    val other = answer.copy(id = MessageId.sha256("other"))
+    val source = session("source", next, 1).copy(messageCount = 3, canContinue = true)
+    val feed = h.start()
+    val messages = List(first, answer, next, other)
+    val sessions = List(source, source.copy(id = SessionId.unsafe("broken"), messageCount = 2))
+    feed.onPage(EventsSubscribe.Result("sub", "stream", "nonce", 10L, messages, sessions, Chunk.empty))
+    assert(h.model.generationActions(answer.id).isEmpty)
+    feed.baseline(messages, sessions)
+    h.flush()
+    assertEquals(
+      h.model.generationActions(answer.id),
+      List(
+        ChatGeneration(source.id, next.id, TurnGenerate.Mode.Regenerate(answer.id), Some(answer.agentId))
+      )
+    )
+    assert(h.model.generationActions(first.id).isEmpty)
+    assert(h.model.generationActions(other.id).isEmpty)
+    h.model.setLive(false)
+    assertEquals(
+      h.model.generationActions(next.id),
+      List(ChatGeneration(source.id, next.id, TurnGenerate.Mode.Continue, None))
+    )
+    h.model.acceptSessionHead(SessionState(source.id, Nil, 2, Some(answer.id)))
+    assert(h.model.generationActions(next.id).isEmpty)
+    assertEquals(h.model.generationActions(answer.id).map(_.head), List(answer.id))
+    h.version += 1
+    assert(h.model.generationActions(answer.id).isEmpty)
+  }
+
+  test("Graph Continue uses the authoritative head flag and excludes pending, errored and incomplete sources") {
+    val h = new Harness
+    val head = session("z", last, 1).copy(canContinue = true)
+    val pending = head.copy(id = SessionId.unsafe("busy"))
+    val pendingAnswer = last.copy(id = MessageId.sha256("pending"), role = "assistant", parentId = Some(last.id))
+    val feed = h.start()
+    feed.baseline(
+      List(first, last),
+      List(
+        head,
+        head.copy(id = SessionId.unsafe("a")),
+        session("not-eligible", last, 1),
+        pending,
+        head.copy(id = SessionId.unsafe("errored"), error = Some("unavailable")),
+        head.copy(id = SessionId.unsafe("incomplete"), head = Some(pendingAnswer.id), messageCount = 3)
+      ),
+      List(EventPending("turn", List(pendingAnswer), Some(EventOrigin(pending.id))))
+    )
+    h.flush()
+    assertEquals(h.model.generationActions(last.id).map(_.source.value), List("a", "z"))
+    assert(h.model.generationActions(pendingAnswer.id).isEmpty)
+    feed.event(11, EventChange.Uncertain("turn"))
+    assert(h.model.generationActions(last.id).isEmpty)
+    h.feeds.last.result.failure(new RuntimeException("disconnected"))
+    h.flush()
+    assert(h.model.generationActions(last.id).isEmpty)
+  }
+
+  test("Graph Regenerate excludes commentary, blank prompts and nonterminal assistant segments") {
+    val h = new Harness
+    val comment = last.copy(role = "assistant", phase = Some(AssistantPhase.Commentary))
+    val answer = comment.copy(id = MessageId.sha256("answer"), phase = None)
+    val tool = first.copy(id = MessageId.sha256("call"), parentId = Some(answer.id), role = "tool_call")
+    val blank = first.copy(id = MessageId.sha256("blank"), content = Some(" "))
+    val invalid = answer.copy(id = MessageId.sha256("invalid"), parentId = Some(blank.id))
+    h.start()
+      .baseline(
+        List(first, comment, answer, tool, blank, invalid),
+        List(
+          session("comment", comment, 1),
+          session("tool", tool, 1).copy(messageCount = 3),
+          session("blank", invalid, 1)
+        )
+      )
+    h.flush()
+    List(comment, answer, tool, invalid).foreach(m => assert(h.model.generationActions(m.id).isEmpty))
   }
 
   test("an acknowledged head move updates the graph and summaries even while Live is paused") {

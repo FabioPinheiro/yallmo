@@ -238,7 +238,7 @@ final class ServerSubmissionSuite extends FunSuite {
             Chunk(human, UserId.websiteAgent(UserId(AgentId.value(human).stripPrefix("user-"))))
           )
         )
-        assertEquals(info.get.methods.size, 34)
+        assertEquals(info.get.methods.size, 35)
         assertEquals(info.get.configuredAgentIds, Some(Chunk(first, second)))
         assertEquals(count, 1)
         assertEquals(stored.messages.map(_.agentId), Chunk(human, first))
@@ -251,6 +251,261 @@ final class ServerSubmissionSuite extends FunSuite {
         assert(!outcome.toJson.contains("newMessages"))
         assert(!outcome.toJson.contains("\"messages\""))
         assertEquals(SessionState.from(reloaded), success.session)
+      }
+    })
+  }
+
+  test("unnamed submissions allocate distinct bare UUID session IDs") {
+    run(ZIO.scoped {
+      for {
+        app <- application(_ => ZIO.succeed(answer))
+        firstTurn <- app.submit(human, TurnSubmit.Target.New(None), first, "first")
+        secondTurn <- app.submit(human, TurnSubmit.Target.New(None), first, "second")
+      } yield {
+        val firstId = firstTurn.asInstanceOf[TurnOutcome.Succeeded].session.id.value
+        val secondId = secondTurn.asInstanceOf[TurnOutcome.Succeeded].session.id.value
+        assertNotEquals(firstId, secondId)
+        for id <- List(firstId, secondId) do assertEquals(java.util.UUID.fromString(id).toString, id)
+      }
+    })
+  }
+
+  test(
+    "turn.generate over WebSocket forks a historical prompt despite a stale observed head, with the selected agent and paged result"
+  ) {
+    run(ZIO.scoped {
+      val token = "00000000-0000-0000-0000-000000000011"
+      val large = "x" * (300 * 1024)
+      for {
+        calls <- Ref.make(0)
+        app <- application(_ =>
+          calls.updateAndGet(_ + 1).map {
+            case 3 =>
+              Response
+                .text(s"""{"choices":[{"message":{"role":"assistant","content":"$large"},"finish_reason":"stop"}]}""")
+            case _ => answer
+          }
+        )
+        port <- TestWebSession.start(app)
+        client <- TestWebSession.connect(s"ws://127.0.0.1:$port/rpc", userId = Some(UserId("local-human")))
+        source = SessionId.unsafe("historical")
+        _ <- client.submitTurn(TurnSubmit.Target.New(Some(source)), first, AgentTask("original"), human)
+        _ <- client.submitTurn(TurnSubmit.Target.Existing(source), first, AgentTask("later"), human)
+        before <- client.loadSession(source)
+        selected = before.messages(1)
+        request = TurnGenerate.Params(
+          source,
+          TurnGenerate.Mode.Regenerate(selected.id),
+          selected.id,
+          second,
+          human,
+          Some(token)
+        )
+        generated <- client.generateTurn(request)
+        destination = generated.asInstanceOf[GenerationOutcome.Succeeded]
+        fork <- client.loadSession(destination.session.id)
+        recovered <- client.recoverTurn(token)
+        after <- client.loadSession(source)
+        count <- calls.get
+      } yield {
+        assertEquals(selected.phase, None)
+        assertNotEquals(fork.id, source)
+        assertEquals(java.util.UUID.fromString(fork.id.value).toString, fork.id.value)
+        assertEquals(fork.info.flatMap(_.title), Some(s"regenerate-${MessageId.value(selected.id)}"))
+        assertEquals(destination.result.text, large)
+        assertEquals(destination.session, SessionState.from(fork))
+        assertEquals(fork.messages.init, before.messages.take(1))
+        assertEquals(fork.messages.last.agentId, second)
+        assertEquals(fork.messages.last.phase, None)
+        assertEquals(recovered, TurnRecover.Result.Succeeded(Some(fork.id)))
+        assertEquals(after, before)
+        assertEquals(count, 3)
+      }
+    })
+  }
+
+  test("truncated native inference keeps only the saved prompt for an explicit Continue") {
+    run(ZIO.scoped {
+      val source = SessionId.unsafe("truncated")
+      for {
+        calls <- Ref.make(0)
+        app <- application(_ =>
+          calls.updateAndGet(_ + 1).map {
+            case 1 =>
+              Response
+                .text("""{"choices":[{"message":{"content":"partial private output"},"finish_reason":"length"}]}""")
+            case _ => answer
+          }
+        )
+        outcome <- app.submit(human, TurnSubmit.Target.New(Some(source)), first, "original")
+        saved <- app.application.master.loadSession(source)
+        before <- calls.get
+        continued <- app.generate(source, TurnGenerate.Mode.Continue, saved.messages.last.id, second)
+        after <- app.application.master.loadSession(source)
+        count <- calls.get
+      } yield {
+        assert(outcome.isInstanceOf[TurnOutcome.Failed])
+        assert(!outcome.toJson.contains("partial private output"))
+        assertEquals(before, 1)
+        assertEquals(saved.messages.map(_.payload), Seq(MessagePayload.User("original")))
+        assert(SessionState.from(saved).canContinue)
+        assert(continued.isInstanceOf[GenerationOutcome.Succeeded])
+        assertEquals(after.messages.init, saved.messages)
+        assertEquals(after.messages.last.payload, MessagePayload.Assistant("answer"))
+        assertEquals(count, 2)
+      }
+    })
+  }
+
+  test("unconfigured regeneration is rejected without a destination and releases admission without replay") {
+    run(ZIO.scoped {
+      val owner = UserId("local-human")
+      val token = "00000000-0000-0000-0000-000000000013"
+      for {
+        calls <- Ref.make(0)
+        app <- application(_ => calls.update(_ + 1).as(answer))
+        source = SessionId.unsafe("generate-missing-agent")
+        _ <- app.submit(human, TurnSubmit.Target.New(Some(source)), first, "original")
+        master = app.application.master
+        before <- master.loadSession(source)
+        head = before.messages.last.id
+        mode = TurnGenerate.Mode.Regenerate(head)
+        rejected <- app.generate(source, mode, head, AgentId("not-configured"), Some(owner -> token)).either
+        status <- app.recoverTurn(owner, token)
+        inventory <- master.listSessions
+        rejectedCalls <- calls.get
+        duplicate <- app.generate(source, mode, head, second, Some(owner -> token)).either
+        generated <- app.generate(source, mode, head, second)
+        destination = generated.asInstanceOf[GenerationOutcome.Succeeded].session
+        fork <- master.loadSession(destination.id)
+        after <- master.loadSession(source)
+        count <- calls.get
+      } yield {
+        assertEquals(
+          rejected,
+          Left(JsonRpc.Error(ErrorCode.Rejected, "Invalid author or assistant configuration"))
+        )
+        assertEquals(status, TurnRecover.Result.Failed())
+        assertEquals(inventory.map(_.id), Chunk(source))
+        assertEquals(rejectedCalls, 1)
+        assertEquals(duplicate.left.toOption.map(_.code), Some(ErrorCode.Conflict))
+        assertNotEquals(fork.id, source)
+        assertEquals(fork.messages.init, before.messages.init)
+        assertEquals(fork.messages.last.agentId, second)
+        assertEquals(after, before)
+        assertEquals(count, 2)
+      }
+    })
+  }
+
+  test("regeneration rejects an active original execution before forking, then succeeds after it finishes") {
+    run(ZIO.scoped {
+      val source = SessionId.unsafe("original-still-running")
+      for {
+        calls <- Ref.make(0)
+        entered <- Promise.make[Nothing, Unit]
+        release <- Promise.make[Nothing, Unit]
+        _ <- ZIO.addFinalizer(release.succeed(()).unit)
+        app <- application(_ =>
+          calls.updateAndGet(_ + 1).flatMap {
+            case 2 => entered.succeed(()) *> release.await.as(answer)
+            case _ => ZIO.succeed(answer)
+          }
+        )
+        _ <- app.submit(human, TurnSubmit.Target.New(Some(source)), first, "original")
+        original <- app.application.master.loadSession(source)
+        observedHead = original.messages.last.id
+        active <- app.submit(human, TurnSubmit.Target.Existing(source), first, "still running").forkScoped
+        _ <- entered.await
+        busy <- app.generate(source, TurnGenerate.Mode.Regenerate(observedHead), observedHead, second).either
+        inventory <- app.application.master.listSessions
+        during <- calls.get
+        _ <- release.succeed(())
+        _ <- active.join
+        generated <- app.generate(source, TurnGenerate.Mode.Regenerate(observedHead), observedHead, second)
+        destination = generated.asInstanceOf[GenerationOutcome.Succeeded].session.id
+        fork <- app.application.master.loadSession(destination)
+        after <- app.application.master.loadSession(source)
+        count <- calls.get
+      } yield {
+        assertEquals(busy.left.toOption.map(_.code), Some(ErrorCode.Busy))
+        assertEquals(inventory.map(_.id), Chunk(source))
+        assertEquals(during, 2)
+        assertNotEquals(destination, source)
+        assertEquals(fork.messages.init, original.messages.take(1))
+        assertEquals(after.messages.take(2), original.messages)
+        assertEquals(count, 3)
+      }
+    })
+  }
+
+  test(
+    "failed regeneration keeps both sessions busy through disconnect; owner recovers the destination and continues once"
+  ) {
+    run(ZIO.scoped {
+      val owner = UserId("local-human")
+      val token = "00000000-0000-0000-0000-000000000012"
+      for {
+        calls <- Ref.make(0)
+        entered <- Promise.make[Nothing, Unit]
+        release <- Promise.make[Nothing, Unit]
+        app <- application(_ =>
+          calls.updateAndGet(_ + 1).flatMap {
+            case 2 =>
+              entered.succeed(()) *> release.await.as(Response.text("PRIVATE").status(Status.InternalServerError))
+            case _ => ZIO.succeed(answer)
+          }
+        )
+        source = SessionId.unsafe("retry-original")
+        _ <- app.submit(human, TurnSubmit.Target.New(Some(source)), first, "keep once")
+        master = app.application.master
+        before <- master.loadSession(source)
+        head = before.messages.last.id
+        request = TurnGenerate.Params(source, TurnGenerate.Mode.Regenerate(head), head, second, human, Some(token))
+        rpc = new OrchestratorRpc(app)
+        connection <- rpc.openAuthenticatedConnection(owner)
+        _ <- initializeUpload(rpc, connection, None)
+        wait <- rpc.handle(JsonRpc.Request(Json.Str("generate"), TurnGenerate.method, request).toJson, connection).fork
+        _ <- entered.await
+        _ <- rpc.disconnect(connection)
+        _ <- wait.interrupt
+        inventory <- master.listSessions
+        destination = inventory.find(_.id != source).get.id
+        duplicate <- app.generate(source, request.mode, head, second, Some(owner -> token)).either
+        busySource <- app.generate(source, request.mode, head, second).either
+        busyTarget <- app.submit(human, TurnSubmit.Target.Existing(destination), first, "must not append").either
+        observer <- rpc.openAuthenticatedConnection(owner)
+        _ <- ZIO.addFinalizer(rpc.disconnect(observer))
+        _ <- initializeUpload(rpc, observer, None)
+        move = SessionsMoveHead.Params(source, Some(head), before.messages.head.id)
+        busyMove <- rpc.handle(JsonRpc.Request(Json.Str("move"), SessionsMoveHead.method, move).toJson, observer)
+        running <- app.recoverTurn(owner, token)
+        _ <- release.succeed(())
+        status <- (ZIO.yieldNow *> app.recoverTurn(owner, token))
+          .repeatUntil(!_.isInstanceOf[TurnRecover.Result.Running])
+        hidden <- app.recoverTurn(UserId("other"), token)
+        retained <- master.loadSession(destination)
+        retry = TurnGenerate.Params(destination, TurnGenerate.Mode.Continue, retained.messages.last.id, first, human)
+        reply <- rpc.handle(JsonRpc.Request(Json.Str("retry"), TurnGenerate.method, retry).toJson, observer)
+        outcome = decode[JsonRpc.Success[GenerationOutcome]](reply.get).result
+        completed <- master.loadSession(destination)
+        after <- master.loadSession(source)
+        count <- calls.get
+      } yield {
+        assertEquals(duplicate.left.toOption.map(_.code), Some(ErrorCode.Conflict))
+        assertEquals(busySource.left.toOption.map(_.code), Some(ErrorCode.Busy))
+        assertEquals(busyTarget.left.toOption.map(_.code), Some(ErrorCode.Busy))
+        assertEquals(decode[JsonRpc.Failure](busyMove.get).error.code, ErrorCode.Busy)
+        assertEquals(running, TurnRecover.Result.Running())
+        assertEquals(status, TurnRecover.Result.Failed(Some(destination)))
+        assertEquals(hidden, TurnRecover.Result.Unknown())
+        assertEquals(retained.messages, before.messages.init)
+        assert(SessionState.from(retained).canContinue)
+        assertEquals(outcome.asInstanceOf[GenerationOutcome.Succeeded].session, SessionState.from(completed))
+        assertEquals(completed.messages.init, retained.messages)
+        assertEquals(completed.messages.last.agentId, first)
+        assertEquals(after, before)
+        assertEquals(count, 3)
       }
     })
   }
@@ -741,9 +996,10 @@ final class ServerSubmissionSuite extends FunSuite {
       } yield {
         val info = decode[JsonRpc.Success[Initialize.Result]](response.get).result
         assertEquals(
-          info.methods.takeRight(15),
+          info.methods.takeRight(16),
           List(
             TurnSubmit.method,
+            TurnGenerate.method,
             TurnRecover.method,
             SessionsRename.method,
             SessionsArchive.method,
@@ -792,6 +1048,17 @@ final class ServerSubmissionSuite extends FunSuite {
         _ <- release.succeed(())
         outcome <- wait.join
         before <- app.application.master.loadSession(session.id)
+        generated <- client
+          .generateTurn(
+            TurnGenerate.Params(
+              before.id,
+              TurnGenerate.Mode.Regenerate(before.messages.last.id),
+              before.messages.last.id,
+              second,
+              human
+            )
+          )
+          .withClock(noDeadline)
         branch <- client
           .submitBranch(
             BranchesSubmit.Params(before.messages.last.id, first, BranchesSubmit.Task("long branch"), human)
@@ -800,6 +1067,7 @@ final class ServerSubmissionSuite extends FunSuite {
         after <- app.application.master.loadSession(session.id)
       } yield {
         assert(outcome.isInstanceOf[TurnOutcome.Succeeded])
+        assert(generated.isInstanceOf[GenerationOutcome.Succeeded])
         assert(branch.isInstanceOf[BranchOutcome.Succeeded])
         assertEquals(after, before)
       }
@@ -912,9 +1180,10 @@ final class ServerSubmissionSuite extends FunSuite {
           )
         )
         assertEquals(
-          info.methods.takeRight(15),
+          info.methods.takeRight(16),
           List(
             TurnSubmit.method,
+            TurnGenerate.method,
             TurnRecover.method,
             SessionsRename.method,
             SessionsArchive.method,
@@ -1017,7 +1286,7 @@ final class ServerSubmissionSuite extends FunSuite {
         client = fakeClient(request =>
           request.body.asString.flatMap(body => seen.updateAndGet(_ :+ body)).map { requests =>
             Response.text(
-              s"""data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","encrypted_content":"private-${requests.size}","summary":[{"type":"summary_text","text":"summary"}]},{"type":"message","content":[{"type":"output_text","text":"answer"}]}]}}
+              s"""data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","encrypted_content":"private-${requests.size}","summary":[{"type":"summary_text","text":"summary"}]},{"type":"message","phase":"commentary","content":[{"type":"output_text","text":"working"}]},{"type":"message","phase":"final_answer","content":[{"type":"output_text","text":"answer"}]}]}}
 
 """
             )
@@ -1080,8 +1349,35 @@ final class ServerSubmissionSuite extends FunSuite {
           .provideSomeLayer[Scope](ZLayer.succeed(client) ++ tools)
         result <- restarted
           .submit(human, TurnSubmit.Target.Existing(session.id), first, "unknown after restart")
-        requests <- seen.get
         stored <- restarted.application.master.loadSession(session.id)
+        latestAnswer = stored.messages.reverseIterator.find(_.payload.isInstanceOf[MessagePayload.Assistant]).get
+        regenerated <- restarted.generate(
+          session.id,
+          TurnGenerate.Mode.Regenerate(latestAnswer.id),
+          stored.messages.last.id,
+          first
+        )
+        forkId = regenerated.asInstanceOf[GenerationOutcome.Succeeded].session.id
+        same <- restarted.application.master
+          .append(forkId, human, Chunk(MessagePayload.User("same after regeneration")))
+        _ <- restarted.generate(forkId, TurnGenerate.Mode.Continue, same.messages.last.id, first)
+        switched <- restarted.application.master
+          .append(forkId, human, Chunk(MessagePayload.User("switch while continuing")))
+        continued <- restarted.generate(forkId, TurnGenerate.Mode.Continue, switched.messages.last.id, second)
+        rpc = new OrchestratorRpc(restarted)
+        connection <- rpc.openAuthenticatedConnection(UserId("local-human"))
+        _ <- ZIO.addFinalizer(rpc.disconnect(connection))
+        _ <- initializeUpload(rpc, connection, None)
+        move = SessionsMoveHead.Params(
+          forkId,
+          continued.asInstanceOf[GenerationOutcome.Succeeded].session.head,
+          stored.messages.last.id
+        )
+        moved <- rpc.handle(JsonRpc.Request(Json.Str("move"), SessionsMoveHead.method, move).toJson, connection)
+        imported <- restarted.application.master.append(forkId, human, Chunk(MessagePayload.User("after head move")))
+        _ <- restarted.generate(forkId, TurnGenerate.Mode.Continue, imported.messages.last.id, second)
+        original <- restarted.application.master.loadSession(session.id)
+        requests <- seen.get
         inventory <- restarted.application.master.listMessages
       } yield {
         assertEquals(
@@ -1093,6 +1389,17 @@ final class ServerSubmissionSuite extends FunSuite {
         def reasoning(body: String) =
           ujson.read(body)("input").arr.toVector.flatMap(item => item.obj.get("encrypted_content").map(_.str))
         assert(result.isInstanceOf[TurnOutcome.Succeeded])
+        assertEquals(result.asInstanceOf[TurnOutcome.Succeeded].result.text, "answer")
+        assertEquals(
+          stored.messages.takeRight(2).map(_.payload),
+          Seq(
+            MessagePayload.Assistant("working", Some(AssistantPhase.Commentary)),
+            MessagePayload.Assistant("answer", Some(AssistantPhase.FinalAnswer))
+          )
+        )
+        def phases(body: String) = ujson.read(body)("input").arr.toVector.flatMap(_.obj.get("phase").map(_.str))
+        assertEquals(phases(requests(1)), Vector("commentary", "final_answer"))
+        assertEquals(phases(requests(8)), phases(requests(7))) // Regeneration retains the original prompt's prefix.
         assertEquals(
           requests.map(reasoning),
           Vector(
@@ -1103,7 +1410,11 @@ final class ServerSubmissionSuite extends FunSuite {
             Vector("private-after-rebase"),
             Vector.empty,
             Vector.empty,
-            Vector.empty
+            Vector.empty,
+            Vector.empty, // Regenerate never inherits the source's private continuations.
+            Vector("private-9"), // Only the destination's new continuation survives a same-agent Continue.
+            Vector.empty, // Switched agent.
+            Vector.empty // Moving the head imported an unrelated continuation, even though the agent didn't change.
           )
         )
         assert(requests.forall(body => ujson.read(body).obj.get("tools").forall(_.arr.isEmpty)))
@@ -1111,6 +1422,9 @@ final class ServerSubmissionSuite extends FunSuite {
         assert(!diagnostic.toJson.contains("private-1"))
         assert(!diagnostic.toJson.contains("fake-refresh"))
         assert(!diagnostic.toJson.contains("header."))
+        assertEquals(decode[JsonRpc.Success[SessionState]](moved.get).result.head, Some(stored.messages.last.id))
+        assertEquals(original, stored)
+        assert(!regenerated.toJson.contains("private-"))
         assertEquals(stored.messages.count(_.payload.isInstanceOf[MessagePayload.Reasoning]), 6)
         assertEquals(stored.messages.count(_.payload.isInstanceOf[MessagePayload.User]), 5)
         assert(!SessionSnapshot.from(stored).toJson.contains("private-"))
@@ -2300,6 +2614,7 @@ final class ServerSubmissionSuite extends FunSuite {
           turn <- app.submit(human, TurnSubmit.Target.Existing(session.id), first, "keep once")
           before <- app.application.master.loadSession(session.id)
           parent = before.messages.last.id
+          generated <- app.generate(session.id, TurnGenerate.Mode.Continue, parent, first)
           branch <- app.submitBranch(human, parent, first, "branch once")
           after <- app.application.master.loadSession(session.id)
           inventory <- app.application.master.listMessages
@@ -2309,6 +2624,9 @@ final class ServerSubmissionSuite extends FunSuite {
           val failedBranch = branch.asInstanceOf[BranchOutcome.Failed]
           assertEquals(failedTurn.acceptance, PromptAcceptance.Accepted)
           assertEquals(failedTurn.error.code, expectedCode)
+          val failedGeneration = generated.asInstanceOf[GenerationOutcome.Failed]
+          assertEquals(failedGeneration.session, Some(SessionState.from(before)))
+          assertEquals(failedGeneration.error.code, expectedCode)
           assertEquals(failedTurn.session.map(_.head), Some(Some(parent)))
           assert(failedTurn.error.message.contains("refresh session"))
           assertEquals(before.messages.map(_.payload), Chunk(MessagePayload.User("keep once")))
@@ -2321,8 +2639,8 @@ final class ServerSubmissionSuite extends FunSuite {
           assertEquals(failedBranch.promptId, failedBranch.head)
           assertEquals(failedBranch.head, Some(failedBranch.newMessages.head.id))
           assertEquals(after, before)
-          assertEquals(count, 2)
-          List(turn.toJson, branch.toJson).foreach { json =>
+          assertEquals(count, 3)
+          List(turn.toJson, generated.toJson, branch.toJson).foreach { json =>
             assert(!json.contains("PRIVATE"))
             assert(!json.contains("unknown_private_code"))
             assert(json.contains("No automatic retry"))
@@ -2418,7 +2736,7 @@ final class ServerSubmissionSuite extends FunSuite {
     for {
       _ <- backend.application.registerUser(author)
       session <- backend.application.master
-        .createSession(name.getOrElse(SessionId.unsafe(s"main-${java.util.UUID.randomUUID()}")), Chunk(author))
+        .createSession(name.getOrElse(SessionId.fresh()), Chunk(author))
     } yield SessionSnapshot.from(session)
 
 }

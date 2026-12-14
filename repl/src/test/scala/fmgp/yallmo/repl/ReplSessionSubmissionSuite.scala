@@ -38,7 +38,7 @@ final class ReplSessionSubmissionSuite extends ZSuite {
     }
   }
 
-  testZ("configured submission creates a timestamped session and persists each prompt once with bound authors") {
+  testZ("configured submission creates a UUID session and persists each prompt once with bound authors") {
     for {
       master <- orchestrator
       agent = program(current => ZIO.succeed(answer(s"messages=${current.messages.size}")))
@@ -47,7 +47,7 @@ final class ReplSessionSubmissionSuite extends ZSuite {
       second <- sessions.submit(Some(first.session.id.value), "second")
       loaded <- sessions.load(first.session.id.value)
     } yield {
-      assert(first.session.id.value.matches("main-\\d{8}-\\d{6}"))
+      assertEquals(java.util.UUID.fromString(first.session.id.value).toString, first.session.id.value)
       assertEquals(second.result, AgentResult(assistantId, "messages=3"))
       assertEquals(second.newMessages, Chunk(MessagePayload.User("second"), MessagePayload.Assistant("messages=3")))
       assertEquals(loaded, second.session)

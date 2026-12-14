@@ -1,6 +1,7 @@
 package fmgp.yallmo.orchestration
 
 import java.time.Instant
+import java.util.UUID
 import zio.json.JsonCodec
 import fmgp.yallmo.model.{AgentId, Message, MessageId}
 
@@ -18,6 +19,15 @@ object SessionId {
       value,
       "session name must be one safe nonblank path segment"
     )
+
+  /** Generates a UUID identifier, optionally preceded by a safe prefix and a hyphen. Descriptive labels belong in
+    * [[SessionInfo.title]], not in the identifier.
+    */
+  def fresh(prefix: String = ""): SessionId = {
+    require(prefix.isEmpty || from(prefix).isRight, "session ID prefix must be one safe nonblank path segment")
+    val uuid = UUID.randomUUID().toString
+    if prefix.isEmpty then uuid else s"$prefix-$uuid"
+  }
 
   def unsafe(value: String): SessionId = value
 

@@ -76,7 +76,8 @@ private[openai] object OpenAiCodexTurnMapper {
         val hasToolCalls = output.exists(_.isInstanceOf[MessagePayload.ToolCall])
         AgentTurnResponse(
           output = output,
-          stopReason = stopReason(response.status, hasToolCalls),
+          stopReason =
+            if response.isIncomplete then LlmStopReason.Length else stopReason(response.status, hasToolCalls),
           responseId = response.responseId
         )
       }
@@ -85,7 +86,6 @@ private[openai] object OpenAiCodexTurnMapper {
     status.map(_.toLowerCase) match
       case Some("completed") if hasCalls => LlmStopReason.ToolUse
       case Some("completed")             => LlmStopReason.Stop
-      case Some("incomplete")            => LlmStopReason.Length
       case Some("failed")                => LlmStopReason.Unknown("failed")
       case Some(value)                   => LlmStopReason.Unknown(value)
       case None if hasCalls              => LlmStopReason.ToolUse
@@ -93,19 +93,20 @@ private[openai] object OpenAiCodexTurnMapper {
 
   private def toInputItem(item: MessagePayload): Either[String, Chunk[ujson.Value]] =
     item match
-      case _: AudioAttachment             => Left("OpenAI Codex does not support audio input")
-      case MessagePayload.User(text)      => Right(Chunk(userMessage(text)))
-      case MessagePayload.Assistant(text) =>
-        Right(
-          Chunk(
-            ujson.Obj(
-              "type" -> "message",
-              "role" -> "assistant",
-              "content" -> ujson.Arr(ujson.Obj("type" -> "output_text", "text" -> text, "annotations" -> ujson.Arr())),
-              "status" -> "completed"
-            )
-          )
+      case _: AudioAttachment                    => Left("OpenAI Codex does not support audio input")
+      case MessagePayload.User(text)             => Right(Chunk(userMessage(text)))
+      case MessagePayload.Assistant(text, phase) =>
+        val message = ujson.Obj(
+          "type" -> "message",
+          "role" -> "assistant",
+          "content" -> ujson.Arr(ujson.Obj("type" -> "output_text", "text" -> text, "annotations" -> ujson.Arr())),
+          "status" -> "completed"
         )
+        phase.foreach {
+          case AssistantPhase.Commentary  => message("phase") = "commentary"
+          case AssistantPhase.FinalAnswer => message("phase") = "final_answer"
+        }
+        Right(Chunk(message))
       case MessagePayload.Context(label, text) => Right(Chunk(userMessage(s"Context [$label]:\n$text")))
       case item: MessagePayload.RagResult      => Right(Chunk(userMessage(s"Context:\n${item.contentStr}")))
       case MessagePayload.Instructions(text)   =>
@@ -196,6 +197,8 @@ private[openai] object OpenAiCodexTurnMapper {
                   )
                 )
               )
+        case "message" if item.get("role").exists(!_.strOpt.contains("assistant")) =>
+          Left("OpenAI Codex output message has a non-assistant role")
         case "message" =>
           val text = item
             .get("content")
@@ -209,7 +212,11 @@ private[openai] object OpenAiCodexTurnMapper {
             }
             .mkString
             .trim
-          Right(Option.when(text.nonEmpty)(MessagePayload.Assistant(text)))
+          val phase = item.get("phase").flatMap(_.strOpt).collect {
+            case "commentary"   => AssistantPhase.Commentary
+            case "final_answer" => AssistantPhase.FinalAnswer
+          }
+          Right(Option.when(text.nonEmpty)(MessagePayload.Assistant(text, phase)))
         case _ => Right(None)
       }
     }

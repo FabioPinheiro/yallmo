@@ -28,7 +28,7 @@ final class OrchestratorListingSuite extends FunSuite {
           fork = SessionId.unsafe("fork")
           _ <- orchestrator.createSession(main, Chunk(author))
           shared <- orchestrator.append(main, author, Chunk(MessagePayload.User("shared")))
-          _ <- orchestrator.fork(main, fork)
+          _ <- orchestrator.fork(shared.messages.last.id, fork)
           _ <- orchestrator.append(main, author, Chunk(MessagePayload.Assistant("main branch")))
           _ <- orchestrator.append(fork, author, Chunk(MessagePayload.Assistant("other branch")))
           blobId = BlobId.fresh()

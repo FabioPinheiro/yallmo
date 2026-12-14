@@ -92,7 +92,7 @@ private[webharness] final class VoiceTransfer(rpc: VoiceTransfer.Rpc)(using Exec
               rpc.invoke(AgentsInvoke.Params(TranscriberGemma4, input, author)).onComplete {
                 case Success(message) if current =>
                   message.payload match {
-                    case MessagePayload.Assistant(text)
+                    case MessagePayload.Assistant(text, _)
                         if message.agentId == TranscriberGemma4 &&
                           message.parentId.contains(input.id) && text.trim.nonEmpty =>
                       response = Some(message)

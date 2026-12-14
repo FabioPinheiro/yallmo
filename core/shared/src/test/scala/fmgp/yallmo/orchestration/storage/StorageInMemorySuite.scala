@@ -26,7 +26,7 @@ final class StorageInMemorySuite extends ZSuite {
       replay <- storage.putMessage(message.copy(inference = None))
       replaced <- storage.putMessage(message.copy(inference = Some(metadata.copy(turnId = TurnId.fresh))))
       saved <- storage.putMessagesAndUpdateSession(session, None, Seq(message.copy(inference = None)))
-      fork <- storage.fork(session, SessionId.unsafe("fork"))
+      fork <- storage.fork(message.id, SessionId.unsafe("fork"))
       _ <- storage.compareAndSetSessionHead(session, Some(message.id), None)
       loaded <- storage.getMessage(message.id)
     } yield {
@@ -50,7 +50,7 @@ final class StorageInMemorySuite extends ZSuite {
       _ <- StorageTestMessages.persistTurn(storage, source, human, Chunk(MessagePayload.User("hello")))
       _ <- storage.addSessionAgent(source, assistant)
       saved <- StorageTestMessages.persistTurn(storage, source, assistant, Chunk(MessagePayload.Assistant("reply")))
-      forked <- storage.fork(source, target)
+      forked <- storage.fork(saved.messages.last.id, target)
       listed <- storage.listMessages
     } yield {
       assertEquals(saved.messages.map(_.agentId), Chunk(human, assistant))

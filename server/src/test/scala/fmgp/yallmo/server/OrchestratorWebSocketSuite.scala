@@ -838,7 +838,7 @@ final class OrchestratorWebSocketSuite extends FunSuite {
     })
   }
 
-  test("raw JSON-RPC requires per-connection initialization and rejects write methods") {
+  test("raw JSON-RPC requires per-connection initialization and rejects invalid params and unknown methods") {
     run(ZIO.scoped {
       for {
         backend <- live
@@ -861,8 +861,10 @@ final class OrchestratorWebSocketSuite extends FunSuite {
         observer <- fmgp.yallmo.server.TestWebSession.connect(s"ws://127.0.0.1:$port/rpc")
         unpolluted <- observer.listAgentIds
         _ <- initialize(socket)
-        _ <- socket.send("""{"jsonrpc":"2.0","id":"write","method":"sessions.create","params":{}}""")
-        write <- socket.read
+        _ <- socket.send("""{"jsonrpc":"2.0","id":"invalid","method":"sessions.create","params":{}}""")
+        invalid <- socket.read
+        _ <- socket.send("""{"jsonrpc":"2.0","id":"unknown","method":"unknown.method","params":{}}""")
+        unknown <- socket.read
         other <- raw(port)
         _ <- other.send("""{"jsonrpc":"2.0","id":"other","method":"sessions.list","params":{}}""")
         isolated <- other.read
@@ -871,7 +873,8 @@ final class OrchestratorWebSocketSuite extends FunSuite {
         assertEquals(decode[JsonRpc.Failure](collision).error.code, ErrorCode.Forbidden)
         assertEquals(decode[JsonRpc.Failure](unauthorized).error.code, ErrorCode.Unauthorized)
         assertEquals(unpolluted.toSet, Set(author) ++ TestWebSession.observerActors)
-        assertEquals(decode[JsonRpc.Failure](write).error, JsonRpc.Error.MethodNotFound)
+        assertEquals(decode[JsonRpc.Failure](invalid).error, JsonRpc.Error.InvalidParams)
+        assertEquals(decode[JsonRpc.Failure](unknown).error, JsonRpc.Error.MethodNotFound)
         assertEquals(decode[JsonRpc.Failure](isolated).error.code, ErrorCode.Unauthorized)
       }
     })

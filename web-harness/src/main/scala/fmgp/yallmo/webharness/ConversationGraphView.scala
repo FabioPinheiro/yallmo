@@ -196,7 +196,16 @@ private[webharness] object ConversationGraphView {
               id => navigateSession(branch, id, session => graph.foreach(_.navigateSession(session))),
               creations,
               busy.combineWith(branch.state.signal).map((busy, state) => busy || state.pending.nonEmpty),
-              confirmedInventory.map(_.contains(message.id))
+              confirmedInventory.map(_.contains(message.id)),
+              chat,
+              model.state.signal
+                .combineWith(branch.state.signal.map(_.messages).distinct, connected)
+                .map {
+                  case (_, messages, true) => model.generationActions(message.id, messages)
+                  case _                   => Nil
+                }
+                .distinct,
+              heads.drafts.signal
             ),
             div(child <-- content.signal)
           )

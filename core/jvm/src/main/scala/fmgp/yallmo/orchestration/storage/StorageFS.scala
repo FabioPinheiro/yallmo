@@ -227,21 +227,18 @@ private[orchestration] final class StorageFS(
       }
   }
 
-  override def fork(source: SessionId, target: SessionId): IO[YallmoError, Session] =
-    lock
-      .withPermit {
-        StorageFiles.exists(root, target).flatMap {
-          case true  => ZIO.fail(YallmoError.SessionAlreadyExists(target))
-          case false =>
-            for {
-              state <- readState(source)
-              now <- Clock.instant
-              forked = SessionRecords.forked(source, state, now)
-              _ <- StorageFiles.write(root, target, forked).uninterruptible
-            } yield forked
-        }
-      }
-      .flatMap(sessionFrom(target, _))
+  override def fork(at: MessageId, target: SessionId): IO[YallmoError, Session] =
+    lock.withPermit {
+      for {
+        exists <- StorageFiles.exists(root, target)
+        _ <- ZIO.fail(YallmoError.SessionAlreadyExists(target)).when(exists)
+        inventory <- store.listMessages.map(_.map(message => message.id -> message).toMap)
+        messages <- StoreageUtils.ancestry(inventory, Some(at))
+        now <- Clock.instant
+        forked = SessionRecords.fork(target, messages, now)
+        _ <- StorageFiles.write(root, target, forked.ref).uninterruptible
+      } yield forked
+    }
 
   private def sessionFrom(id: SessionId, state: SessionRef): IO[YallmoError, Session] =
     messagesFrom(state.head).map(messages => Session(id, state.agentIds, messages, state.meta, state.info))

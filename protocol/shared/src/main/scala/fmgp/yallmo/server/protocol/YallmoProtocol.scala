@@ -1,6 +1,6 @@
 package fmgp.yallmo.server.protocol
 
-import fmgp.yallmo.model.{AgentId, BlobId, BlobUploadLimits, Message, MessageId, UserId}
+import fmgp.yallmo.model.{AgentId, AssistantPhase, BlobId, BlobUploadLimits, Message, MessageId, UserId}
 import fmgp.yallmo.model.llm.{AudioLanguage, AudioSegmentId, JsonSchema}
 import fmgp.yallmo.orchestration.{
   AgentResult,
@@ -52,7 +52,8 @@ object YallmoProtocol {
       toolName: Option[FunctionKey] = None,
       executionEnvironment: Option[ScalaExecutionEnvironment] = None,
       loadedSkills: Seq[fmgp.yallmo.skill.SkillRef] = Seq.empty,
-      inference: Option[fmgp.yallmo.model.InferenceMetadata] = None
+      inference: Option[fmgp.yallmo.model.InferenceMetadata] = None,
+      phase: Option[AssistantPhase] = None
   ) derives JsonCodec
 
   object MessageSnapshot {
@@ -67,7 +68,8 @@ object YallmoProtocol {
       message.toolName,
       message.executionEnvironment,
       message.loadedSkills.toSeq,
-      message.inference
+      message.inference,
+      Option.when(message.role == "assistant")(message.phase).flatten
     )
 
     def from(message: Message): MessageSnapshot = from(EventMessage.from(message))
@@ -83,7 +85,8 @@ object YallmoProtocol {
       messages: Seq[MessageSnapshot],
       meta: Option[SessionMetadata] = None,
       info: Option[SessionInfo] = None,
-      historyHead: Option[MessageId] = None
+      historyHead: Option[MessageId] = None,
+      canContinue: Boolean = false
   ) derives JsonCodec
 
   object SessionSnapshot {
@@ -93,7 +96,8 @@ object YallmoProtocol {
         session.agentIds,
         session.messages.map(MessageSnapshot.from),
         session.meta,
-        session.info
+        session.info,
+        canContinue = EventSession.canContinue(session)
       )
   }
 
@@ -104,7 +108,8 @@ object YallmoProtocol {
       messageCount: Long,
       head: Option[MessageId],
       meta: Option[SessionMetadata] = None,
-      info: Option[SessionInfo] = None
+      info: Option[SessionInfo] = None,
+      canContinue: Boolean = false
   ) derives JsonCodec {
     def summary: SessionSummary = SessionSummary(id, messageCount, agentIds, meta, info)
   }
@@ -116,7 +121,8 @@ object YallmoProtocol {
         session.messages.size.toLong,
         session.messages.lastOption.map(_.id),
         session.meta,
-        session.info
+        session.info,
+        canContinue = EventSession.canContinue(session)
       )
 
     /** Project a fully loaded snapshot; deferred histories must be resolved before deriving their message count. */
@@ -128,7 +134,8 @@ object YallmoProtocol {
         snapshot.messages.size.toLong,
         snapshot.messages.lastOption.map(_.id),
         snapshot.meta,
-        snapshot.info
+        snapshot.info,
+        canContinue = snapshot.canContinue
       )
     }
   }
@@ -785,9 +792,59 @@ object YallmoProtocol {
       ).contains(code)
   }
 
+  /** Manual execution on saved context. Continue checks the observed head before generating in the existing session;
+    * regeneration selects an answer without a source-head condition, then the server explicitly forks at its prompt and
+    * generates in the new session. expectedHead remains a wire field but is checked only for Continue.
+    */
+  object TurnGenerate {
+    val method: String = "turn.generate"
+
+    enum Mode {
+      case Continue
+      case Regenerate(answerId: MessageId)
+    }
+    object Mode {
+      @jsonNoExtraFields
+      private final case class Wire(kind: String, answerId: Option[MessageId] = None) derives JsonCodec
+      given JsonCodec[Mode] = summon[JsonCodec[Wire]].transformOrFail(
+        {
+          case Wire("continue", None)           => Right(Continue)
+          case Wire("regenerate", Some(answer)) => Right(Regenerate(answer))
+          case _                                => Left("Expected continue or regenerate with an answer ID")
+        },
+        {
+          case Continue             => Wire("continue")
+          case Regenerate(answerId) => Wire("regenerate", Some(answerId))
+        }
+      )
+    }
+
+    @jsonNoExtraFields
+    final case class Params(
+        source: SessionId,
+        mode: Mode,
+        expectedHead: MessageId,
+        agentId: AgentId,
+        actingAgentId: AgentId,
+        recoveryId: Option[String] = None
+    ) derives JsonCodec
+    type Result = GenerationOutcome
+    def isKnownRejection(code: Int): Boolean = TurnSubmit.isKnownRejection(code)
+  }
+
+  /** No prompt is authored. The returned state identifies the actual execution session, even on a known failure. */
+  @jsonDiscriminator("status")
+  sealed trait GenerationOutcome derives JsonCodec
+  object GenerationOutcome {
+    @jsonHint("succeeded") final case class Succeeded(session: SessionState, result: AgentResult)
+        extends GenerationOutcome
+    @jsonHint("failed") final case class Failed(session: Option[SessionState], error: ApplicationError)
+        extends GenerationOutcome
+  }
+
   /** Read-only, authenticated lookup of one original submission. Never authoring replay or a retry token. Records are
     * process-local and bounded; Unknown includes restart, expiry and requests never admitted. Terminal status
-    * deliberately excludes transcripts/provider output: recover history through a fresh subscription.
+    * deliberately excludes transcripts/provider output: generation may report its destination for a fresh subscription.
     */
   object TurnRecover {
     val method: String = "turn.recover"
@@ -798,8 +855,8 @@ object YallmoProtocol {
     sealed trait Result derives JsonCodec
     object Result {
       @jsonHint("running") final case class Running() extends Result
-      @jsonHint("succeeded") final case class Succeeded() extends Result
-      @jsonHint("failed") final case class Failed() extends Result
+      @jsonHint("succeeded") final case class Succeeded(sessionId: Option[SessionId] = None) extends Result
+      @jsonHint("failed") final case class Failed(sessionId: Option[SessionId] = None) extends Result
       @jsonHint("unknown") final case class Unknown() extends Result
     }
 

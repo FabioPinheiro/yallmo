@@ -1321,7 +1321,7 @@ final class AgentsInvokeSuite extends FunSuite {
     for {
       _ <- backend.application.registerUser(author)
       session <- backend.application.master
-        .createSession(name.getOrElse(SessionId.unsafe(s"main-${java.util.UUID.randomUUID()}")), Chunk(author))
+        .createSession(name.getOrElse(SessionId.fresh()), Chunk(author))
     } yield SessionSnapshot.from(session)
 
 }

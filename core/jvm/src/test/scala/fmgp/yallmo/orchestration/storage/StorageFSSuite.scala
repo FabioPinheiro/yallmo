@@ -131,7 +131,7 @@ final class StorageFSSuite extends FunSuite:
             replAgent,
             Chunk(Message.User("research this"), Message.Assistant("starting research"))
           )
-          copied <- storage.fork(SessionId.unsafe("main"), SessionId.unsafe("copy"))
+          copied <- storage.fork(appended.messages.last.id, SessionId.unsafe("copy"))
           _ <- StorageTestMessages.persistTurn(
             storage,
             SessionId.unsafe("main"),
@@ -151,7 +151,7 @@ final class StorageFSSuite extends FunSuite:
       assertEquals(sessions._3.messages.lastOption.map(_.payload), Some(Message.Assistant("final answer")))
       assertEquals(sessions._4.map(_.id.value), Chunk("copy", "main"))
       assertEquals(sessions._4.map(_.messageCount), Chunk(2L, 3L))
-      assertEquals(sessions._4.map(_.agentIds), Chunk(agents, agents))
+      assertEquals(sessions._4.map(_.agentIds), Chunk(Seq(replAgent), agents))
     finally deleteRecursively(root)
   }
 
@@ -303,13 +303,13 @@ final class StorageFSSuite extends FunSuite:
               _ <- start.await
               id = SessionId.unsafe(s"main-$i")
               _ <- storage.createSession(id, agents)
-              _ <- StorageTestMessages.persistTurn(
+              saved <- StorageTestMessages.persistTurn(
                 storage,
                 id,
                 replAgent,
                 Chunk(Message.User(s"prompt-$i"), Message.Assistant(s"answer-$i"))
               )
-              forked <- storage.fork(id, SessionId.unsafe(s"copy-$i"))
+              forked <- storage.fork(saved.messages.last.id, SessionId.unsafe(s"copy-$i"))
               _ <- StorageTestMessages.persistTurn(storage, id, replAgent, Chunk(Message.Assistant(s"final-$i")))
               _ <- storage.loadSession(id)
               listed <- storage.listSessions
@@ -323,8 +323,9 @@ final class StorageFSSuite extends FunSuite:
           _ <- start.succeed(())
           _ <- ZIO.foreachDiscard(workers)(_.join)
           races <- ZIO.foreachPar(1 to 12)(_ => storage.createSession(SessionId.unsafe("one-winner"), agents).either)
+          forkPoint <- storage.loadSession(SessionId.unsafe("main-1"))
           forkRaces <- ZIO.foreachPar(1 to 12)(_ =>
-            storage.fork(SessionId.unsafe("main-1"), SessionId.unsafe("one-fork")).either
+            storage.fork(forkPoint.messages.last.id, SessionId.unsafe("one-fork")).either
           )
           reopened <- StorageFS.open(root)
           sessions <- reopened.listSessions

@@ -1,6 +1,6 @@
 package fmgp.yallmo.orchestration.storage
 
-import fmgp.yallmo.model.{AgentId, YallmoError}
+import fmgp.yallmo.model.{AgentId, Message, YallmoError}
 import fmgp.yallmo.orchestration.*
 import java.time.Instant
 
@@ -9,9 +9,11 @@ private[storage] object SessionRecords {
   def created(agentIds: Seq[AgentId], info: Option[SessionInfo], now: Instant): SessionRef =
     SessionRef(agentIds, None, Some(SessionMetadata(createdAt = Some(now), updatedAt = Some(now))), info)
 
-  /** A fork starts fresh audit metadata and source lineage, not the source's archive, status or description. */
-  def forked(source: SessionId, previous: SessionRef, now: Instant): SessionRef =
-    created(previous.agentIds, Some(SessionInfo(parentSessionId = Some(source))), now).copy(head = previous.head)
+  /** Ancestry is already validated by the backend; a message does not identify a unique source session. */
+  def fork(target: SessionId, messages: Seq[Message], now: Instant): Session = {
+    val ref = created(messages.map(_.agentId).distinct, None, now)
+    Session(target, ref.agentIds, messages, ref.meta, ref.info)
+  }
 
   def updateInfo(
       id: SessionId,

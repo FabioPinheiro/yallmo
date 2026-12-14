@@ -88,7 +88,8 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
       remainingIterations: Int
   ): ZIO[R, Throwable, String] =
     call(accessToken, accountId, history, tools, options, model).flatMap { response =>
-      if response.functionCalls.isEmpty then
+      if response.isIncomplete then ZIO.fail(YallmoError.ProtocolFailure("Incomplete OpenAI Codex response"))
+      else if response.functionCalls.isEmpty then
         ZIO.fromEither(response.text.toRight(YallmoError.EmptyResponse("OpenAI Codex returned no text response")))
       else if remainingIterations <= 0 then ZIO.fail(YallmoError.ToolLoopLimitExceeded(options.maxToolIterations))
       else
@@ -417,7 +418,7 @@ object OpenAiCodexClient {
               }
               failureReason = "Unsuccessful terminal response status"
               requireSuccessfulStatus(Some(status))
-              response("status") = status
+              response("status") = if event("type").str == "response.incomplete" then "incomplete" else status
               terminalResponse = Some(response)
             case "response.failed" =>
               failureReason = "Provider sent response.failed"
@@ -441,7 +442,8 @@ object OpenAiCodexClient {
                 items.get(index) match {
                   case Some(item) if !item.obj.get("type").exists(_.str == "message") =>
                     throw IllegalArgumentException("Conflicting output index")
-                  case _ => items(index) = assistantOutput(text.result())
+                  case Some(item) => item("content") = assistantOutput(text.result())("content")
+                  case None       => items(index) = assistantOutput(text.result())
                 }
             }
             items.values.toVector
@@ -467,8 +469,17 @@ object OpenAiCodexClient {
     requireSuccessfulStatus(metadata._2)
     val output = root.get("output").map(_.arr.toVector).getOrElse(Vector.empty)
     // Validate all item envelopes here, including paths used by the legacy text/tool loop.
-    output.foreach(item => require(item.obj("type").str.nonEmpty, "Missing output item type"))
-    val text = output.flatMap(parseText).mkString.trim match {
+    output.foreach { item =>
+      val kind = item.obj("type").str
+      require(kind.nonEmpty, "Missing output item type")
+      if kind == "message" then
+        require(item.obj.get("role").forall(_.str == "assistant"), "Non-assistant output message")
+    }
+    val text = output
+      .filterNot(_.obj.get("phase").flatMap(_.strOpt).contains("commentary"))
+      .flatMap(parseText)
+      .mkString
+      .trim match {
       case ""    => None
       case value => Some(value)
     }
@@ -542,4 +553,9 @@ private[openai] final case class OpenAiCodexResponse(
     status: Option[String] = None,
     usage: Option[fmgp.yallmo.model.ModelUsage] = None,
     originalBody: Option[String] = None
-)
+) {
+  // Even a completed response envelope may contain an unfinished message or function call.
+  def isIncomplete: Boolean = status.exists(_.equalsIgnoreCase("incomplete")) || output.exists { item =>
+    item.objOpt.flatMap(_.get("status")).flatMap(_.strOpt).exists(_ != "completed")
+  }
+}

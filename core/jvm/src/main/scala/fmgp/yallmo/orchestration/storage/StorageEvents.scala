@@ -109,8 +109,8 @@ private[orchestration] final class StorageEvents(base: Storage, updates: Orchest
         )
       } yield saved
     }
-  override def fork(source: SessionId, target: SessionId) = updates.mutationGate.withPermit {
-    dispatch[Session](Chunk.empty, Some(target), saved => Chunk(saved), Some(Seq.empty))(base.fork(source, target))
+  override def fork(at: MessageId, target: SessionId) = updates.mutationGate.withPermit {
+    dispatch[Session](Chunk.empty, Some(target), saved => Chunk(saved), Some(Seq.empty))(base.fork(at, target))
   }
 
   override def putMessagesAndUpdateSession(

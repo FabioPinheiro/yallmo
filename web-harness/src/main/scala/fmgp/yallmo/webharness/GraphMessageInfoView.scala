@@ -1,7 +1,10 @@
 package fmgp.yallmo.webharness
 
-import com.raquo.laminar.api.L.*
+import com.raquo.laminar.api.L.{children as childNodes, *}
+import com.raquo.laminar.codecs.StringAsIsCodec
+import com.raquo.laminar.keys.HtmlAttr
 import fmgp.yallmo.model.{AgentId, MessageId}
+import fmgp.yallmo.orchestration.SessionId
 import fmgp.yallmo.server.protocol.YallmoProtocol.MessageSnapshot
 
 private[webharness] object GraphMessageInfoView {
@@ -46,10 +49,40 @@ private[webharness] object GraphMessageInfoView {
       navigateSession: String => Unit,
       creations: GraphSessionCreateModel,
       busy: Signal[Boolean],
-      confirmed: Signal[Boolean]
-  ): HtmlElement =
+      confirmed: Signal[Boolean],
+      chat: ChatModel,
+      generationActions: Signal[List[ChatGeneration]],
+      headDrafts: Signal[Map[SessionId, GraphSessionHeadDraft]]
+  ): HtmlElement = {
+    // Navigation resumes the selected Chat feed synchronously, outside the reactive click transaction.
+    var followDestination = Option(navigateSession)
+    val requested = Var(Option.empty[ChatGeneration])
+    val source = Var("")
+    val choices = generationActions
+      .combineWith(chat.state.signal)
+      .map { (actions, state) =>
+        if state.enabled && state.generationEnabled then actions else Nil
+      }
+      .distinct
+    val selected = choices
+      .combineWith(source.signal)
+      .map {
+        case (List(only), _) => Some(only)
+        case (actions, id)   => actions.find(_.source.value == id)
+      }
+      .distinct
+    val available = selected
+      .combineWith(chat.state.signal, busy, creations.attempts.signal, headDrafts)
+      .map { (action, state, busy, creations, heads) =>
+        action.filter(a =>
+          !busy && state.canGenerateFromGraph(a.source) && !creations.values.exists(_.saving) &&
+            !heads.values.exists(_.saving) && !heads.get(a.source).exists(_.needsRefresh)
+        )
+      }
+      .distinct
     div(
       cls := "graph-message-info",
+      onUnmountCallback(_ => followDestination = None),
       dl(
         dt("Message ID"),
         dd(identityLink(MessageId.value(message.id), () => navigate(message.id))),
@@ -62,23 +95,77 @@ private[webharness] object GraphMessageInfoView {
         dt("Timestamp (UTC)"),
         dd(message.timestamp.toString),
         dt("Attachments"),
-        dd(message.blobIds.size.toString)
+        dd(message.blobIds.size.toString),
+        childNodes <-- choices.map {
+          case Nil        => Nil
+          case List(only) => List(dt("Source session"), dd(code(only.source.value)))
+          case actions    =>
+            List(
+              dt("Source session"),
+              dd(
+                select(
+                  aria.label := "Source session",
+                  option(value := "", "Choose a session"),
+                  actions.map(a => option(value := a.source.value, a.source.value)),
+                  value <-- source.signal,
+                  onChange.mapToValue --> source.writer
+                )
+              )
+            )
+        }
       ),
+      child <-- requested.signal.map {
+        case None         => emptyNode
+        case Some(action) =>
+          ChatView.generationDialog(chat, action, available.map(_.contains(action)), () => requested.set(None)) {
+            agent =>
+              chat.generateFromGraph(action, agent, id => followDestination.foreach(_(id)))
+          }
+      },
       div(
         cls := "graph-relations-heading",
         h3("Children & Sessions"),
-        button(
-          typ := "button",
-          "New Session",
-          disabled <-- creations.enabled.signal
-            .combineWith(creations.attempts.signal, busy, confirmed)
-            .map { (enabled, attempts, busy, confirmed) =>
-              !enabled || busy || !confirmed || attempts.values.exists(_.saving) ||
-              attempts.get(message.id).exists(_.reviewRequired)
-            },
-          onClick --> (_ => creations.createAt(message.id))
+        div(
+          cls := "graph-message-actions",
+          child <-- choices.map(_.headOption).distinct.map {
+            case None         => emptyNode
+            case Some(action) =>
+              button(
+                typ := "button",
+                new HtmlAttr("aria-haspopup", StringAsIsCodec) := "dialog",
+                title := ChatView.generationCaption(action),
+                span(aria.hidden := true, "↻"),
+                s" ${action.label}",
+                disabled <-- available.map(_.isEmpty),
+                onClick.compose(_.withCurrentValueOf(available).map(_._2)) --> requested.writer
+              )
+          },
+          button(
+            typ := "button",
+            "New Session",
+            disabled <-- creations.enabled.signal
+              .combineWith(creations.attempts.signal, busy, confirmed)
+              .map { (enabled, attempts, busy, confirmed) =>
+                !enabled || busy || !confirmed || attempts.values.exists(_.saving) ||
+                attempts.get(message.id).exists(_.reviewRequired)
+              },
+            onClick --> (_ => creations.createAt(message.id))
+          )
         )
       ),
+      child <-- selected
+        .combineWith(chat.state.signal)
+        .map { (choice, state) =>
+          state.pending
+            .filter(_.graphDestination.nonEmpty)
+            .map { pending =>
+              if pending.recovering then "Checking the original turn’s status; no request will be replayed."
+              else s"Generating from session ${pending.conversation}…"
+            }
+            .orElse(choice.flatMap(a => state.conversations.get(a.source.value)).filter(_.reviewRequired).map(_.notice))
+        }
+        .distinct
+        .map(_.fold[HtmlElement](span())(notice => p(role := "status", notice))),
       child <-- messages.map { inventory =>
         val descendants = children(message.id, inventory)
         if descendants.isEmpty then emptyNode
@@ -124,4 +211,5 @@ private[webharness] object GraphMessageInfoView {
       ),
       GraphLoadedSkillsView(messages.map(GraphLoadedSkillsView.loadedSkills(message, _)))
     )
+  }
 }

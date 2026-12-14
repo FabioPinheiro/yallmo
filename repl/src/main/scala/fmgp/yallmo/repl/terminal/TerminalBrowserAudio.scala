@@ -50,6 +50,6 @@ private[terminal] object TerminalBrowserAudio {
 
   def latestAssistant(state: ReplState): Option[String] =
     state.runContext.messages.reverseIterator.collectFirst {
-      case MessagePayload.Assistant(text) if text.trim.nonEmpty => text
+      case MessagePayload.Assistant(text, _) if text.trim.nonEmpty => text
     }
 }

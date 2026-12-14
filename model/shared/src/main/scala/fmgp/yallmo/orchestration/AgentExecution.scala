@@ -16,12 +16,12 @@ trait AgentInvocation[-R] {
 /** One invocation's output envelope; explicit tool invocations have no inference. */
 final case class InvocationOutput(payload: MessagePayload, inference: Option[InferenceMetadata] = None)
 
-/** An opaque configured agent loop, executable only by orchestration through [[Orchestrator.submit]] or
-  * [[Orchestrator.submitBranch]].
+/** An opaque configured agent loop, executable only by orchestration through [[Orchestrator.submit]],
+  * [[Orchestrator.generate]] or [[Orchestrator.submitBranch]].
   *
   * AgentRunner.execution binds the agent, capabilities and budget without performing effects. Application code can pass
-  * this handle to either submission operation, but cannot construct its own implementation or invoke the loop directly.
-  * The model module defines this boundary because it cannot depend on the concrete runner in core.
+  * this handle to a submission operation, but cannot construct its own implementation or invoke the loop directly. The
+  * model module defines this boundary because it cannot depend on the concrete runner in core.
   *
   * {{{
   * val execution = runner.execution(agent, staticContext, budget)
@@ -46,12 +46,12 @@ abstract class AgentExecution[-R] private[orchestration] () {
 
 /** A completed submission and its last acknowledged session publication. Best-effort object failures may leave
   * newMessages unsaved; a session-head conflict instead leaves independently stored messages on an inspectable branch.
-  * newMessages is the accepted prompt once plus actual execution appends, even if rebased out of active context.
+  * newMessages contains any newly accepted prompt plus actual execution appends, even if rebased out of active context.
   * Immutable rebase copies are not new execution and never appear in this audit as additional messages.
   */
 final case class SessionTurn(session: Session, result: AgentResult, newMessages: Chunk[MessagePayload])
 
-/** A failed submission, with the latest saved session when the user prompt was successfully saved. */
+/** A failed submission, with the latest publication after accepting a new prompt or starting from saved context. */
 final case class SessionSubmitFailure(error: YallmoError, acceptedSession: Option[Session])
 
 /** No session or pointer is allocated. newMessages contains verified stored artifacts, including the accepted prompt.

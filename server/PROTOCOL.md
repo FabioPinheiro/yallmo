@@ -23,7 +23,7 @@ one another, and turn/rename replies return metadata instead of transcripts. Reb
 `OrchestratorWSClient.connect` initializes once before returning; `capabilities` reads that cached result without another request.
 
 Viewer methods: `initialize`, `sessions.list`, `sessions.state`, `sessions.get`, `messages.list`, `messages.ancestors`, `agents.list`, `tools.list`, `skills.list`, `skills.read`, `agents.skills`, `skills.availability`, `blobs.list`, `blobs.read`, `events.subscribe`, `events.subscriptions`, `events.unsubscribe`.
-Operator additionally advertises `turn.submit`, the read-only `turn.recover`, `sessions.rename`, `sessions.moveHead`, `sessions.create`, `branches.submit`, `agents.invoke`, `blobs.upload` and the read-only `diagnostics.request`, plus `providers.list`, `providers.login.start`, `providers.login.complete` and
+Operator additionally advertises `turn.submit`, `turn.generate`, the read-only `turn.recover`, `sessions.rename`, `sessions.moveHead`, `sessions.create`, `branches.submit`, `agents.invoke`, `blobs.upload` and the read-only `diagnostics.request`, plus `providers.list`, `providers.login.start`, `providers.login.complete` and
 `providers.login.cancel`. The implemented notification is `events.update` (only after subscribing).
 The server requires a configured backend; standalone startup requires `--config`. There is no viewer-only server mode.
 
@@ -44,7 +44,7 @@ policy provisions `user-<UserId>` for chat and `web-user-<UserId>` for website/h
 last for the handler's process lifetime and are reconstructed deterministically after restart; there is no ownership
 management API. Trusted in-process anonymous viewers have no owned actors.
 
-Every authoring request (`turn.submit`, `branches.submit`, `agents.invoke`) requires `actingAgentId`. The server
+Every authoring request (`turn.submit`, `turn.generate`, `branches.submit`, `agents.invoke`) requires `actingAgentId`. The server
 checks it against the connected user's ownership before mutation/execution; `agents.invoke` additionally requires
 `input.data.agentId == actingAgentId`. Missing actors are InvalidParams; unowned actors or mismatched authors are
 Forbidden. Recipient `agentId` remains separate and all configured capability checks still apply. Chat and website
@@ -124,7 +124,7 @@ results/IDs are retained. The handler validates envelopes/params beyond what der
 - **8** nonwaiting connection workers. Saturation closes with **1013**; no unbounded task/semaphore waiter queue.
   Outgoing text/control sends are serialized. Reads on the same socket remain responsive during a blocked turn.
 - JVM client: at most **128** pending requests; correlation by ID, late replies ignored after interruption/deadline.
-  Read deadlines default to **15 seconds**; `turn.submit`, `branches.submit` and `providers.login.complete` deliberately have **no read deadline**.
+  Read deadlines default to **15 seconds**; `turn.submit`, `turn.generate`, `branches.submit` and `providers.login.complete` deliberately have **no read deadline**.
 - Both transports fail pending waits on close/error. The JVM client requires explicit reconnect; the browser retries
   transient connection initialization up to five times (jittered 1/2/4/8/16-second backoff) and restores eligible read feeds.
   Neither replays authoring requests. A deadline/disconnect is a lost local wait, not evidence that server work stopped.
@@ -315,9 +315,9 @@ uses a temporary paged All subscription; legacy `messages.list` is still an expl
 
 ### Bounded terminal-result transport
 
-`turn.submit` and `branches.submit` preserve their existing domain results, including complete `AgentResult.text`.
+`turn.submit`, `turn.generate` and `branches.submit` preserve their domain results, including complete `AgentResult.text`.
 If the encoded terminal result exceeds 256 KiB, the RPC result is instead `{continuation: token}`. Read that fixed
-completed JSON through `events.read` and decode the original TurnOutcome/BranchOutcome only after full assembly;
+completed JSON through `events.read` and decode the original TurnOutcome/GenerationOutcome/BranchOutcome only after full assembly;
 branch `newMessages` remain headers. Both clients implement this transport envelope. Reading a result never reruns a
 mutation. Partial chunks never populate repository caches or publish a terminal outcome.
 
@@ -381,7 +381,8 @@ watch, or persistence-format migration. Direct external-process writes are outsi
 | `providers.login.cancel` | `{attemptId: String}` | `{}` |
 | `diagnostics.request` | `{sessionId: SessionId}` | `{providerRequest?: JsonObject}` |
 | `branches.submit` | `{parentId: MessageId, agentId: AgentId, task: {prompt: String}, actingAgentId: AgentId}` (strict fields) | `BranchOutcome` (one terminal response, no session) |
-| `turn.recover` | `{recoveryId: String}` (canonical lowercase UUID) | `{status: "running" | "succeeded" | "failed" | "unknown"}` |
+| `turn.recover` | `{recoveryId: String}` (canonical lowercase UUID) | `{status: "running" | "succeeded" | "failed" | "unknown", sessionId?: SessionId}` |
+| `turn.generate` | `{source: SessionId, mode: GenerationMode, expectedHead: MessageId, agentId: AgentId, actingAgentId: AgentId, recoveryId?: String}` | `GenerationOutcome` (one terminal response) |
 | `turn.submit` | `{target: SubmitTarget, agentId: AgentId, task: AgentTask, actingAgentId: AgentId, expectedHead?: MessageId, resetContinuation: Boolean = false, recoveryId?: String}` | `TurnOutcome` (one terminal response) |
 
 Existing domain types/codecs are reused. IDs encode as strings: safe path-segment `SessionId`, `sha256:` plus
@@ -405,15 +406,17 @@ Collections encode as arrays. Protocol-local codecs do not alter storage formats
   observations also use that canonical stored envelope rather than omitted or replaced caller metadata. No raw provider
   usage or opaque reasoning is included in accounting metadata.
   See the [usage plan](../docs/OPENAI_USAGE_IMPLEMENTATION_PLAN.md) for counter semantics and unsupported call paths.
-- `SessionSnapshot = {id: SessionId, agentIds: [AgentId], messages: [MessageSnapshot], meta?: SessionMetadata, info?: SessionInfo, historyHead?: MessageId}`.
-- `SessionState = {id: SessionId, agentIds: [AgentId], messageCount: Long, head?: MessageId, meta?: SessionMetadata, info?: SessionInfo}`. No transcript fields.
+- `SessionSnapshot = {id: SessionId, agentIds: [AgentId], messages: [MessageSnapshot], meta?: SessionMetadata, info?: SessionInfo, historyHead?: MessageId, canContinue?: Boolean}`.
+- `SessionState = {id: SessionId, agentIds: [AgentId], messageCount: Long, head?: MessageId, meta?: SessionMetadata, info?: SessionInfo, canContinue?: Boolean}`. No transcript fields.
 - `SessionMetadata = {createdAt?: Instant, updatedAt?: Instant, archivedAt?: Instant, revision: Long}`.
   Storage assigns these values. The durable revision and update time track info/archive changes only, independently
   of message-head changes and the process-local `EventSession.revision`. Legacy records may have no metadata or unknown dates.
 - `SessionInfo = {title?: String, parentSessionId?: SessionId, goals?: String, status?: String}`.
   Status is descriptive text, not an execution state or archive flag; parent lineage is fixed at creation.
 - `MessageSnapshot = {id: MessageId, agentId: AgentId, parentId?: MessageId, timestamp: String, role: String,
-  content?: String, blobIds: [BlobId], toolName?: String, executionEnvironment?: String, loadedSkills?: [String], inference?: InferenceMetadata}`.
+  content?: String, blobIds: [BlobId], toolName?: String, executionEnvironment?: String, loadedSkills?: [String], inference?: InferenceMetadata, phase?: AssistantPhase}`.
+  Assistant headers and events may include `phase: "Commentary" | "FinalAnswer"`. Missing phase means unknown, not
+  evidence of completion. It describes the purpose of that text segment, not the status of the whole inference.
   `loadedSkills` contains the sorted canonical skill/section references introduced by a successful skill-load result
   in this message (empty for other payloads). Headers and live events include references, never skill contents.
   Clients can deduplicate these references along a selected message's ancestry to display its loaded-skills list;
@@ -437,7 +440,9 @@ then ID; session messages are in transcript order. Canonical events carry the sa
 including updates with no newly appended messages. General info/archive mutation remains an in-process Orchestrator API;
 only the title-specific `sessions.rename` mutation is exposed remotely. Missing update info preserves the existing object; supplied info replaces it in
 full. Changes require the expected durable metadata revision. Archive/unarchive is explicit and does not block execution.
-Forks get fresh unarchived metadata and source parent lineage, without copying the source's description/status.
+Domain-level `fork(at, target)` creates a new session at a stored message with fresh unarchived metadata. Participants
+are the distinct authors of its ancestry; no source-session lineage or description/status is inferred. It does not
+check another session's current head and is not an execution retry. The declared `sessions.fork` RPC remains disabled.
 
 `blobs.read`: offset must be nonnegative and no greater than size; maxBytes is 1..65536 decoded bytes. At EOF, data
 is empty and eof true. Decode each base64 chunk independently and advance by decoded bytes. Binary frames remain unsupported.
@@ -666,11 +671,12 @@ exactly-once tool execution. Inspect `messages.list` after uncertain outcomes; n
 
 ## Submission, continuation and failure semantics
 
-`turn.submit` appends to a session (or creates a new one with its first prompt); `branches.submit` authors an unnamed, sessionless branch. `sessions.create` creates only a new session pointer at an existing message, without authoring messages or executing an agent.
+`turn.submit` appends to a session (or creates a new one with its first prompt); `branches.submit` authors an unnamed, sessionless branch. `sessions.create` creates only a new session pointer at an existing message, without authoring messages or executing an agent. Its initial display title is `fork-<headMessageId>`; the graph supplies a bare UUID as its session ID.
 The caller explicitly selects `{kind: "new", name?: SessionId}` or `{kind: "existing", sessionId: SessionId}`.
 New validates ownership, recipient configuration/capabilities and parameters before allocating a session, then submits
-its first prompt in that same application-owned operation. Generated IDs use `main-<UUID>`; names are safe IDs, not
-paths. A duplicate explicit name conflicts and is never treated as a resume. Existing never allocates a missing session.
+its first prompt in that same application-owned operation. Generated IDs use a bare `<UUID>` from `SessionId.fresh()`;
+optional caller prefixes use the same helper (for example `SessionId.fresh("portfolio")` → `portfolio-<UUID>`).
+Names are safe IDs, not paths. A duplicate explicit name conflicts and is never treated as a resume. Existing never allocates a missing session.
 `expectedHead` with New is InvalidParams. Both target variants use the same actor/recipient checks and runner.
 
 Success and execution-failure responses carry the allocated session snapshot/ID whenever it can be established,
@@ -717,9 +723,38 @@ application-owned Promise, including typed errors, defects, shutdown and already
 its finalizers stop **before** storage/tool ownership and root lease release. Uncooperative finalizers can delay shutdown.
 No full terminal-result registry is retained. Ctrl+C abandons local waiting only; it never issues remote cancellation.
 
+### Manual generation from saved history
+
+`turn.generate` runs the selected configured agent without accepting a new prompt. The Operator supplies an owned
+`actingAgentId`, a source session, an `expectedHead` wire field, and one `mode`. The head is a freshness check only
+for Continue; regeneration does not require the source to remain at that observed head:
+
+- `{kind: "continue"}` runs in the source session at a nonblank user prompt or after a complete tool exchange for
+  an unfinished task. `canContinue` on full session projections and scoped events describes history eligibility only;
+  absent means false. It does not grant permission, report a failure, or indicate that the session is idle.
+- `{kind: "regenerate", answerId: MessageId}` selects the last assistant text at a user-turn boundary on the source
+  path, ignoring trailing reasoning. Commentary is never eligible. A reply without a phase can qualify by its position
+  in the saved history. The server validates the full ancestry, nonblank text prompt and tool exchanges, then allocates
+  a new session with a bare UUID ID and title `regenerate-<answerId>`, sharing history through that prompt without copying
+  messages or moving the source head.
+
+The server reserves admission for the source and execution session, rejects overlapping work as Busy, and validates
+saved history. Continue also checks the observed head; regeneration instead explicitly calls `fork(promptId, target)`
+followed by `generate(target, execution)`, without a source-head condition. The core `generate(session, execution)`
+never creates a session or appends a prompt. It captures the current saved head internally for compare-and-set
+publication, so a competing append is not overwritten. A new session or a different agent excludes
+inherited opaque provider continuations. Existing tool outputs are history, not instructions to rerun those calls;
+new agent decisions can still have external effects. Neither mode undoes earlier effects.
+
+`GenerationOutcome` is `{status: "succeeded", session: SessionState, result: AgentResult}` or
+`{status: "failed", session?: SessionState, error: ApplicationError}`. There is no prompt-acceptance field.
+Use the returned session to refresh history even on failure: it may be a newly created destination. Busy, stale
+Continue heads and ineligible history are pre-execution rejections. Retry after a known failure generates in that same
+session; it is not a fork. Never replay a request whose outcome is unknown.
+
 ### Browser disconnect recovery
 
-An Operator may include a fresh canonical lowercase UUID `recoveryId` with `turn.submit` and subsequently call
+An Operator may include a fresh canonical lowercase UUID `recoveryId` with `turn.submit` or `turn.generate` and subsequently call
 `turn.recover` from a new initialized connection authenticated as the **same user**. The actor is not the lookup owner;
 ownership comes from authenticated connection identity. Another user's token returns Unknown without disclosing status.
 The status-only registry admits at most **256** active/retained submissions globally. Running records never expire or evict;
@@ -727,12 +762,11 @@ terminal records expire **15 minutes after completion**, with cleanup on reads/a
 before session mutation/execution. A retained duplicate ID conflicts before execution; this is not durable deduplication
 and the ID must never be treated as permission to resend after Unknown/expiry. No prompt, transcript or error cause is retained.
 
-Lookup returns Running, Succeeded, Failed or Unknown. A defect/interruption is Unknown, not known nonacceptance.
+Lookup returns Running, Succeeded, Failed or Unknown. For generation, Succeeded or Failed may include the destination `sessionId` for a fresh subscription. A defect/interruption is Unknown, not known nonacceptance.
 Unknown also covers absence/expiry/restart or a request not observed by the server, and never authorizes an automatic retry.
 The browser checks `serverInstanceId`, polls only this read endpoint while recovering, preserves the originating pending
 turn across navigation and repeated disconnects, and restores canonical history via a fresh scoped subscription.
-Recovered success alone cannot enable Send before that baseline. Recovered failure/unavailability requires explicit
-history review. This does not recover branches, tool invocations or audio, persist browser drafts across reload, or expose
+Recovered success alone cannot enable Send before that baseline. Recovered submission failure or unavailable status requires explicit history review. A known generation failure with a destination can show Retry after reloading that session. This does not recover branches, tool invocations or audio, persist browser drafts across reload, or expose
 `runs.get`/`runs.cancel`/`commands.get` drafts. Older clients may omit `recoveryId` and retain existing behavior.
 
 Without recoverable status, refresh `/history` for a known session, or inspect `/session list` and explicitly

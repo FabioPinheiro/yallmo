@@ -115,7 +115,7 @@ private[webharness] final class VoiceModel(
                 running.result.onComplete {
                   case Success(message) if live =>
                     message.payload match {
-                      case MessagePayload.Assistant(text) =>
+                      case MessagePayload.Assistant(text, _) =>
                         cancel(false)
                         chat.insertTranscript(target, text)
                         notify(UiNotice("Transcript inserted into the draft. Nothing was sent."))

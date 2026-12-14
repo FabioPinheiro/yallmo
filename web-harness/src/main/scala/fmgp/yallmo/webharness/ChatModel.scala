@@ -2,7 +2,7 @@ package fmgp.yallmo.webharness
 
 import com.raquo.laminar.api.L.{EventBus, Var}
 import fmgp.yallmo.model.{AgentId, MessageId}
-import fmgp.yallmo.orchestration.{AgentTask, EventSession, SessionId, SessionSummary}
+import fmgp.yallmo.orchestration.{AgentTask, EventSession, GenerationContext, SessionId, SessionSummary}
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import scala.concurrent.ExecutionContext
 import scala.util.{Failure, Success, Try}
@@ -25,18 +25,79 @@ private[webharness] final case class ChatConversation(
     reviewRequired: Boolean = false,
     feedReady: Boolean = false,
     serverPending: List[MessageSnapshot] = Nil,
-    notice: String = ""
+    notice: String = "",
+    failure: Option[ChatFailure] = None
 )
 
-/** One captured submission, independent of subsequent draft edits and route changes. */
+/** In-memory only. A recovered failure acquires its head from the first fresh scoped baseline. */
+private[webharness] final case class ChatFailure(
+    head: Option[MessageId],
+    agent: AgentId,
+    priorHead: Option[MessageId] = None
+)
+
+/** A button captures its source and head. A late click cannot silently retarget another conversation or a newer turn.
+  */
+private[webharness] final case class ChatGeneration(
+    source: SessionId,
+    head: MessageId,
+    mode: TurnGenerate.Mode,
+    originalAgent: Option[AgentId],
+    retry: Boolean = false
+) {
+  def label: String = mode match {
+    case TurnGenerate.Mode.Continue      => if retry then "Retry" else "Continue"
+    case _: TurnGenerate.Mode.Regenerate => "Regenerate"
+  }
+}
+
+private[webharness] object ChatGeneration {
+  def actions(session: SessionSnapshot, failure: Option[ChatFailure]): Map[MessageId, ChatGeneration] = {
+    session.messages.lastOption match {
+      case None       => Map.empty
+      case Some(last) =>
+        val actions = Map.newBuilder[MessageId, ChatGeneration]
+        val answers = GenerationContext.regeneratableAnswers(session.messages.iterator.map { message =>
+          GenerationContext.Segment(message.id, message.role, message.phase, message.content, message.blobIds.nonEmpty)
+        })
+        session.messages.foreach { message =>
+          if answers.contains(message.id) then
+            actions += message.id -> ChatGeneration(
+              session.id,
+              last.id,
+              TurnGenerate.Mode.Regenerate(message.id),
+              Some(message.agentId)
+            )
+        }
+        if session.canContinue && (last.role == "user" || last.role == "tool_result") then {
+          val failed = failure.filter(_.head.contains(last.id))
+          val original = failed.map(_.agent).orElse(Option.when(last.role != "user")(last.agentId))
+          actions += last.id -> ChatGeneration(
+            session.id,
+            last.id,
+            TurnGenerate.Mode.Continue,
+            original,
+            failed.nonEmpty
+          )
+        }
+        actions.result()
+    }
+  }
+}
+
+/** One captured request, independent of subsequent draft edits and route changes. */
 private[webharness] final case class ChatPendingTurn(
     conversation: String,
-    author: AgentId,
-    prompt: String,
-    recoveryId: Option[String] = None,
-    serverInstance: String = "",
-    recovering: Boolean = false
-)
+    request: TurnSubmit.Params | TurnGenerate.Params,
+    serverInstance: String,
+    recovering: Boolean = false,
+    graphDestination: Option[String => Unit] = None
+) {
+  def recoveryId: Option[String] = request match {
+    case p: TurnSubmit.Params   => p.recoveryId
+    case p: TurnGenerate.Params => p.recoveryId
+  }
+}
 
 private[webharness] final case class ChatState(
     active: String = "",
@@ -45,6 +106,7 @@ private[webharness] final case class ChatState(
     agents: List[AgentId] = Nil,
     defaultAgentId: Option[AgentId] = None,
     enabled: Boolean = false,
+    generationEnabled: Boolean = false,
     pending: Option[ChatPendingTurn] = None,
     voiceBusy: Boolean = false,
     branchBusy: Boolean = false,
@@ -69,7 +131,7 @@ private[webharness] final case class ChatState(
   def needsAgent: Boolean = current.draft.trim.nonEmpty && !current.agent.exists(agents.contains)
 
   /** First reason Send cannot proceed, shared by the button gate and rejected-keyboard-send notifications. */
-  def sendBlockedReason: Option[String] =
+  private def executionBlockedReason: Option[String] =
     if !enabled then Some("Reconnect to a chat-enabled server before sending.")
     else if branchBusy then Some("Wait for the unnamed branch execution before sending.")
     else if voiceBusy then Some("Finish or discard dictation before sending.")
@@ -81,9 +143,34 @@ private[webharness] final case class ChatState(
     else if current.loading then Some("Wait for history to load before sending.")
     else if current.reviewRequired || current.reloadRequired || (!current.creating && current.snapshot.isEmpty) then
       Some("Reload history and review the transcript before sending again.")
-    else if current.draft.trim.isEmpty then Some("Write a message before sending.")
+    else None
+
+  def sendBlockedReason: Option[String] = executionBlockedReason.orElse {
+    if current.draft.trim.isEmpty then Some("Write a message before sending.")
     else if needsAgent then Some("Choose an agent before sending.")
     else None
+  }
+
+  def canGenerate: Boolean = generationEnabled && executionBlockedReason.isEmpty && !current.creating &&
+    !current.publicationPending && current.serverPending.isEmpty && agents.nonEmpty
+
+  /** A bare Graph message has no mounted Chat feed. Its confirmed graph path supplies the history, but existing
+    * per-session review and publication guards still apply, even if a different composer is active.
+    */
+  def canGenerateFromGraph(source: SessionId): Boolean =
+    enabled && generationEnabled && agents.nonEmpty && pending.isEmpty && !voiceBusy && !branchBusy &&
+      conversations
+        .get(source.value)
+        .forall(c =>
+          !c.reviewRequired && !c.publicationPending && c.terminalHead.isEmpty && c.serverPending.isEmpty && !c.loading
+        )
+
+  /** Only the canonical feed can supply these actions. Neither pending cards nor inventory summaries qualify. */
+  def generationActions: Map[MessageId, ChatGeneration] = {
+    val snapshot =
+      current.snapshot.filter(s => enabled && generationEnabled && s.id.value == active && s.historyHead.isEmpty)
+    snapshot.fold(Map.empty[MessageId, ChatGeneration])(ChatGeneration.actions(_, current.failure))
+  }
 
   /** Sending is allowed only when connection, pending-work, history, draft and agent checks all pass. */
   def canSend: Boolean = sendBlockedReason.isEmpty
@@ -175,7 +262,7 @@ private[webharness] final class ChatModel(
       .map(_.id)
       .orElse(Option.when(key.nonEmpty)(SessionId.unsafe(key)))
       .orElse(s.current.name)
-      .getOrElse(SessionId.unsafe(java.util.UUID.randomUUID().toString))
+      .getOrElse(SessionId.fresh())
     edit(key)(_.copy(name = Some(target)))
     feedOwner = key
     val terminalAtSubscribe = s.current.terminalHead
@@ -189,8 +276,19 @@ private[webharness] final class ChatModel(
             (value.baseline && !value.loading && value.error.isEmpty && value.snapshot.nonEmpty && terminalAtSubscribe == c.terminalHead)
           val reconciled = c.publicationPending && (c.terminalHead.isEmpty || converged) &&
             !value.loading && value.error.isEmpty && value.pending.isEmpty
+          val baseline = value.baseline && !value.loading && value.error.isEmpty
+          val head = value.snapshot.flatMap(_.messages.lastOption.map(_.id))
+          val failure = c.failure.flatMap { failed =>
+            if value.loading || value.error.nonEmpty then Some(failed)
+            else if failed.head.isEmpty && baseline then
+              // A recovered submit failure can also mean pre-admission rejection. Do not mark the previous prompt.
+              head.filterNot(failed.priorHead.contains).map(id => failed.copy(head = Some(id)))
+            else Option.when(failed.head == head)(failed)
+          }
           c.copy(
-            snapshot = if collision then c.snapshot else value.snapshot.orElse(c.snapshot),
+            snapshot =
+              if collision then c.snapshot else if baseline then value.snapshot else value.snapshot.orElse(c.snapshot),
+            failure = failure,
             creating = c.creating && !(c.newSubmitted && value.snapshot.nonEmpty),
             nameCollision = collision,
             terminalHead = if converged then None else c.terminalHead,
@@ -206,7 +304,11 @@ private[webharness] final class ChatModel(
               if reviewed && c.loading && !value.loading && value.error.isEmpty then false else c.reviewRequired,
             notice = if collision then
               "That conversation name already exists. Explicitly resume it or choose another name. Your New draft is retained."
-            else value.error.getOrElse(c.notice)
+            else
+              value.error.getOrElse(
+                if failure.isEmpty && (c.failure.exists(_.head.nonEmpty) || (reviewed && baseline)) then ""
+                else c.notice
+              )
           )
         }
         if !state.now().conversations(feedOwner).publicationPending then stopPublicationRead()
@@ -256,6 +358,7 @@ private[webharness] final class ChatModel(
     state.update(s =>
       s.copy(
         enabled = OrchestratorWSClient.canChat(info) && initializedIdentity.nonEmpty,
+        generationEnabled = info.identity.role == Role.Operator && info.methods.contains(TurnGenerate.method),
         agents = agents,
         defaultAgentId = defaultAgent,
         // Reconnecting must preserve explicit selections, including a deliberately cleared selection.
@@ -275,6 +378,7 @@ private[webharness] final class ChatModel(
     stopRecoveryRead()
     stopInventory()
     retire()
+    // Keep the negotiated capability for a late disconnect callback; enabled gates all actions.
     state.update(_.copy(enabled = false))
   }
 
@@ -422,7 +526,7 @@ private[webharness] final class ChatModel(
   /** Explicit read-only resubscription; successful baseline is required before authoring. */
   def reload(): Unit = if mounted && connected then { retire(); attach(reviewed = true) }
 
-  /** New conversation is a local draft. Submission is the only remote authoring operation. */
+  /** New conversation is a local draft until its first submission. */
   def newConversation(name: String): Unit = {
     val s = state.now()
     if s.enabled && s.pending.isEmpty && !s.voiceBusy then {
@@ -442,6 +546,9 @@ private[webharness] final class ChatModel(
     }
   }
 
+  private def newRecoveryId: Option[String] =
+    Option.when(connectionInfo.exists(_.methods.contains(TurnRecover.method)))(java.util.UUID.randomUUID().toString)
+
   def send(): Unit = {
     val s = state.now()
     s.sendBlockedReason match {
@@ -449,66 +556,111 @@ private[webharness] final class ChatModel(
       case None         =>
         // Give the captured draft a stable key before authoring; the empty-key composer remains reusable.
         val key = if s.active.isEmpty then s.current.name.get.value else s.active
+        val params = TurnSubmit.Params(
+          if s.current.creating then TurnSubmit.Target.New(s.current.name)
+          else TurnSubmit.Target.Existing(s.current.snapshot.get.id),
+          s.current.agent.get,
+          AgentTask(s.current.draft),
+          initializedIdentity.get,
+          s.current.snapshot.flatMap(_.messages.lastOption.map(_.id)),
+          s.current.resetContinuation,
+          newRecoveryId
+        )
+        val pending = ChatPendingTurn(key, params, connectionInfo.get.serverInstanceId)
         if feedOwner == s.active then feedOwner = key
         state.update { current =>
           val conversations = current.conversations.updated(
             key,
-            s.current.copy(draft = "", notice = "", newSubmitted = s.current.creating)
+            s.current.copy(
+              draft = "",
+              notice = "",
+              failure = None,
+              newSubmitted = s.current.creating,
+              resetContinuation = false
+            )
           )
           current.copy(
             active = key,
-            pending = Some(
-              ChatPendingTurn(
-                key,
-                initializedIdentity.get,
-                s.current.draft,
-                Option.when(connectionInfo.exists(_.methods.contains(TurnRecover.method)))(
-                  java.util.UUID.randomUUID().toString
-                ),
-                connectionInfo.fold("")(_.serverInstanceId)
-              )
-            ),
+            pending = Some(pending),
             conversations = if key == s.active then conversations
             else conversations.updated("", ChatConversation(agent = current.defaultAgentId))
           )
         }
-        submit(key)
+        client.submitTurn(params).onComplete { result =>
+          if !recoverInterrupted(pending, result) then complete(key, params, result)
+        }
     }
   }
 
-  private def submit(id: String): Unit = {
+  def generate(action: ChatGeneration, agent: AgentId): Unit = {
     val s = state.now()
-    val conversation = s.conversations(id)
-    val params = TurnSubmit.Params(
-      if conversation.creating then TurnSubmit.Target.New(conversation.name)
-      else TurnSubmit.Target.Existing(conversation.snapshot.map(_.id).getOrElse(SessionId.unsafe(id))),
-      conversation.agent.get,
-      AgentTask(s.pending.get.prompt),
-      s.pending.get.author,
-      conversation.snapshot.flatMap(_.messages.lastOption.map(_.id)),
-      conversation.resetContinuation,
-      s.pending.get.recoveryId
-    )
-    edit(id)(_.copy(resetContinuation = false, loading = false, notice = ""))
-    client.submitTurn(params).onComplete { result =>
-      val unknown = result match {
-        case Failure(error: OrchestratorWSClient.RpcException) => !TurnSubmit.isKnownRejection(error.error.code)
-        case Failure(_)                                        => true
-        case _                                                 => false
-      }
-      if unknown && state.now().pending.exists(_.recoveryId.nonEmpty) then {
-        state.update(s => s.copy(pending = s.pending.map(_.copy(recovering = true))))
-        edit(id)(
-          _.copy(notice =
-            "Connection interrupted. Recovering the original turn's status; the prompt will not be resent."
-          )
-        )
-        recoverPending()
-      } else complete(id, params, result)
+    if s.canGenerate && s.agents.contains(agent) && s.generationActions.valuesIterator.contains(action) then {
+      startGeneration(action, agent, None)
     }
   }
 
-  /** Poll only the read-only status endpoint. The original turn.submit is never resent. */
+  /** The inspector owns only destination navigation. A route change or new selection retires that callback, not this
+    * captured request or its recovery bookkeeping.
+    */
+  def generateFromGraph(action: ChatGeneration, agent: AgentId, destination: String => Unit): Unit = {
+    val s = state.now()
+    if s.canGenerateFromGraph(action.source) && s.agents.contains(agent) then
+      startGeneration(action, agent, Some(destination))
+  }
+
+  private def startGeneration(
+      action: ChatGeneration,
+      agent: AgentId,
+      graphDestination: Option[String => Unit]
+  ): Unit = {
+    val source = action.source.value
+    val params =
+      TurnGenerate.Params(action.source, action.mode, action.head, agent, initializedIdentity.get, newRecoveryId)
+    val pending =
+      ChatPendingTurn(source, params, connectionInfo.get.serverInstanceId, graphDestination = graphDestination)
+    state.update { current =>
+      val conversation =
+        current.conversations.getOrElse(source, ChatConversation(creating = false, agent = current.defaultAgentId))
+      current.copy(
+        pending = Some(pending),
+        conversations = current.conversations.updated(source, conversation.copy(notice = "", failure = None))
+      )
+    }
+    client.generateTurn(params).onComplete { result =>
+      if !recoverInterrupted(pending, result) then
+        result match {
+          case Success(GenerationOutcome.Succeeded(session, answer)) =>
+            finishGeneration(params, Some(session.id), session.head, None, Some(answer.text))
+          case Success(GenerationOutcome.Failed(session, error)) =>
+            finishGeneration(params, session.map(_.id), session.flatMap(_.head), Some(error), None)
+          case Failure(error: OrchestratorWSClient.RpcException) if TurnGenerate.isKnownRejection(error.error.code) =>
+            requireReview(
+              source,
+              s"Generation rejected: ${error.getMessage}. Reload history to review the saved context."
+            )
+          case Failure(_) => requireReview(source, unknownNotice)
+        }
+    }
+  }
+
+  private def recoverInterrupted(pending: ChatPendingTurn, result: Try[?]): Boolean = {
+    val unknown = result match {
+      case Failure(error: OrchestratorWSClient.RpcException) => !TurnSubmit.isKnownRejection(error.error.code)
+      case Failure(_)                                        => true
+      case _                                                 => false
+    }
+    val recover = unknown && pending.recoveryId.nonEmpty
+    if recover then {
+      state.update(_.copy(pending = Some(pending.copy(recovering = true))))
+      edit(pending.conversation)(
+        _.copy(notice = "Connection interrupted. Checking the original turn's status; no request will be replayed.")
+      )
+      recoverPending()
+    }
+    recover
+  }
+
+  /** Poll only the read-only status endpoint. The original mutation is never resent. */
   private def recoverPending(): Unit = state.now().pending.filter(_.recovering).foreach { pending =>
     if connected && !recoveryReading && cancelRecovery.isEmpty then {
       val sameServer = connectionInfo
@@ -557,32 +709,114 @@ private[webharness] final class ChatModel(
     )
   }
 
+  private val unknownNotice =
+    "Turn status unavailable. It may still be running. Reload and review saved conversations; do not duplicate the turn."
+
+  private def requireReview(id: String, notice: String): Unit = {
+    edit(id)(_.copy(reviewRequired = true, reloadRequired = true, resetContinuation = true, notice = notice))
+    state.update(_.copy(pending = None))
+    notify(UiNotice(notice, "warn"))
+  }
+
   private def finishRecovery(pending: ChatPendingTurn, status: TurnRecover.Result): Unit = {
     stopRecoveryRead()
     recoveryFailures = 0
-    val succeeded = status.isInstanceOf[TurnRecover.Result.Succeeded]
-    val notice = status match {
-      case _: TurnRecover.Result.Succeeded =>
-        "Connection recovered. The original turn completed; refreshing saved history. No prompt was resent."
-      case _: TurnRecover.Result.Failed =>
-        "Connection recovered. The original turn failed. Review refreshed history before manually sending again."
-      case _ =>
-        "Turn status unavailable (server changed, record expired, or submission not observed). It may still be running. Review saved history before manually resending; do not duplicate the turn."
+    val failed = "Connection recovered. The original turn failed. Review saved history."
+    pending.request match {
+      case params: TurnGenerate.Params =>
+        status match {
+          case TurnRecover.Result.Succeeded(destination) => finishGeneration(params, destination, None, None, None)
+          case TurnRecover.Result.Failed(destination)    =>
+            finishGeneration(params, destination, None, Some(ApplicationError("execution_failed", failed)), None)
+          case _ => requireReview(pending.conversation, unknownNotice)
+        }
+      case params: TurnSubmit.Params =>
+        val succeeded = status.isInstanceOf[TurnRecover.Result.Succeeded]
+        val notice = status match {
+          case _: TurnRecover.Result.Succeeded =>
+            "Connection recovered. The original turn completed; refreshing saved history. No prompt was resent."
+          case _: TurnRecover.Result.Failed => failed
+          case _                            => unknownNotice
+        }
+        val supportsGeneration = state.now().generationEnabled
+        edit(pending.conversation)(c =>
+          c.copy(
+            draft = if !succeeded && !supportsGeneration && c.draft.isEmpty then params.task.prompt else c.draft,
+            reviewRequired = !succeeded,
+            reloadRequired = true,
+            feedReady = false,
+            resetContinuation = c.resetContinuation || !succeeded,
+            notice = if succeeded then "" else notice,
+            failure = Option.when(supportsGeneration && status.isInstanceOf[TurnRecover.Result.Failed])(
+              ChatFailure(None, params.agentId, params.expectedHead)
+            )
+          )
+        )
+        state.update(_.copy(pending = None))
+        notify(UiNotice(notice, if succeeded then "info" else "warn"))
+        // Recover canonical history, never a result snapshot or an auto-read/replayed completion event.
+        if state.now().active == pending.conversation then { retire(); attach() }
     }
-    edit(pending.conversation)(c =>
-      c.copy(
-        draft = if !succeeded && c.draft.isEmpty then pending.prompt else c.draft,
-        reviewRequired = !succeeded,
-        reloadRequired = true,
+  }
+
+  private def finishGeneration(
+      params: TurnGenerate.Params,
+      destination: Option[SessionId],
+      head: Option[MessageId],
+      error: Option[ApplicationError],
+      answer: Option[String]
+  ): Unit = {
+    val source = params.source.value
+    val validDestination = params.mode match {
+      case TurnGenerate.Mode.Continue      => destination.filter(_ == params.source)
+      case _: TurnGenerate.Mode.Regenerate => destination.filterNot(_ == params.source)
+    }
+    validDestination match {
+      case None =>
+        requireReview(source, error.fold(unknownNotice)(e => s"${e.message} Reload and review saved conversations."))
+      case Some(id) =>
+        val graphDestination = state.now().pending.flatMap(_.graphDestination)
+        finishSavedTurn(source, id.value, params.agentId, head, error)
+        graphDestination.foreach(_(id.value))
+        answer.foreach(text => completedReplies.emit(CompletedChatReply(id.value, text)))
+    }
+  }
+
+  /** A terminal state identifies where to subscribe, never supplies transcript data. The user may already be elsewhere.
+    */
+  private def finishSavedTurn(
+      source: String,
+      target: String,
+      agent: AgentId,
+      head: Option[MessageId],
+      error: Option[ApplicationError]
+  ): Unit = {
+    val s = state.now()
+    val follow =
+      s.active == target || (s.active == source && inventoryEnabled && s.pending.forall(_.graphDestination.isEmpty))
+    val unknown = error.exists(_.code == "execution_unknown")
+    val notice = error.fold("")(e => if unknown then s"${e.message} Reload and review saved history." else e.message)
+    if follow then retire()
+    state.update { state =>
+      val conversation = state.conversations.getOrElse(target, ChatConversation(agent = Some(agent)))
+      val saved = conversation.copy(
+        creating = false,
+        newSubmitted = false,
         feedReady = false,
-        resetContinuation = c.resetContinuation || !succeeded,
-        notice = if succeeded then "" else notice
+        reloadRequired = true,
+        reviewRequired = unknown,
+        resetContinuation = conversation.agent != Some(agent) || error.nonEmpty,
+        serverPending = Nil,
+        notice = notice,
+        failure = Option.when(error.nonEmpty && !unknown)(ChatFailure(head, agent))
       )
-    )
-    state.update(_.copy(pending = None))
-    notify(UiNotice(notice, if succeeded then "info" else "warn"))
-    // Recover canonical history, never a result snapshot or an auto-read/replayed completion event.
-    if state.now().active == pending.conversation then { retire(); attach() }
+      val conversations =
+        state.conversations.updated(source, state.conversations(source).copy(notice = "")).updated(target, saved)
+      state.copy(active = if follow then target else state.active, pending = None, conversations = conversations)
+    }
+    if follow then attach()
+    if error.nonEmpty then notify(UiNotice(s"Turn failed in $target: $notice", "error"))
+    else if !follow && target != source then notify(UiNotice(s"Regenerated in conversation $target.", "info"))
   }
 
   private def complete(id: String, params: TurnSubmit.Params, result: Try[TurnOutcome]): Unit = {
@@ -594,17 +828,19 @@ private[webharness] final class ChatModel(
         val head = snapshot.head
           .filterNot(id => conversation.snapshot.exists(_.messages.exists(_.id == id)))
         conversation.copy(creating = false, terminalHead = head)
+      case Success(TurnOutcome.Failed(PromptAcceptance.Accepted, Some(session), error))
+          if session.id.value == id && state.now().generationEnabled =>
+        finishSavedTurn(id, id, params.agentId, session.head, Some(error))
+        return
       case Success(TurnOutcome.Failed(acceptance, _, error)) =>
-        notify(UiNotice(s"Turn failed: ${error.message}. Draft retained; reload history before resending.", "error"))
+        val notice = s"${error.message} (prompt: $acceptance). Reload and review saved history."
+        notify(UiNotice(s"Turn failed: $notice", "error"))
         conversation.copy(
-          draft = recoveryDraft,
+          draft = if acceptance == PromptAcceptance.NotAccepted then recoveryDraft else conversation.draft,
           reloadRequired = true,
           reviewRequired = true,
           resetContinuation = true,
-          notice = if conversation.snapshot.nonEmpty then
-            s"${error.message} (prompt: $acceptance). Draft retained. Reload history before manually sending again."
-          else
-            s"${error.message} (prompt: $acceptance). Draft retained. Inspect the session list and resume any saved conversation before manually resending."
+          notice = notice
         )
       case Failure(error: OrchestratorWSClient.RpcException) if TurnSubmit.isKnownRejection(error.error.code) =>
         notify(UiNotice(s"Turn rejected: ${error.getMessage}. Reload history before resending.", "error"))
@@ -626,12 +862,11 @@ private[webharness] final class ChatModel(
           )
         )
         conversation.copy(
-          draft = recoveryDraft,
+          draft = if state.now().generationEnabled then conversation.draft else recoveryDraft,
           reloadRequired = true,
           reviewRequired = true,
           resetContinuation = true,
-          notice =
-            s"Result unknown: ${error.getMessage}. The turn may still be running. Inspect the session list and resume the saved conversation before manually resending; do not duplicate a running turn."
+          notice = unknownNotice
         )
     }
     val succeeded = result.toOption.exists(_.isInstanceOf[TurnOutcome.Succeeded])

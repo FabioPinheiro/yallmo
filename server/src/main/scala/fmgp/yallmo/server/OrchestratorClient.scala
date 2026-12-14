@@ -23,6 +23,16 @@ trait OrchestratorClient {
   ): IO[OrchestratorClient.Error, TurnOutcome] =
     ZIO.fail(OrchestratorClient.Error.Remote(JsonRpc.Error.MethodNotFound))
 
+  def generateTurn(params: TurnGenerate.Params): IO[OrchestratorClient.Error, GenerationOutcome] = {
+    val _ = params
+    ZIO.fail(OrchestratorClient.Error.Remote(JsonRpc.Error.MethodNotFound))
+  }
+
+  def recoverTurn(id: String): IO[OrchestratorClient.Error, TurnRecover.Result] = {
+    val _ = id
+    ZIO.fail(OrchestratorClient.Error.Remote(JsonRpc.Error.MethodNotFound))
+  }
+
   /** Optional title-only mutation; None resets the title without changing the session ID. */
   def renameSession(params: SessionsRename.Params): IO[OrchestratorClient.Error, SessionState] = {
     val _ = params

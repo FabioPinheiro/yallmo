@@ -24,8 +24,7 @@ object Transcriber {
   ): Transcriber = new Transcriber {
     def transcribe(audio: CapturedAudio): IO[YallmoError, String] =
       for {
-        uuid <- Random.nextUUID
-        id = SessionId.unsafe(s"transcription-$uuid")
+        id <- ZIO.succeed(SessionId.fresh(prefix = "transcription"))
         _ <- (orchestrator.createSession(id, Chunk(userId, agent.id)) *>
           orchestrator.appendWithBlobBytes(id, userId, audio.input, audio.bytes))
           .mapError(_ =>
@@ -53,7 +52,7 @@ object Transcriber {
   }
 
   private def extract(response: AgentTurnResponse): Either[YallmoError, String] = {
-    val texts = response.output.collect { case MessagePayload.Assistant(text) => text }
+    val texts = response.output.collect { case MessagePayload.Assistant(text, _) => text }
     if response.stopReason != LlmStopReason.Stop || texts.size != response.output.size then
       Left(YallmoError.InvalidConfig("Voice transcription returned an unsupported response; no actions were executed."))
     else {

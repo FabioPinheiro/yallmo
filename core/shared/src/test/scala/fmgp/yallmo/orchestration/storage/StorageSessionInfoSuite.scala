@@ -186,24 +186,155 @@ abstract class StorageSessionInfoSuite extends FunSuite {
     }
   }
 
-  test("fork creates fresh metadata and source lineage, without inheriting archive or descriptive state") {
+  test("fork shares ancestry and starts fresh state without inheriting session-only participants or lineage") {
     withStorage { storage =>
       val target = SessionId.unsafe("fork")
       for {
         _ <- storage.createSession(id, agents, Some(SessionInfo(title = Some("Source"), status = Some("Done"))))
-        _ <- StorageTestMessages.persistTurn(storage, id, author, Chunk(Message.User("shared history")))
+        saved <- StorageTestMessages.persistTurn(storage, id, author, Chunk(Message.User("shared history")))
+        _ <- storage.addSessionAgent(id, AgentId("unused-participant"))
         source <- storage.setSessionArchived(id, 0L, true)
-        forked <- storage.fork(id, target)
+        forked <- storage.fork(saved.messages.last.id, target)
         loaded <- storage.loadSession(id)
       } yield {
         assertEquals(forked.id, target)
         assertEquals(forked.messages, source.messages)
-        assertEquals(forked.agentIds, source.agentIds)
-        assertEquals(forked.info, Some(SessionInfo(parentSessionId = Some(id))))
+        assertEquals(forked.agentIds, agents)
+        assertEquals(forked.info, None)
         assertEquals(forked.meta.map(_.revision), Some(0L))
         assertEquals(forked.meta.flatMap(_.archivedAt), None)
         assert(forked.meta.flatMap(_.createdAt).nonEmpty)
         assertEquals(loaded, source)
+      }
+    }
+  }
+
+  test("fork includes only ancestry through the selected message, even when sessions share or advance past it") {
+    withStorage { storage =>
+      val target = SessionId.unsafe("prefix-fork")
+      for {
+        _ <- storage.createSession(id, agents)
+        saved <- StorageTestMessages.persistTurn(
+          storage,
+          id,
+          author,
+          Chunk(Message.User("prompt"), Message.Assistant("answer"), Message.User("later"))
+        )
+        at = saved.messages.head.id
+        shared <- storage.fork(at, SessionId.unsafe("shared"))
+        forked <- storage.fork(at, target)
+        loaded <- storage.loadSession(target)
+        unchanged <- storage.loadSession(id)
+      } yield {
+        assertEquals(forked.messages, saved.messages.take(1))
+        assertEquals(shared.messages, forked.messages)
+        assertEquals(forked.ref.head, Some(at))
+        assertEquals(forked.info, None)
+        assertEquals(loaded, forked)
+        assertEquals(unchanged, saved)
+      }
+    }
+  }
+
+  test("fork accepts standalone ancestry without any source session and derives distinct authors in history order") {
+    withStorage { storage =>
+      val secondAuthor = AgentId("second-author")
+      val first = Message(MessageData(author, None, Instant.EPOCH, Message.User("first")))
+      val second = Message(MessageData(secondAuthor, Some(first.id), Instant.EPOCH, Message.Assistant("second")))
+      val third = Message(MessageData(author, Some(second.id), Instant.EPOCH, Message.User("third")))
+      for {
+        _ <- ZIO.foreachDiscard(Seq(first, second, third))(storage.putMessage)
+        forked <- storage.fork(third.id, id)
+        loaded <- storage.loadSession(id)
+        sessions <- storage.listSessions
+        inventory <- storage.listMessages
+      } yield {
+        assertEquals(forked.messages, Seq(first, second, third))
+        assertEquals(forked.agentIds, Seq(author, secondAuthor))
+        assertEquals(forked.info, None)
+        assertEquals(loaded, forked)
+        assertEquals(sessions.map(_.id), Chunk(id))
+        assertEquals(inventory.map(_.id).toSet, Set(first.id, second.id, third.id))
+      }
+    }
+  }
+
+  test("fork accepts stored messages detached from session history") {
+    withStorage { storage =>
+      val target = SessionId.unsafe("detached-fork")
+      for {
+        _ <- storage.createSession(id, agents)
+        saved <- StorageTestMessages.persistTurn(storage, id, author, Chunk(Message.User("detached")))
+        at = saved.messages.last.id
+        _ <- storage.compareAndSetSessionHead(id, Some(at), None)
+        forked <- storage.fork(at, target)
+        source <- storage.loadSession(id)
+      } yield {
+        assertEquals(forked.messages, saved.messages)
+        assertEquals(source.messages, Seq.empty)
+      }
+    }
+  }
+
+  test("fork rejects missing messages and existing targets without creating or changing sessions") {
+    withStorage { storage =>
+      val target = SessionId.unsafe("rejected-fork")
+      val message = Message(MessageData(author, None, Instant.EPOCH, Message.User("stored")))
+      for {
+        missing <- storage.fork(MessageId.sha256("missing"), target).either
+        _ <- storage.putMessage(message)
+        existing <- storage.createSession(id, agents)
+        collision <- storage.fork(message.id, id).either
+        sessions <- storage.listSessions
+        unchanged <- storage.loadSession(id)
+      } yield {
+        assertEquals(missing, Left(YallmoError.InvalidMessage("Missing, cyclic or invalid message ancestry")))
+        assertEquals(collision, Left(YallmoError.SessionAlreadyExists(id)))
+        assertEquals(sessions.map(_.id), Chunk(id))
+        assertEquals(unchanged, existing)
+      }
+    }
+  }
+
+  test("fork at an immutable message is unaffected by a competing source append") {
+    withStorage { storage =>
+      val target = SessionId.unsafe("racing-fork")
+      val first = Message(MessageData(author, None, Instant.EPOCH, Message.User("first")))
+      val second = Message(MessageData(author, Some(first.id), Instant.EPOCH, Message.User("second")))
+      for {
+        _ <- storage.createSession(id, agents)
+        _ <- storage.putMessagesAndUpdateSession(id, None, Seq(first))
+        results <- storage
+          .fork(first.id, target)
+          .zipPar(
+            storage.putMessagesAndUpdateSession(id, Some(first.id), Seq(second))
+          )
+        (forked, appended) = results
+        storedTarget <- storage.loadSession(target)
+        source <- storage.loadSession(id)
+      } yield {
+        assertEquals(source, appended)
+        assertEquals(source.messages, Seq(first, second))
+        assertEquals(forked.messages, Seq(first))
+        assertEquals(storedTarget, forked)
+      }
+    }
+  }
+
+  test("concurrent forks into the same target admit exactly one winner") {
+    withStorage { storage =>
+      val message = Message(MessageData(author, None, Instant.EPOCH, Message.User("stored")))
+      for {
+        _ <- storage.putMessage(message)
+        results <- ZIO.foreachPar(1 to 8)(_ => storage.fork(message.id, id).either)
+        loaded <- storage.loadSession(id)
+      } yield {
+        assertEquals(results.count(_.isRight), 1)
+        assertEquals(
+          results.collect { case Left(error) => error }.toSet,
+          Set[YallmoError](YallmoError.SessionAlreadyExists(id))
+        )
+        assertEquals(loaded.messages, Seq(message))
       }
     }
   }

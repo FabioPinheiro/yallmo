@@ -57,7 +57,7 @@ private[webharness] final class GraphSessionCreateModel(
     if enabled.now() && !otherBusy() && !attempts.now().values.exists(_.saving) &&
       !attempts.now().get(head).exists(_.reviewRequired)
     then {
-      val attempt = GraphSessionCreation(SessionId.unsafe(s"session-${java.util.UUID.randomUUID()}"))
+      val attempt = GraphSessionCreation(SessionId.fresh())
       val current = epoch
       val connection = connectionVersion()
       attempts.update(_.updated(head, attempt))

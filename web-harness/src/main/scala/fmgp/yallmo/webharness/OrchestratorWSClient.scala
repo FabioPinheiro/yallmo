@@ -191,6 +191,7 @@ final class OrchestratorWSClient private[webharness] (
     read(head, Nil, Set.empty)
   }
   def submitTurn(params: TurnSubmit.Params): Future[TurnOutcome] = request(TurnSubmit.method, params)
+  def generateTurn(params: TurnGenerate.Params): Future[GenerationOutcome] = request(TurnGenerate.method, params)
   private[webharness] def recoverTurn(id: String): Future[TurnRecover.Result] =
     request(TurnRecover.method, TurnRecover.Params(id))
   def submitBranch(params: BranchesSubmit.Params): Future[BranchOutcome] = request(BranchesSubmit.method, params)
@@ -389,13 +390,13 @@ final class OrchestratorWSClient private[webharness] (
     case Some(_) if pending.size >= 128 => Future.failed(new RuntimeException("Too many pending requests"))
     case Some(connection)               =>
       val context = generation
-      val terminal = method == TurnSubmit.method || method == BranchesSubmit.method
+      val terminal = method == TurnSubmit.method || method == TurnGenerate.method || method == BranchesSubmit.method
       nextId += 1
       val id = nextId.toString
       val result = Promise[Json]()
       // Execution is terminal-response only and may legitimately outlast a read deadline.
       val timer = Option.when(
-        method != TurnSubmit.method && method != BranchesSubmit.method && method != AgentsInvoke.method && method != ProvidersLoginComplete.method
+        !terminal && method != AgentsInvoke.method && method != ProvidersLoginComplete.method
       )(setTimeout(timeoutMillis) {
         pending.get(id).foreach { entry =>
           val error = new RequestTimeout(method)
@@ -411,9 +412,7 @@ final class OrchestratorWSClient private[webharness] (
       pending(id) = Pending(
         result,
         timer,
-        value =>
-          if method != TurnSubmit.method && method != BranchesSubmit.method then
-            observeReply(method, observationParams, value)
+        value => if !terminal then observeReply(method, observationParams, value)
       )
       try connection.send(JsonRpc.Request(Json.Str(id), method, params).toJson)
       catch { case NonFatal(error) => terminate(error) }
@@ -441,8 +440,7 @@ final class OrchestratorWSClient private[webharness] (
           if terminal && context != generation then throw new RuntimeException("Terminal result context retired")
           val decoded = value.as[A].fold(_ => throw new RuntimeException("Invalid server result"), identity)
           // Continuations are not observed until the terminal domain value is completely decoded.
-          if method == TurnSubmit.method || method == BranchesSubmit.method then
-            observeReply(method, observationParams, value)
+          if terminal then observeReply(method, observationParams, value)
           decoded
         }
   }

@@ -306,6 +306,43 @@ final class OrchestratorWSClientSuite extends FunSuite {
     }
   }
 
+  test("turn.generate has no read deadline and assembles the terminal continuation exactly once") {
+    val h = new Harness(timeout = 40)
+    val head = MessageId.sha256("latest")
+    val answer = MessageId.sha256("historical")
+    val agent = AgentId("alternate")
+    val params = TurnGenerate.Params(
+      SessionId.unsafe("source"),
+      TurnGenerate.Mode.Regenerate(answer),
+      head,
+      agent,
+      AgentId("web-user-viewer")
+    )
+    val destination = SessionState(SessionId.unsafe("destination"), List(agent), 1, Some(head))
+    val outcome: GenerationOutcome =
+      GenerationOutcome.Failed(Some(destination), ApplicationError("execution_failed", "Failed"))
+    val text = outcome.toJson
+    for {
+      _ <- h.initialize(methods = List(TurnGenerate.method))
+      turn = h.client.generateTurn(params)
+      request <- h.awaitRequest(TurnGenerate.method)
+      _ = assertEquals(decode[TurnGenerate.Params](request.params.toJson), params)
+      read = h.client.agents()
+      _ <- h.awaitRequest(AgentsList.method)
+      _ <- read.failed
+      _ = assert(!turn.isCompleted)
+      _ = h.reply(request, RpcContinuation("generation"))
+      page <- h.awaitRequest(EventsRead.method)
+      _ = h.reply(page, EventsRead.Result(0, text, text.length, true))
+      result <- turn
+    } yield {
+      assertEquals(result, outcome)
+      assertEquals(h.sent.count(_.method == TurnGenerate.method), 1)
+      assert(!h.sent.exists(_.method == TurnSubmit.method))
+      h.client.close()
+    }
+  }
+
   test("branches.submit uses strict sessionless DTOs and no short read deadline") {
     val h = new Harness(timeout = 30)
     val parent = MessageId.sha256("branch-parent")

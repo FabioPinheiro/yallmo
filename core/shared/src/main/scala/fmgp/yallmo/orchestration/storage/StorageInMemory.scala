@@ -197,20 +197,22 @@ private[orchestration] final class StorageInMemory private (
   override def getBlob(blobId: BlobId): IO[YallmoError, Blob] =
     blobs.get.flatMap(current => ZIO.fromOption(current.get(blobId)).orElseFail(YallmoError.BlobMissing(blobId)))
 
-  override def fork(source: SessionId, target: SessionId): IO[YallmoError, Session] =
-    Clock.instant.flatMap { now =>
-      sessions
-        .modify { current =>
-          if current.contains(target) then (Left(YallmoError.SessionAlreadyExists(target)), current)
-          else
-            current.get(source).toRight(YallmoError.SessionNotFound(source)) match
-              case Left(error)    => (Left(error), current)
-              case Right(session) =>
-                val ref = SessionRecords.forked(source, session.ref, now)
-                val forked = session.copy(id = target, meta = ref.meta, info = ref.info)
-                (Right(forked), current.updated(target, forked))
-        }
-        .flatMap(ZIO.fromEither)
+  override def fork(at: MessageId, target: SessionId): IO[YallmoError, Session] =
+    publication.withPermit {
+      for {
+        exists <- sessions.get.map(_.contains(target))
+        _ <- ZIO.fail(YallmoError.SessionAlreadyExists(target)).when(exists)
+        inventory <- standalone.get
+        messages <- StoreageUtils.ancestry(inventory, Some(at))
+        now <- Clock.instant
+        forked = SessionRecords.fork(target, messages, now)
+        saved <- sessions
+          .modify { current =>
+            if current.contains(target) then (Left(YallmoError.SessionAlreadyExists(target)), current)
+            else (Right(forked), current.updated(target, forked))
+          }
+          .flatMap(ZIO.fromEither)
+      } yield saved
     }
 
   private def validateAgentIds(id: SessionId, agentIds: Seq[AgentId]): Either[YallmoError, Unit] =

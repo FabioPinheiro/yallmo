@@ -2,12 +2,12 @@ package fmgp.yallmo.server.application
 
 import fmgp.yallmo.model.UserId
 import fmgp.yallmo.server.jsonrpc.JsonRpc
-import fmgp.yallmo.server.protocol.YallmoProtocol.{ErrorCode, TurnOutcome, TurnRecover}
+import fmgp.yallmo.server.protocol.YallmoProtocol.{ErrorCode, GenerationOutcome, TurnOutcome, TurnRecover}
 import zio.*
 
 /** Bounded process-local status, not a result ledger or idempotency/replay service. Active records never expire or
   * evict; when full, tracked submissions are rejected before execution. Terminal records expire after 15 minutes. Only
-  * a status and authenticated owner are retained, never prompts, transcripts, credentials or provider data.
+  * status, authenticated owner and an optional generation destination are retained, never prompts or provider data.
   */
 private[application] final class TurnRecoveryRegistry private (
     entries: Ref[Map[(UserId, String), TurnRecoveryRegistry.Entry]],
@@ -16,7 +16,9 @@ private[application] final class TurnRecoveryRegistry private (
 ) {
   import TurnRecoveryRegistry.*
 
-  def track(owner: UserId, id: String)(effect: IO[JsonRpc.Error, TurnOutcome]): IO[JsonRpc.Error, TurnOutcome] =
+  def track[A <: TurnOutcome | GenerationOutcome](owner: UserId, id: String)(
+      effect: IO[JsonRpc.Error, A]
+  ): IO[JsonRpc.Error, A] =
     ZIO.uninterruptibleMask { restore =>
       for {
         _ <- ZIO.fail(JsonRpc.Error.InvalidParams).unless(TurnRecover.validId(id))
@@ -32,8 +34,10 @@ private[application] final class TurnRecoveryRegistry private (
         _ <- ZIO.fromEither(admitted)
         exit <- restore(effect).exit
         status = exit match {
-          case Exit.Success(_: TurnOutcome.Succeeded)                               => TurnRecover.Result.Succeeded()
-          case Exit.Success(_: TurnOutcome.Failed)                                  => TurnRecover.Result.Failed()
+          case Exit.Success(GenerationOutcome.Succeeded(session, _)) => TurnRecover.Result.Succeeded(Some(session.id))
+          case Exit.Success(GenerationOutcome.Failed(session, _))    => TurnRecover.Result.Failed(session.map(_.id))
+          case Exit.Success(_: TurnOutcome.Succeeded)                => TurnRecover.Result.Succeeded()
+          case Exit.Success(_: TurnOutcome.Failed)                   => TurnRecover.Result.Failed()
           case Exit.Failure(cause) if cause.defects.isEmpty && !cause.isInterrupted => TurnRecover.Result.Failed()
           case _                                                                    => TurnRecover.Result.Unknown()
         }

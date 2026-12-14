@@ -258,6 +258,6 @@ final class OrchestratorBranchSuite extends FunSuite {
     def compareAndSetSessionHead(id: SessionId, expected: Option[MessageId], head: Option[MessageId]) = {
       val _ = (id, expected, head); forbidden
     }
-    def fork(source: SessionId, target: SessionId) = { val _ = (source, target); forbidden }
+    def fork(at: MessageId, target: SessionId) = { val _ = (at, target); forbidden }
   }
 }

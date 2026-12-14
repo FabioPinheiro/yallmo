@@ -97,8 +97,13 @@ final case class NativeFunctionAgent[R <: Agent[Any]](
         .mapError(error => YallmoError.AgentExecutionFailed(id, error.getMessage, error))
         .flatMap { response =>
           val toolCalls = response.output.collect { case MessagePayload.ToolCall(call) => call }
-          val text = response.output.collect { case MessagePayload.Assistant(value) => value }.mkString
-          if toolCalls.nonEmpty then
+          val text = response.output.collect {
+            case MessagePayload.Assistant(value, phase) if !phase.contains(AssistantPhase.Commentary) => value
+          }.mkString
+          if response.stopReason == LlmStopReason.Length || response.stopReason == LlmStopReason.ContentFilter then
+            InferenceMetadata.logUnstored(response.inference) *>
+              ZIO.fail(YallmoError.InvalidAgentDecision("Provider returned incomplete or filtered output"))
+          else if toolCalls.nonEmpty then
             ZIO.succeed(
               AgentTurn(
                 response.output,

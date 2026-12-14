@@ -28,7 +28,7 @@ final class OrchestratorRebaseSuite extends FunSuite {
     MessagePayload.ToolCall(FunctionCall(callId, tool, "{ \"x\" : 1 }", Some("tool-item"))),
     MessagePayload.ToolOutput(FunctionGenericOutput(callId, tool, "original result")),
     MessagePayload.AudioAttachment(blob.id, AudioFormat.Wav, Some("unchanged bytes")),
-    MessagePayload.Assistant("done")
+    MessagePayload.Assistant("done", Some(AssistantPhase.FinalAnswer))
   )
   private val prefix = Message(MessageData(human, None, Instant.ofEpochSecond(500), MessagePayload.User("prefix")))
   private val base = Message(
@@ -439,7 +439,7 @@ final class OrchestratorRebaseSuite extends FunSuite {
       delegate.putMessagesAndUpdateSession(id, head, messages)
     def putBlob(blob: Blob) = delegate.putBlob(blob)
     def getBlob(id: BlobId) = delegate.getBlob(id)
-    def fork(source: SessionId, target: SessionId) = delegate.fork(source, target)
+    def fork(at: MessageId, target: SessionId) = delegate.fork(at, target)
     def readBlob(id: BlobId, timeout: Duration) = delegate.readBlob(id, timeout)
     def beginBlobUpload(id: BlobId, size: Long) = delegate.beginBlobUpload(id, size)
   }

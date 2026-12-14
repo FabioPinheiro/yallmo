@@ -7,7 +7,6 @@ import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.concurrent.ExecutionContext
 import scala.util.{Failure, Success}
-import zio.Chunk
 import zio.json.*
 
 private[webharness] final case class GraphSessionNode(
@@ -48,7 +47,8 @@ private[webharness] final class ConversationGraphModel(
   private var epoch = 0L
   private var subscription = Option.empty[EventSubscription]
   private var confirmed = Map.empty[MessageId, MessageSnapshot]
-  private var pending = Map.empty[String, List[MessageSnapshot]]
+  private var pending = Map.empty[String, EventPending]
+  private var baselineConnection = Option.empty[Long]
   private var sessions = Map.empty[String, PublishedSession]
   // Own acknowledged metadata can merge while Live is paused, without changing event revisions or session heads.
   private var titleOverrides = Map.empty[String, SessionSummary]
@@ -73,6 +73,7 @@ private[webharness] final class ConversationGraphModel(
         head = snapshot.head,
         messageCount = snapshot.messageCount,
         agentIds = snapshot.agentIds,
+        canContinue = snapshot.canContinue,
         error = None
       )
       acceptTitleInfo(snapshot)
@@ -89,7 +90,8 @@ private[webharness] final class ConversationGraphModel(
         snapshot.head,
         0L,
         meta = snapshot.meta,
-        info = snapshot.info
+        info = snapshot.info,
+        canContinue = snapshot.canContinue
       )
       publish()
     }
@@ -106,12 +108,33 @@ private[webharness] final class ConversationGraphModel(
         snapshot.messages.lastOption.map(_.id),
         revision,
         meta = snapshot.meta,
-        info = snapshot.info
+        info = snapshot.info,
+        canContinue = snapshot.canContinue
       )
     publish()
   }
 
   private def eligible: Boolean = enabled && live && connected() && visible()
+
+  /** A paused, completed baseline is usable on its original connection. Previews and optimistic artifacts are not
+    * evidence of a session path. The server checks tool identities and revalidates the saved context at admission.
+    */
+  def generationActions(id: MessageId, branchMessages: List[MessageSnapshot] = Nil): List[ChatGeneration] = {
+    if !enabled || !connected() || !visible() || !baselineConnection.contains(connectionVersion()) then Nil
+    else {
+      val inventory = confirmed ++ branchMessages.iterator.map(m => m.id -> m)
+      inventory.get(id).toList.flatMap { message =>
+        sessions.valuesIterator
+          .filter(s => message.role == "assistant" || (s.canContinue && s.head.contains(id)))
+          .filterNot(s => pending.valuesIterator.exists(_.origin.exists(_.sessionId == s.id)))
+          .flatMap(ChatSessionFeed.snapshot(_, inventory))
+          .filter(_.messages.exists(_.id == id))
+          .flatMap(session => ChatGeneration.actions(session, None).get(id))
+          .toList
+          .sortBy(_.source.value)
+      }
+    }
+  }
 
   def isConfirmed(id: MessageId): Boolean = confirmed.contains(id)
   def enable(): Unit = enabled = true
@@ -143,7 +166,7 @@ private[webharness] final class ConversationGraphModel(
       }
     }
     val snapshot = GraphSnapshot(
-      (confirmed.values.toList ++ pending.valuesIterator.flatten)
+      (confirmed.values.toList ++ pending.valuesIterator.flatMap(_.messages))
         .distinctBy(_.id)
         .sortBy(m => (m.timestamp.toString, MessageId.value(m.id))),
       values.map(s => GraphSessionNode(s.id.value, s.head.map(MessageId.value), s.error, s.info, s.meta)),
@@ -161,6 +184,7 @@ private[webharness] final class ConversationGraphModel(
 
   private def start(recoveries: Int): Unit = {
     stop()
+    baselineConnection = None
     val current = epoch
     val connection = connectionVersion()
     def valid: Boolean = eligible && current == epoch && connection == connectionVersion()
@@ -169,6 +193,7 @@ private[webharness] final class ConversationGraphModel(
     var earlyBytes = 0L
     var sequence = 0L
     def invalid(reason: String): Unit = if valid then {
+      baselineConnection = None
       stop()
       // Optimistic observations are not confirmed inventory. Remove ghosts even if recovery fails.
       pending = Map.empty
@@ -187,9 +212,10 @@ private[webharness] final class ConversationGraphModel(
             event.change match {
               case EventChange.Pending(id, messages) =>
                 val observations = messages.toList.filterNot(m => confirmed.contains(m.id))
-                if observations.nonEmpty then pending += id -> observations else pending -= id
-                if pending.size > MaxBufferedEvents || pending.iterator.map { case (operationId, artifacts) =>
-                    EventPending(operationId, Chunk.fromIterable(artifacts)).toJson.getBytes(UTF_8).length.toLong
+                if observations.nonEmpty then pending += id -> EventPending(id, observations, event.origin)
+                else pending -= id
+                if pending.size > MaxBufferedEvents || pending.valuesIterator.map { operation =>
+                    operation.toJson.getBytes(UTF_8).length.toLong
                   }.sum > MaxBufferedBytes
                 then invalid("Graph pending buffer overflow. Refresh to recover.")
                 else publish()
@@ -240,8 +266,10 @@ private[webharness] final class ConversationGraphModel(
         sequence = initial.startSequence
         // Retain confirmed disconnected branches; only the optimistic overlay is replaceable.
         confirmed ++= initial.messages.map(m => m.id -> m)
-        pending =
-          initial.pending.map(p => p.operationId -> p.messages.toList.filterNot(m => confirmed.contains(m.id))).toMap
+        pending = initial.pending
+          .map(p => p.operationId -> p.copy(messages = p.messages.filterNot(m => confirmed.contains(m.id))))
+          .toMap
+        baselineConnection = Some(connection)
         sessions = initial.sessions.map(s => s.id.value -> s).toMap
         publish(loading = false)
         early.foreach(applyEvent)

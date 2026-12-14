@@ -89,63 +89,51 @@ final class ServerExecutionService private[application] (
   ): IO[JsonRpc.Error, TurnOutcome] = ZIO.suspendSucceed {
     val sessionId = target match {
       case TurnSubmit.Target.Existing(id) => id
-      case TurnSubmit.Target.New(name)    => name.getOrElse(SessionId.unsafe(s"main-${java.util.UUID.randomUUID()}"))
+      case TurnSubmit.Target.New(name)    => name.getOrElse(SessionId.fresh())
     }
-    val execution = ZIO.uninterruptibleMask { restore =>
+    val execution = withSessions(Set(sessionId)) {
       for {
-        admitted <- inFlight.modify(ids => (!ids.contains(sessionId), ids + sessionId))
-        _ <- ZIO.fail(JsonRpc.Error(ErrorCode.Busy, "Session is busy")).unless(admitted)
-        outcome <- restore((for {
-          binding <- checked(application.resolve(agentId))
-          _ <- ZIO
-            .fail(JsonRpc.Error.InvalidParams)
-            .when(target.isInstanceOf[TurnSubmit.Target.New] && expectedHead.nonEmpty)
-          _ <- checked(application.registerUser(author))
-          previous <- target match {
-            case _: TurnSubmit.Target.Existing => checked(application.master.loadSession(sessionId))
-            case _: TurnSubmit.Target.New      =>
-              checked(application.master.createSession(sessionId, Chunk(author, agentId)))
-          }
-          _ <- ZIO
-            .fail(JsonRpc.Error(ErrorCode.Conflict, "Session head changed"))
-            .when(expectedHead.exists(head => !previous.messages.lastOption.exists(_.id == head)))
-          policies <- continuations.get
-          excluded = policies.get(sessionId) match {
-            case Some((id, values)) if id == agentId && !resetContinuation => values
-            case _ => AgentContinuations.continuations(previous.messages.map(_.payload))
-          }
-          _ <- continuations.update(_.updated(sessionId, (agentId, excluded)))
-          outcome <- captureRequest(sessionId)(
-            application.master
-              .submit(
-                sessionId,
-                author,
-                AgentTask(prompt),
-                AgentRunner.execution(
-                  binding,
-                  program => AgentContinuations.withCurrentContinuations(program, 0, Some(excluded))
-                )
-              )
-              .tapError(failure => ZIO.logErrorCause("Session execution failed", Cause.fail(failure.error)))
-              .fold(
-                failure =>
-                  TurnOutcome.Failed(
-                    if failure.acceptedSession.nonEmpty then PromptAcceptance.Accepted
-                    else PromptAcceptance.Unknown,
-                    Some(SessionState.from(failure.acceptedSession.getOrElse(previous))),
-                    ExecutionFailure.applicationError(
-                      failure.error,
-                      ApplicationError("execution_failed", "Execution failed; refresh session before continuing")
-                    )
-                  ),
-                turn =>
-                  TurnOutcome.Succeeded(
-                    SessionState.from(turn.session),
-                    turn.result
+        binding <- checked(application.resolve(agentId))
+        _ <- ZIO
+          .fail(JsonRpc.Error.InvalidParams)
+          .when(target.isInstanceOf[TurnSubmit.Target.New] && expectedHead.nonEmpty)
+        _ <- checked(application.registerUser(author))
+        previous <- target match {
+          case _: TurnSubmit.Target.Existing => checked(application.master.loadSession(sessionId))
+          case _: TurnSubmit.Target.New      =>
+            checked(application.master.createSession(sessionId, Chunk(author, agentId)))
+        }
+        _ <- ZIO
+          .fail(JsonRpc.Error(ErrorCode.Conflict, "Session head changed"))
+          .when(expectedHead.exists(head => !previous.messages.lastOption.exists(_.id == head)))
+        runner <- sessionExecution(sessionId, binding, previous.messages, resetContinuation)
+        outcome <- captureRequest(sessionId)(
+          application.master
+            .submit(
+              sessionId,
+              author,
+              AgentTask(prompt),
+              runner
+            )
+            .tapError(failure => ZIO.logErrorCause("Session execution failed", Cause.fail(failure.error)))
+            .fold(
+              failure =>
+                TurnOutcome.Failed(
+                  if failure.acceptedSession.nonEmpty then PromptAcceptance.Accepted
+                  else PromptAcceptance.Unknown,
+                  Some(SessionState.from(failure.acceptedSession.getOrElse(previous))),
+                  ExecutionFailure.applicationError(
+                    failure.error,
+                    ApplicationError("execution_failed", "Execution failed; refresh session before continuing")
                   )
-              )
-          )
-        } yield outcome)).ensuring(inFlight.update(_ - sessionId))
+                ),
+              turn =>
+                TurnOutcome.Succeeded(
+                  SessionState.from(turn.session),
+                  turn.result
+                )
+            )
+        )
       } yield outcome
     }
     owned {
@@ -168,6 +156,136 @@ final class ServerExecutionService private[application] (
     }
 
   }
+
+  /** The RPC layer validates the acting identity, but no user is enrolled or appended by generation. Admission covers
+    * both sessions before inspecting history. Continue checks the client's observed head; regeneration selects a saved
+    * answer independently of that head and explicitly forks at its original prompt before generating in the target.
+    */
+  def generate(
+      source: SessionId,
+      mode: TurnGenerate.Mode,
+      expectedHead: MessageId,
+      agentId: AgentId,
+      recoveryKey: Option[(UserId, String)] = None
+  ): IO[JsonRpc.Error, GenerationOutcome] = ZIO.suspendSucceed {
+    val target = mode match {
+      case TurnGenerate.Mode.Continue      => source
+      case _: TurnGenerate.Mode.Regenerate => SessionId.fresh()
+    }
+    val execution = withSessions(Set(source, target)) {
+      for {
+        previous <- checked(application.master.loadSession(source))
+        context <- ZIO
+          .fromEither(mode match {
+            case TurnGenerate.Mode.Continue =>
+              if !previous.ref.head.contains(expectedHead) then
+                Left(YallmoError.SessionHeadConflict(source, Some(expectedHead), previous.ref.head))
+              else GenerationContext.continueFrom(previous)
+            case TurnGenerate.Mode.Regenerate(answer) => GenerationContext.forAnswer(previous, answer)
+          })
+          .mapError {
+            case _: YallmoError.InvalidMessage =>
+              JsonRpc.Error(ErrorCode.Rejected, "Saved history is not eligible for this generation")
+            case error => checkedError(error)
+          }
+        binding <- checked(application.resolve(agentId))
+        prepared <- mode match {
+          case TurnGenerate.Mode.Continue           => ZIO.succeed(previous)
+          case TurnGenerate.Mode.Regenerate(answer) =>
+            for {
+              forked <- checked(application.master.fork(context.promptId, target))
+              titled <- checked(
+                application.master.updateSessionInfo(
+                  target,
+                  forked.meta.fold(0L)(_.revision),
+                  Some(
+                    forked.info.getOrElse(SessionInfo()).copy(title = Some(s"regenerate-${MessageId.value(answer)}"))
+                  )
+                )
+              )
+            } yield titled
+        }
+        runner <- sessionExecution(target, binding, prepared.messages, reset = source != target)
+        outcome <- captureRequest(target)(
+          application.master
+            .generate(target, runner)
+            .foldZIO(
+              failure =>
+                failure.acceptedSession.orElse(Option.when(source != target)(prepared)) match {
+                  case None          => checked(ZIO.fail(failure.error))
+                  case Some(session) =>
+                    ZIO.succeed(
+                      GenerationOutcome.Failed(
+                        Some(SessionState.from(session)),
+                        ExecutionFailure.applicationError(
+                          failure.error,
+                          ApplicationError("execution_failed", "Generation failed; refresh session before continuing")
+                        )
+                      )
+                    )
+                },
+              turn => ZIO.succeed(GenerationOutcome.Succeeded(SessionState.from(turn.session), turn.result))
+            )
+        )
+      } yield outcome
+    }
+    owned[GenerationOutcome] {
+      recoveryKey match {
+        case Some((owner, id)) => recovery.track(owner, id)(execution)
+        case None              => execution
+      }
+    } { cause =>
+      cause.failureOption match {
+        case Some(error) if cause.defects.isEmpty && !cause.isInterrupted => ZIO.fail(error)
+        case _                                                            =>
+          application.master.loadSession(target).exit.map { snapshot =>
+            GenerationOutcome.Failed(
+              snapshot.toEither.toOption.map(SessionState.from),
+              ApplicationError("execution_unknown", "Generation outcome unknown; refresh session before continuing")
+            )
+          }
+      }
+    }
+  }
+
+  /** A head move can import another session's provider state. Invalidate the binding on success or an uncertain outcome
+    * (including disconnect), before releasing admission.
+    */
+  private[server] def withHeadMove(id: SessionId)(move: IO[JsonRpc.Error, Session]): IO[JsonRpc.Error, Session] =
+    withSessions(Set(id)) {
+      move.onExit {
+        case Exit.Failure(cause) if cause.failureOption.exists(error => TurnSubmit.isKnownRejection(error.code)) =>
+          ZIO.unit
+        case _ => continuations.update(_ - id)
+      }
+    }
+
+  private def withSessions[A](ids: Set[SessionId])(effect: IO[JsonRpc.Error, A]): IO[JsonRpc.Error, A] =
+    ZIO.acquireReleaseWith(
+      inFlight
+        .modify { current =>
+          if ids.exists(current.contains) then (false, current) else (true, current ++ ids)
+        }
+        .flatMap(admitted => ZIO.fail(JsonRpc.Error(ErrorCode.Busy, "Session is busy")).unless(admitted))
+    )(_ => inFlight.update(_ -- ids))(_ => effect)
+
+  private def sessionExecution(
+      sessionId: SessionId,
+      binding: ResolvedAgent,
+      history: Seq[Message],
+      reset: Boolean
+  ): UIO[AgentExecution[Any]] =
+    for {
+      policies <- continuations.get
+      excluded = policies.get(sessionId) match {
+        case Some((id, values)) if id == binding.id && !reset => values
+        case _ => AgentContinuations.continuations(history.map(_.payload))
+      }
+      _ <- continuations.update(_.updated(sessionId, (binding.id, excluded)))
+    } yield AgentRunner.execution(
+      binding,
+      program => AgentContinuations.withCurrentContinuations(program, 0, Some(excluded))
+    )
 
   /** Read-only owner-scoped status; never starts or replays work. */
   private[server] def recoverTurn(owner: UserId, id: String): IO[JsonRpc.Error, TurnRecover.Result] =
@@ -303,7 +421,7 @@ final class ServerExecutionService private[application] (
   /** Runs inside application-owned work, so capture association survives loss of the caller's connection/wait. Clear
     * before a new execution: a turn without a capture must never present a stale earlier request as its own.
     */
-  private def captureRequest[A](sessionId: SessionId)(effect: UIO[A]): UIO[A] =
+  private def captureRequest[E, A](sessionId: SessionId)(effect: IO[E, A]): IO[E, A] =
     ZIO.uninterruptibleMask { restore =>
       for {
         _ <- requestCaptures.update(_ - sessionId)
@@ -400,6 +518,7 @@ final class ServerExecutionService private[application] (
     case YallmoError.StorageFailed(error)                            => checkedError(error)
     case _: YallmoError.SessionNotFound | _: YallmoError.BlobMissing =>
       JsonRpc.Error(ErrorCode.NotFound, "Not found")
+    case _: YallmoError.SessionHeadConflict  => JsonRpc.Error(ErrorCode.Conflict, "Session head changed")
     case _: YallmoError.SessionAlreadyExists =>
       JsonRpc.Error(ErrorCode.Conflict, "Session already exists")
     case _: YallmoError.InvalidMessage =>

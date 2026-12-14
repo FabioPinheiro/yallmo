@@ -1,8 +1,11 @@
 package fmgp.yallmo.webharness
 
 import com.raquo.laminar.api.L.*
+import com.raquo.laminar.codecs.StringAsIsCodec
+import com.raquo.laminar.keys.{EventProp, HtmlAttr}
 import fmgp.yallmo.clientharness.{KeyInput, KeyboardControls}
-import fmgp.yallmo.model.AgentId
+import fmgp.yallmo.model.{AgentId, MessageId}
+import fmgp.yallmo.server.protocol.YallmoProtocol.TurnGenerate
 import fmgp.yallmo.orchestration.SessionId
 import org.scalajs.dom
 import scala.scalajs.js
@@ -135,6 +138,67 @@ private[webharness] object ChatView {
     )
   }
 
+  def generationCaption(action: ChatGeneration): String = action.mode match {
+    case _: TurnGenerate.Mode.Regenerate => "Regenerate in new conversation"
+    case TurnGenerate.Mode.Continue      => s"${action.label} from saved history"
+  }
+
+  /** A fresh selection per opening, independent of the composer and of shared history in other conversations. */
+  def generationDialog(
+      model: ChatModel,
+      action: ChatGeneration,
+      valid: Signal[Boolean],
+      dismissed: () => Unit
+  )(generate: AgentId => Unit): HtmlElement = {
+    val state = model.state.now()
+    val agents = state.agents
+    val selected = Var(action.originalAgent.filter(agents.contains).orElse(state.current.agent.filter(agents.contains)))
+    val card = dialogTag(
+      cls := "chat-generation",
+      aria.label := generationCaption(action),
+      new HtmlAttr("closedby", StringAsIsCodec) := "any"
+    )
+    val dialog = card.ref.asInstanceOf[dom.HTMLDialogElement]
+    card.amend(
+      // Let the browser handle modal keys without dismissing the enclosing Graph inspector.
+      onKeyDown --> (_.stopPropagation()),
+      button(typ := "button", "Close", autoFocus := true, onClick --> (_ => dialog.close())),
+      select(
+        aria.label := "Agent",
+        option(value := "", "Choose an agent"),
+        agents.map(agent => option(value := AgentId.value(agent), AgentId.value(agent))),
+        value <-- selected.signal.map(_.fold("")(AgentId.value)),
+        onChange.mapToValue --> (value => selected.set(agents.find(AgentId.value(_) == value)))
+      ),
+      button(
+        typ := "button",
+        action.label,
+        disabled <-- selected.signal.map(_.isEmpty),
+        onClick.compose(_.withCurrentValueOf(valid)) --> { (_, available) =>
+          if dialog.open && available then
+            selected.now().foreach { agent =>
+              dialog.close()
+              generate(agent)
+            }
+        }
+      ),
+      // Browsers without closedby also target the dialog for clicks on its backdrop, padding and gaps.
+      onClick --> { event =>
+        if event.target == dialog && js.isUndefined(dialog.asInstanceOf[js.Dynamic].closedBy) then {
+          val rect = dialog.getBoundingClientRect()
+          if event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom
+          then dialog.close()
+        }
+      },
+      new EventProp[dom.Event]("close") --> (_ => dismissed()),
+      onMountCallback(_ => dialog.showModal()),
+      valid.combineWith(model.state.signal.map(_.agents).distinct) --> { (available, catalog) =>
+        if !available || catalog != agents then dialog.close()
+      },
+      onUnmountCallback(_ => dialog.close())
+    )
+  }
+
   private[webharness] def shouldSend(
       key: String,
       shift: Boolean,
@@ -223,6 +287,11 @@ private[webharness] object ChatView {
     val follow = Var(true)
     val history =
       current.map(c => (c.snapshot.toList.flatMap(_.messages.toList) ++ c.serverPending).distinctBy(_.id)).distinct
+    val actions = state
+      .distinctBy(s => (s.active, s.current.snapshot, s.current.failure, s.enabled, s.generationEnabled))
+      .map(_.generationActions)
+    val blocked = state.map(!_.canGenerate).distinct
+    val requested = Var(Option.empty[(MessageId, ChatGeneration)])
     val pendingIds = current.map(_.serverPending.map(_.id).toSet).distinct
     val visibility: js.Function1[dom.Event, Unit] = _ => {
       val visible = dom.document.visibilityState != "hidden"
@@ -322,10 +391,38 @@ private[webharness] object ChatView {
         div(
           cls := "messages",
           children <-- history.split(_.id) { (id, initial, message) =>
-            App.messageCard(initial, message, client, speech, pendingIds.map(_.contains(id)), Some(getMessage))
+            App.messageCard(
+              initial,
+              message,
+              client,
+              speech,
+              pendingIds.map(_.contains(id)),
+              Some(getMessage),
+              beforeRead = child <-- actions.map(_.get(id)).distinct.map {
+                case None         => emptyNode
+                case Some(action) =>
+                  val caption = generationCaption(action)
+                  button(
+                    typ := "button",
+                    cls := "message-generate",
+                    title := caption,
+                    aria.label := s"$caption for message at ${MessageText.formatTimestamp(initial.timestamp)}",
+                    new HtmlAttr("aria-haspopup", StringAsIsCodec) := "dialog",
+                    span(aria.hidden := true, "↻"),
+                    disabled <-- blocked,
+                    onClick.mapTo(Some(id -> action)) --> requested.writer
+                  )
+              }
+            )
           }
         )
       ),
+      child <-- requested.signal.map {
+        case None               => emptyNode
+        case Some((id, action)) =>
+          val valid = actions.combineWith(blocked).map((current, busy) => !busy && current.get(id).contains(action))
+          generationDialog(model, action, valid, () => requested.set(None))(model.generate(action, _))
+      },
       div(
         cls := "composer",
         p(

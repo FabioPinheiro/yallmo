@@ -123,7 +123,7 @@ object LlmDecisionAgent {
           val message = "SYSTEM ERROR: decision agents do not support audio input"
           ZIO.logError(message).as(message)
         case MessagePayload.User(text)                         => ZIO.succeed(s"User: $text")
-        case MessagePayload.Assistant(text)                    => ZIO.succeed(s"Assistant: $text")
+        case MessagePayload.Assistant(text, _)                 => ZIO.succeed(s"Assistant: $text")
         case MessagePayload.RagResult(retrieverKey, documents) =>
           ZIO.succeed {
             val renderedDocuments = documents

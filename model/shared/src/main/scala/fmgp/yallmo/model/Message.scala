@@ -101,6 +101,12 @@ object Message {
   export MessagePayload.{Assistant, Context, Instructions, RagResult, Reasoning, ToolCall, ToolOutput, User}
 }
 
+/** Optional provider-supplied purpose of an assistant segment, independent of turn completion. */
+enum AssistantPhase derives JsonCodec {
+  case Commentary
+  case FinalAnswer
+}
+
 /** Ordered, provider-neutral context exchanged with a language model. */
 sealed trait MessagePayload derives JsonCodec {
   def role: String
@@ -144,7 +150,8 @@ object MessagePayload {
     override def contentStr: String = text
   }
 
-  final case class Assistant(text: String) extends MessagePayload derives JsonCodec {
+  final case class Assistant(text: String, phase: Option[AssistantPhase] = None) extends MessagePayload
+      derives JsonCodec {
     override def role: String = "assistant"
     override def contentStr: String = text
   }

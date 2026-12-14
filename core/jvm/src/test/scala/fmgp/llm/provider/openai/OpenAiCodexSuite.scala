@@ -12,6 +12,72 @@ import java.nio.charset.StandardCharsets
 import java.util.Base64
 import scala.compiletime.testing.typeCheckErrors
 final class OpenAiCodexSuite extends FunSuite:
+  test("assistant phase round-trips independently of status; unrecognized phases stay absent on replay") {
+    val phases = List(
+      Some(ujson.Str("commentary")) -> Some(AssistantPhase.Commentary),
+      Some(ujson.Str("final_answer")) -> Some(AssistantPhase.FinalAnswer),
+      Some(ujson.Str("other")) -> None,
+      Some(ujson.Null) -> None,
+      None -> None
+    )
+    phases.foreach { case (wire, expected) =>
+      val item = ujson.Obj(
+        "type" -> "message",
+        "role" -> "assistant",
+        "status" -> "completed",
+        "content" -> ujson.Arr(ujson.Obj("type" -> "output_text", "text" -> "text"))
+      )
+      wire.foreach(value => item("phase") = value)
+      val response =
+        OpenAiCodexClient.parseResponse(ujson.write(ujson.Obj("status" -> "completed", "output" -> ujson.Arr(item))))
+      val turn = response.flatMap(OpenAiCodexTurnMapper.response).toOption.get
+      assertEquals(turn.output, Chunk(MessagePayload.Assistant("text", expected)))
+      assertEquals(turn.stopReason, LlmStopReason.Stop)
+      val replay = OpenAiCodexTurnMapper.input(turn.output).toOption.get(0)
+      assertEquals(replay.obj.get("phase"), wire.filter(_ => expected.isDefined))
+      assertEquals(replay("status").str, "completed")
+    }
+  }
+
+  test("a final_answer marker cannot turn an explicit user role into assistant output") {
+    val item =
+      """{"type":"message","role":"user","phase":"final_answer","content":[{"type":"output_text","text":"untrusted"}]}"""
+    assert(OpenAiCodexClient.parseResponse(s"""{"output":[$item]}""").isLeft)
+    val response = OpenAiCodexResponse(Vector(ujson.read(item)), Vector.empty, None)
+    assert(OpenAiCodexTurnMapper.response(response).isLeft)
+  }
+
+  test("incomplete terminal or item status wins over final_answer and tool calls") {
+    val text =
+      """{"type":"message","phase":"final_answer","status":"completed","content":[{"type":"output_text","text":"partial"}]}"""
+    val call = """{"type":"function_call","status":"completed","call_id":"probe","name":"clock","arguments":"{}"}"""
+    List(
+      s"""{"type":"response.incomplete","response":{"status":"completed","output":[$text,$call]}}""",
+      s"""{"type":"response.completed","response":{"status":"incomplete","output":[$text]}}""",
+      s"""{"type":"response.completed","response":{"output":[${text.replace("completed", "incomplete")}]}}""",
+      s"""{"type":"response.completed","response":{"output":[$text,${call.replace("completed", "incomplete")}]}}"""
+    ).foreach { frame =>
+      val turn = OpenAiCodexClient.parseSseResponse(sse(frame)).flatMap(OpenAiCodexTurnMapper.response)
+      assertEquals(turn.map(_.stopReason), Right(LlmStopReason.Length))
+      assertEquals(turn.map(_.output.head), Right(Message.Assistant("partial", Some(AssistantPhase.FinalAnswer))))
+    }
+  }
+
+  test("delta text filling an empty message preserves its phase and cannot become legacy final text") {
+    val response = OpenAiCodexClient.parseSseResponse(
+      sse(
+        """{"type":"response.output_text.delta","output_index":0,"delta":"working"}""",
+        """{"type":"response.output_item.done","output_index":0,"item":{"type":"message","phase":"commentary","content":[]}}""",
+        """{"type":"response.completed","response":{}}"""
+      )
+    )
+    assertEquals(response.map(_.text), Right(None))
+    assertEquals(
+      response.flatMap(OpenAiCodexTurnMapper.response).map(_.output),
+      Right(Chunk(Message.Assistant("working", Some(AssistantPhase.Commentary))))
+    )
+  }
+
   test("terminal usage is retained once without changing incomplete output or provider request bodies") {
     val terminal =
       """data: {"type":"response.incomplete","response":{"status":"incomplete","usage":{"input_tokens":24576,"input_tokens_details":{"cached_tokens":12288},"output_tokens":500},"output":[{"type":"function_call","call_id":"call-1","name":"clock","arguments":"{}"}]}}

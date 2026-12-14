@@ -59,6 +59,12 @@ final class OrchestratorWSClient private (
       TurnSubmit.Params(target, agentId, task, actingAgentId, expectedHead, resetContinuation)
     )
 
+  override def generateTurn(params: TurnGenerate.Params): IO[Error, GenerationOutcome] =
+    request(TurnGenerate.method, params)
+
+  override def recoverTurn(id: String): IO[Error, TurnRecover.Result] =
+    request(TurnRecover.method, TurnRecover.Params(id))
+
   override def setSessionArchived(params: SessionsArchive.Params): IO[Error, SessionState] =
     request(SessionsArchive.method, params)
 
@@ -327,12 +333,13 @@ final class OrchestratorWSClient private (
                   .tapError(_ => (disconnect(state, Error.Disconnected) *> channel.shutdown).uninterruptible)
                 value <- promise.await
               } yield value
+            terminal = method == TurnSubmit.method || method == TurnGenerate.method || method == BranchesSubmit.method
             value <-
-              if method == TurnSubmit.method || method == BranchesSubmit.method || method == ProvidersLoginComplete.method
+              if terminal || method == ProvidersLoginComplete.method
               then wait
               else wait.timeoutFail(Error.RequestTimedOut)(timeout)
             assembled <-
-              if method == TurnSubmit.method || method == BranchesSubmit.method then
+              if terminal then
                 value.as[RpcContinuation] match {
                   case Right(reference) =>
                     readEventText(reference.continuation)

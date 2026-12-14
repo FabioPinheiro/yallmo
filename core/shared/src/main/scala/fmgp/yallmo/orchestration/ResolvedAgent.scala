@@ -38,7 +38,7 @@ object ProviderFreeAgentProgram {
           fmgp.yallmo.model.llm
             .AgentTurnRequest(model = "", input = current.messages, readBlob = readBlob)
         )
-        text = response.output.collect { case MessagePayload.Assistant(value) => value }.mkString
+        text = response.output.collect { case MessagePayload.Assistant(value, _) => value }.mkString
         _ <- ZIO
           .fail(YallmoError.InvalidAgentDecision(s"Agent '${AgentId.value(id)}' must return a non-blank text answer"))
           .unless(text.trim.nonEmpty && response.output.forall(_.isInstanceOf[MessagePayload.Assistant]))

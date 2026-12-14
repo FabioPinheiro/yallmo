@@ -623,7 +623,8 @@ object App {
       client: OrchestratorWSClient,
       speech: MessageSpeech,
       pending: Signal[Boolean] = Val(false),
-      getMessage: Option[MessageId => Future[MessageSnapshot]] = None
+      getMessage: Option[MessageId => Future[MessageSnapshot]] = None,
+      beforeRead: Modifier[HtmlElement] = emptyMod
   ): HtmlElement = {
     val loaded = Var(Option.empty[MessageSnapshot])
     val message = updates.combineWith(loaded.signal).map { (header, full) => full.getOrElse(header) }
@@ -672,6 +673,7 @@ object App {
           child.text <-- message.map(value => MessageText.formatTimestamp(value.timestamp))
         ),
         span(role := "status", hidden <-- pending.map(!_), "Pending publication"),
+        beforeRead,
         speech.buttonFor(message.map(_.content.getOrElse("")))
       ),
       div(

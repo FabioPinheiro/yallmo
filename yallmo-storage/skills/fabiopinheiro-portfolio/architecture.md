@@ -43,7 +43,7 @@ The [experience skill](../fabiopinheiro-portfolio-experiences/SKILL.md) owns the
 
 ## Session identity and startup
 
-- A fresh page generates a unique `portfolio-<uuid>` name locally. Mount authenticates/checks the live connection automatically, but creates **no conversation or message** until Send. Input and suggestions are locked until the authenticated RPC handshake succeeds.
+- A fresh page generates a unique `portfolio-<uuid>`. Mount authenticates/checks the live connection automatically, but creates **no conversation or message** until Send. Input and suggestions are locked until the authenticated RPC handshake succeeds.
 - Before first submission, put `#conversation=<session-id>` in the URL via history replacement. This makes the initial session discoverable even if its terminal reply is lost.
 - When opening/reloading a conversation URL, validate its `SessionId` then restore it. Do not send a prompt or allocate another session.
 - A valid but missing session, malformed URL, failed read or transport error does not silently start a new conversation. Sending remains paused. If the first request never created a session, remove the URL fragment to start fresh after fixing the error.

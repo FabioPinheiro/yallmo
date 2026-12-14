@@ -436,7 +436,7 @@ Enabled methods:
 - `messages.list`, `messages.ancestors`, `agents.list`
 - `blobs.list`, `blobs.read`
 
-Configured trusted-environment Operators additionally enable `turn.submit` with explicit New/Existing targets and `branches.submit` for a truly
+Configured trusted-environment Operators additionally enable `turn.submit` with explicit New/Existing targets, `turn.generate` for [manual execution from saved history](PROTOCOL.md#manual-generation-from-saved-history), and `branches.submit` for a truly
 sessionless managed branch from an exact persisted parent. Other mutation/control/
 diagnostic definitions remain disabled; no progress notifications are advertised. Unix-domain sockets remain deferred.
 The JVM client uses dependency-free public JDK WebSocket (JDK 21+ resource lifecycle), not a synthetic-Origin transport;
@@ -450,7 +450,7 @@ Models, including System One/macros, compile and test on both platforms; the bro
 The JVM client and transport adapters remain in `server/`.
 
 Both clients correlate concurrent requests over one connection and bound pending requests to 128. Request deadlines
-are 15 seconds by default for reads/create; `turn.submit` and `branches.submit` have no short read deadline. Timeout/interruption abandons the local wait, not server work. Close/error fails pending
+are 15 seconds by default for reads/create; `turn.submit`, `turn.generate` and `branches.submit` have no short read deadline. Timeout/interruption abandons the local wait, not server work. Close/error fails pending
 requests; late replies are ignored. The JVM client reconnects explicitly; the browser automatically retries transient
 socket initialization up to five times with backoff. Neither replays requests.
 
@@ -535,12 +535,12 @@ by tests for the new host; no test-source exclusions are needed.
 
 Initialization claims a `UserId` (for example `fabio`) and returns owned actors in `identity.agentIds`.
 Chat selects `user-fabio`; website/harness features select `web-user-fabio` on the same connection.
-`turn.submit`, `branches.submit` and `agents.invoke` require `actingAgentId`, separate from recipient `agentId`.
+`turn.submit`, `turn.generate`, `branches.submit` and `agents.invoke` require `actingAgentId`, separate from recipient `agentId`.
 The server validates ownership and invocation message authorship before execution. No implicit sessions or
 authentication are introduced; recipient capability checks remain unchanged. See [the wire contract](PROTOCOL.md#connection-and-capabilities).
 
 Conversation allocation is part of `turn.submit`: use `target: {kind: "new", name?: SessionId}` for the first prompt
-and `target: {kind: "existing", sessionId: SessionId}` for later prompts. The separate create endpoint is removed.
+and `target: {kind: "existing", sessionId: SessionId}` for later prompts. `sessions.create` instead creates a session pointer at an existing message without executing an agent.
 New/Existing are explicit; missing IDs never silently create or resume a session. Execution failures retain any
 allocated session ID, and clients never retry an unknown first submission automatically.
 

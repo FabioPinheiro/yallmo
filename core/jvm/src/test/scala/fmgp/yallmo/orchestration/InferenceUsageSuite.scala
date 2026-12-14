@@ -295,7 +295,8 @@ final class InferenceUsageSuite extends FunSuite {
             _ <- ZIO.foreachPar(List(session, other))(id =>
               orchestrator.submit(id, user, AgentTask("initial-" + id.value), execution)
             )
-            _ <- storage.fork(session, fork)
+            forkPoint <- storage.loadSession(session)
+            _ <- storage.fork(forkPoint.messages.last.id, fork)
             _ <- orchestrator.submit(fork, user, AgentTask("fork"), execution)
             saved <- storage.loadSession(session)
             _ <- orchestrator.updateSessionInfo(
@@ -657,7 +658,7 @@ final class InferenceUsageSuite extends FunSuite {
               first.result.text,
               if calls.nonEmpty then "finished"
               else
-                output.collect { case MessagePayload.Assistant(text) =>
+                output.collect { case MessagePayload.Assistant(text, _) =>
                   text
                 }.mkString
             )
@@ -690,7 +691,7 @@ final class InferenceUsageSuite extends FunSuite {
   private def orderedReply(output: Seq[MessagePayload]): String = {
     val json = ujson.read(reply("responses").stripPrefix("data: ").trim)
     json("response")("output") = ujson.Arr.from(output.map {
-      case MessagePayload.Assistant(text) =>
+      case MessagePayload.Assistant(text, _) =>
         ujson.Obj("type" -> "message", "content" -> ujson.Arr(ujson.Obj("type" -> "output_text", "text" -> text)))
       case MessagePayload.Reasoning(summary, continuation) =>
         ujson.Obj(
@@ -916,7 +917,7 @@ final class InferenceUsageSuite extends FunSuite {
       delegate.putMessagesAndUpdateSession(id, head, messages)
     def putBlob(blob: Blob) = delegate.putBlob(blob)
     def getBlob(id: BlobId) = delegate.getBlob(id)
-    def fork(source: SessionId, target: SessionId) = delegate.fork(source, target)
+    def fork(at: MessageId, target: SessionId) = delegate.fork(at, target)
     def readBlob(id: BlobId, timeout: Duration) = delegate.readBlob(id, timeout)
     def beginBlobUpload(id: BlobId, size: Long) = delegate.beginBlobUpload(id, size)
   }

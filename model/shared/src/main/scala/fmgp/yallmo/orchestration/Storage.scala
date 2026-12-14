@@ -80,7 +80,22 @@ private[orchestration] trait Storage extends BlobOps {
 
   def getBlob(blobId: BlobId): IO[YallmoError, Blob]
 
-  /** Creates `target` at the current head of `source`. */
-  def fork(source: SessionId, target: SessionId): IO[YallmoError, Session]
+  /** Creates a new session sharing the complete stored ancestry ending at `at`, inclusively.
+    *
+    * The message need not belong to any session. Existing messages and sessions are unchanged; no source-session head
+    * is checked. The target becomes visible with its selected history in one step. Its participants are the distinct
+    * message authors in ancestry order. It starts fresh audit metadata with no descriptive info or inferred parent
+    * session, since immutable history can be shared by multiple sessions.
+    *
+    * An existing target fails with SessionAlreadyExists. Missing or invalid ancestry fails with InvalidMessage. These
+    * validation failures do not create the target. This operation creates a session; retrying execution in an existing
+    * session is a separate concern.
+    *
+    * @param at
+    *   stored message that becomes the new session's head; all of its ancestors are included without rewriting them
+    * @param target
+    *   unused identifier for the new session
+    */
+  def fork(at: MessageId, target: SessionId): IO[YallmoError, Session]
 
 }

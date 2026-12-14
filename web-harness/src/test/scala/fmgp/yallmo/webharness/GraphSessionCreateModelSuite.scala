@@ -47,6 +47,8 @@ final class GraphSessionCreateModelSuite extends FunSuite {
     h.model.createAt(head); h.model.createAt(head); h.model.createAt(other)
     assertEquals(h.requests.size, 1)
     assertEquals(h.requests.head._1.head, head)
+    val id = h.requests.head._1.name.value
+    assertEquals(java.util.UUID.fromString(id).toString, id)
     val snapshot = h.success
     h.requests.head._2.success(snapshot); h.flush()
     assertEquals(h.accepted.toList, List(snapshot))

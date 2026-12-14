@@ -396,6 +396,13 @@ starts unselected on each mount. New conversation and Unsent draft still open Ch
 expands navigation and conversations; selecting a graph session closes it. Agent changes
 and resumes reset the next provider continuation without clearing history or drafts.
 
+On servers advertising `turn.generate`, eligible Chat messages have a **↻** button just before **Read**. It opens a card with **Close**, an agent selector and a confirmation button. Selecting an agent here does not change the composer. **Close**, Escape or a click outside dismisses the card without sending a request.
+
+- **Retry** after a known failure and **Continue** after reopening an unfinished conversation both run the agent in the same session. They use the saved prompt or completed tool results, not the composer text. An incomplete tool batch cannot be continued. The inline error clears when you start another attempt; it never becomes a message sent to the agent.
+- **Regenerate** opens a new conversation at the user prompt that produced the selected final answer, even for an older turn. The original conversation stays intact. Chat follows the new conversation even if generation fails there, unless you switched away. Progress commentary never gets this action. Older replies without a phase can qualify if they end a user turn, ignoring trailing reasoning. The server verifies the saved history before running the agent.
+
+These actions never resend the user prompt as a new message. A new agent run can still request tools and does not undo past side effects. See [manual generation](../server/PROTOCOL.md#manual-generation-from-saved-history).
+
 The transcript contains only real server-issued message IDs and timestamps. Send itself creates no bubble:
 it captures the author, agent, parent and draft once, clears the composer, and leaves the next draft editable.
 Server observations appear immediately as **Pending publication**; canonical confirmations promote them
@@ -410,26 +417,25 @@ Terminal responses resolve busy/error/draft bookkeeping without replacing newer 
 A successful response whose head has not reached canonical history, or which leaves provisional publication cards, gates
 the next Send and obtains one fresh scoped baseline when that conversation is eligible. This also removes unpublished
 observations after a failed CAS that retained the old head, and reconciles competing/rebased heads without waiting forever
-for a displaced terminal head. Failed/unknown outcomes clear provisional cards and retain confirmed history; submitted text
-is restored only if the next draft is empty.
+for a displaced terminal head. Failed/unknown outcomes clear provisional cards and retain confirmed history.
 There is no automatic authoring retry. Dictation uses the independent upload/invoke path above.
 Turn submission has no read deadline; ordinary reads and diagnostics remain bounded. A pending turn and
 per-conversation drafts live at application root and survive tab/session navigation, but not page reloads.
 New messages, including pending cards, follow the scroll position only when near the bottom.
 
-Failures preserve your next draft (or restore the submitted text if empty). Failed or unknown outcomes require explicit history
-reload and review before manual resend. A rejected first submission retains a local draft without inventing a remote session.
-When the server advertises `turn.recover`, each submission captures a UUID `recoveryId` before Send. If its reply is lost,
+Failures preserve your next draft. A known accepted prompt is not copied back into the composer. On a generation-capable
+server, Chat refreshes saved history before enabling Retry. Unknown outcomes require explicit review. A rejected first
+submission retains a local draft without inventing a remote session.
+When the server advertises `turn.recover`, each submission or generation captures a UUID `recoveryId` before execution. If its reply is lost,
 Chat retains the pending submission and draft, reconnects and reads status every two seconds. Running keeps Send blocked
 and follows saved progress. Succeeded clears the pending wait and requires a fresh canonical history baseline before Send;
-recovered replies never trigger Auto-read. Failed restores the captured prompt only if the next draft is empty and requires
-explicit review of refreshed history. Recovery reads stop on disconnect/logout and stale callbacks cannot restart them.
+recovered replies never trigger Auto-read. A recovered failed submission requires explicit review of refreshed history. For a recovered generation, Chat uses the returned destination ID to load its saved transcript. Recovery reads stop on disconnect/logout and stale callbacks cannot restart them.
 Status is authenticated-user-scoped, process-local and bounded to 256 active/retained submissions. Active records never
 evict; terminal records expire 15 minutes after completion. Full capacity rejects tracked submissions before execution.
-Only status is retained, not provider output or a replayable terminal response. Server change, absent/expired status, three
+The server retains status and an optional generation destination, not provider output or a replayable terminal response. Server change, absent/expired status, three
 consecutive recovery-read failures, and older servers without this capability fall back to unknown-outcome history review.
 Unknown first-submit results block another send: inspect/resume the saved conversation before manually resending. A
-status-unavailable turn **may still be running**. Reconnect/status lookup never resends `turn.submit`, branches, tools or audio. The client also exposes `diagnostics.request` through
+status-unavailable turn **may still be running**. Reconnect/status lookup never resends `turn.submit`, `turn.generate`, branches, tools or audio. The client also exposes `diagnostics.request` through
 the shared protocol DTOs; a diagnostics UI is intentionally deferred.
 
 Validation: `sbt ';webHarness/testOnly *;webHarness/compile;webHarness/fastLinkJS'`; production: `sbt 'webHarness/fullLinkJS'` then

@@ -368,6 +368,20 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
 /* Compact transcript spacing without changing shared cards in other views. */
 .chat-main .messages { gap: .5rem; margin-top: .5rem; }
 .chat-main .message { padding-block: .5rem; }
+.message-generate { flex-shrink: 0; min-inline-size: 28px; min-block-size: 28px; padding: 0; font-size: 1.15rem; line-height: 1; }
+.chat-generation { inline-size: min(27rem, calc(100% - 2rem)); padding: 1rem; border: 1px solid var(--control-border); border-radius: 12px; color: var(--text); background: var(--surface-sidebar); box-shadow: 0 12px 48px var(--modal-shadow); font-size: .9rem; }
+.chat-generation:modal { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: .75rem; overscroll-behavior: contain; }
+.chat-generation::backdrop { background: var(--backdrop); overflow: hidden; overscroll-behavior: contain; }
+.chat-generation select, .chat-generation button { min-block-size: 36px; min-inline-size: 0; padding: .35rem .6rem; }
+.chat-generation select { font: inherit; color: inherit; background: var(--background); border: 1px solid var(--control-border); border-radius: 6px; }
+.chat-generation button:last-child { border-color: var(--accent); color: var(--accent); }
+@media (max-width: 25rem) {
+  .chat-generation:modal { grid-template-columns: minmax(0, 1fr); }
+}
+@media (any-pointer: coarse) {
+  .message-generate { min-block-size: 44px; min-inline-size: 44px; }
+  .chat-generation select, .chat-generation button { min-block-size: 48px; font-size: 1rem; }
+}
 .composer { flex-shrink: 0; padding: .7rem 1.2rem; border-top: 1px solid var(--border); background: var(--surface); max-height: 60%; overflow-y: auto; }
 .usage-footer { min-inline-size: 0; margin-block-start: .6rem; padding-block-start: .5rem; border-top: 1px solid var(--border); color: var(--text-muted); font-size: .75rem; overflow-wrap: anywhere; }
 .usage-footer-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem .9rem; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-variant-numeric: tabular-nums; }
@@ -514,6 +528,8 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
 .graph-message-info dd, .graph-session-metadata dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
 .graph-message-info h3 { margin-bottom: .4rem; }
 .graph-relations-heading { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; margin: 1rem 0 .4rem; }
+.graph-message-actions { display: flex; flex-wrap: wrap; gap: .65rem; }
+.graph-message-info dd select { max-inline-size: 100%; }
 .graph-relations-heading h3 { min-width: 0; margin: 0; }
 .graph-relations-heading button { flex-shrink: 0; padding: .35rem .6rem; font-size: .85rem; }
 .graph-message-info .muted { font-size: .85rem; }

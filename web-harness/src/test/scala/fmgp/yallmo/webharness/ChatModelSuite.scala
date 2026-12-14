@@ -1,7 +1,7 @@
 package fmgp.yallmo.webharness
 
 import com.raquo.airstream.ownership.ManualOwner
-import fmgp.yallmo.model.{AgentId, MessageId}
+import fmgp.yallmo.model.{AgentId, AssistantPhase, BlobId, MessageId}
 import fmgp.yallmo.orchestration.{
   AgentResult,
   EventOrigin,
@@ -23,9 +23,10 @@ import zio.json.ast.Json
 
 final class ChatModelSuite extends FunSuite {
   private val assistant = AgentId("assistant")
+  private val alternate = AgentId("alternate")
   private val first = message('a', None, "user")
   private val tool = message('b', Some(first.id), "tool_call")
-  private val output = message('c', Some(tool.id), "tool_output")
+  private val output = message('c', Some(tool.id), "tool_result")
   private val reply = message('d', Some(output.id), "assistant")
   private def message(char: Char, parent: Option[MessageId], role: String): MessageSnapshot = MessageSnapshot(
     MessageId.unsafe("sha256:" + char.toString * 64),
@@ -37,7 +38,11 @@ final class ChatModelSuite extends FunSuite {
     Chunk.empty
   )
 
-  private class Harness(recoverable: Boolean = false, defaultAgentId: Option[AgentId] = None) {
+  private class Harness(
+      recoverable: Boolean = false,
+      defaultAgentId: Option[AgentId] = None,
+      generation: Boolean = false
+  ) {
     private val callbacks = mutable.Queue.empty[Runnable]
     given executionContext: ExecutionContext = new ExecutionContext {
       def execute(runnable: Runnable): Unit = callbacks.enqueue(runnable)
@@ -61,10 +66,17 @@ final class ChatModelSuite extends FunSuite {
     model.completedReplies.events.foreach(reply => { replies += reply; () })(using owner)
     def flush(): Unit = while callbacks.nonEmpty do callbacks.dequeue().run()
     def reconcilePublication(): Unit = { recoveryTimers.last.apply(); flush() }
-    val methods = List(TurnSubmit.method) ++ Option.when(recoverable)(TurnRecover.method)
-    val initialization = socket.initialize(methods = methods, configured = Some(Chunk(assistant)))
-    flush()
-    val info = initialization.value.get.get.copy(defaultAgentId = defaultAgentId)
+    val methods = List(TurnSubmit.method) ++ Option.when(recoverable)(TurnRecover.method) ++ Option.when(generation)(
+      TurnGenerate.method
+    )
+    def initialize(): Initialize.Result = {
+      val agents = if generation then Chunk(assistant, alternate) else Chunk(assistant)
+      val initialization = socket.initialize(methods = methods, configured = Some(agents))
+      flush()
+      val result = initialization.value.get.get
+      result.copy(defaultAgentId = defaultAgentId, identity = result.identity.copy(role = Role.Operator))
+    }
+    val info = initialize()
     model.enter()
     model.configure(info)
     flush()
@@ -107,7 +119,7 @@ final class ChatModelSuite extends FunSuite {
       case _                             => fail("Chat must subscribe to one session")
     }
     private var sequence = 0L
-    def baseline(messages: List[MessageSnapshot] = Nil, revision: Long = 1L): Unit = {
+    def baseline(messages: List[MessageSnapshot] = Nil, revision: Long = 1L, canContinue: Boolean = false): Unit = {
       flush()
       val request = this.request(EventsSubscribe.method)
       val p = params[EventsSubscribe.Params](request)
@@ -121,7 +133,18 @@ final class ChatModelSuite extends FunSuite {
           0,
           Chunk.fromIterable(messages),
           if messages.isEmpty then Chunk.empty
-          else Chunk(EventSession(target, Chunk(assistant), messages.size.toLong, Some(messages.last.id), revision)),
+          else
+            Chunk(
+              EventSession(
+                target,
+                Chunk(assistant),
+                messages.size.toLong,
+                Some(messages.last.id),
+                revision,
+                canContinue = canContinue
+              )
+            )
+          ,
           Chunk.empty,
           p.scope
         )
@@ -933,6 +956,391 @@ final class ChatModelSuite extends FunSuite {
     h.baseline()
     assert(h.model.state.now().canSend)
     assertEquals(h.socket.sent.count(_.method == TurnSubmit.method), 1)
+    h.close()
+  }
+
+  private val finalAnswer = reply.copy(phase = Some(AssistantPhase.FinalAnswer))
+  private val savedFailure = ApplicationError("execution_failed", "Provider failed")
+  private val destination = SessionId.unsafe("regenerated")
+
+  test("Regenerate uses only terminal assistant text in the canonical feed, even with header-only history") {
+    def actions(messages: MessageSnapshot*) = {
+      val source = SessionId.unsafe("source")
+      val snapshot = SessionSnapshot(source, List(assistant), messages)
+      ChatState(
+        active = source.value,
+        conversations = Map(source.value -> ChatConversation(snapshot = Some(snapshot))),
+        enabled = true,
+        generationEnabled = true
+      ).generationActions.keySet
+    }
+    val phased = finalAnswer.copy(parentId = Some(first.id))
+    val commentary = phased.copy(phase = Some(AssistantPhase.Commentary))
+    val legacy = phased.copy(phase = None)
+    val trailing = message('e', Some(reply.id), "reasoning").copy(phase = Some(AssistantPhase.FinalAnswer))
+    val markedCall = tool.copy(phase = Some(AssistantPhase.FinalAnswer))
+    val markedOutput = output.copy(phase = Some(AssistantPhase.FinalAnswer))
+    assertEquals(actions(first.copy(content = None), legacy.copy(content = None), trailing), Set(reply.id))
+    assertEquals(actions(first, markedCall, markedOutput, finalAnswer), Set(reply.id))
+    assertEquals(
+      actions(first, tool.copy(role = "assistant", phase = phased.phase), output.copy(role = "assistant"), reply),
+      Set(reply.id)
+    )
+    assert(actions(first.copy(phase = phased.phase)).isEmpty)
+    assert(actions(phased.copy(parentId = None)).isEmpty)
+    assert(actions(first.copy(content = Some("  ")), phased).isEmpty)
+    assert(actions(first.copy(blobIds = Chunk(BlobId.fresh())), phased).isEmpty)
+    assert(actions(first, legacy.copy(content = Some(" "))).isEmpty)
+    assert(actions(first, commentary, trailing).isEmpty)
+    assert(actions(first, markedCall, markedOutput).isEmpty)
+    assert(actions(first, markedCall, finalAnswer.copy(parentId = Some(tool.id))).isEmpty)
+    assert(actions(first, phased, tool.copy(parentId = Some(reply.id)), output).isEmpty)
+  }
+
+  test("accepted failure refreshes the scoped feed and Retry generates once with a different agent and no new prompt") {
+    val h = new Harness(generation = true)
+    h.baseline()
+    val turn = h.send()
+    val session = SessionState(h.target, List(assistant), 1, Some(first.id), canContinue = true)
+    h.socket.reply(turn, TurnOutcome.Failed(PromptAcceptance.Accepted, Some(session), savedFailure): TurnOutcome)
+    h.flush()
+    assertEquals(h.model.state.now().current.draft, "")
+    assert(!h.model.state.now().canGenerate)
+    assertEquals(h.target, session.id)
+    h.baseline(List(first), canContinue = true)
+    val failed = h.model.state.now()
+    assert(failed.canGenerate)
+    assertEquals(failed.current.notice, savedFailure.message)
+    val retry = failed.generationActions(first.id)
+    assertEquals(retry.label, "Retry")
+    assertEquals(retry.originalAgent, Some(assistant))
+    h.model.draft("unrelated draft")
+    h.model.generate(retry, alternate)
+    h.model.generate(retry, alternate)
+    h.model.send()
+    h.flush()
+    assertEquals(h.model.state.now().current.notice, "")
+    assertEquals(h.model.state.now().current.draft, "unrelated draft")
+    val request = h.request(TurnGenerate.method)
+    assertEquals(
+      h.params[TurnGenerate.Params](request),
+      TurnGenerate.Params(session.id, TurnGenerate.Mode.Continue, first.id, alternate, h.info.identity.chatAgent.get)
+    )
+    assertEquals(h.socket.sent.count(_.method == TurnSubmit.method), 1)
+    assertEquals(h.socket.sent.count(_.method == TurnGenerate.method), 1)
+    h.socket.reply(
+      request,
+      GenerationOutcome.Succeeded(
+        session.copy(head = Some(reply.id), canContinue = false),
+        AgentResult(alternate, "done")
+      ): GenerationOutcome
+    )
+    h.flush()
+    assert(!h.model.state.now().canGenerate)
+    h.baseline(List(first, tool, output, finalAnswer.copy(agentId = alternate)))
+    assertEquals(h.ids, List(first.id, tool.id, output.id, reply.id))
+    assertEquals(h.model.state.now().current.draft, "unrelated draft")
+    assertEquals(h.model.state.now().generationActions.keySet, Set(reply.id))
+    assertEquals(h.replies.toList, List(CompletedChatReply(session.id.value, "done")))
+    h.close()
+  }
+
+  test("Continue requires an eligible canonical head; a failed execution tracks only its latest saved tool results") {
+    val h = new Harness(generation = true)
+    h.model.resume("source")
+    h.baseline(List(first, tool))
+    assertEquals(h.model.state.now().generationActions.size, 0)
+    h.event(
+      EventChange.Confirmed(
+        "op",
+        Chunk(output),
+        Chunk(EventSession(h.target, List(assistant), 3, Some(output.id), 2, canContinue = true))
+      )
+    )
+    val action = h.model.state.now().generationActions(output.id)
+    assertEquals(action.label, "Continue")
+    assertEquals(action.originalAgent, Some(assistant))
+    h.model.generate(action, AgentId("missing"))
+    h.model.setVoiceBusy(true)
+    h.model.generate(action, assistant)
+    h.model.setVoiceBusy(false)
+    h.model.setBranchBusy(true)
+    h.model.generate(action, assistant)
+    h.model.setBranchBusy(false)
+    h.event(EventChange.Pending("writing", Chunk(finalAnswer)))
+    assert(!h.model.state.now().generationActions.contains(finalAnswer.id))
+    h.model.generate(action, assistant)
+    h.model.reload()
+    h.model.generate(action, assistant)
+    h.flush()
+    assert(!h.socket.sent.exists(_.method == TurnGenerate.method))
+    h.baseline(List(first, tool, output), canContinue = true)
+    h.model.generate(action, alternate)
+    h.flush()
+    val request = h.request(TurnGenerate.method)
+    val session = SessionState(h.target, List(assistant), 3, Some(output.id), canContinue = true)
+    h.socket.reply(request, GenerationOutcome.Failed(Some(session), savedFailure): GenerationOutcome)
+    h.flush()
+    h.baseline(List(first, tool, output), canContinue = true)
+    val retry = h.model.state.now().generationActions(output.id)
+    assertEquals(retry.label, "Retry")
+    assertEquals(retry.originalAgent, Some(alternate))
+    h.confirm(List(first, tool, output, finalAnswer), 3)
+    h.model.generate(retry, alternate)
+    h.flush()
+    assertEquals(h.model.state.now().current.notice, "")
+    assertEquals(h.socket.sent.count(_.method == TurnGenerate.method), 1)
+    assert(!h.socket.sent.exists(_.method == TurnSubmit.method))
+    h.close()
+  }
+
+  for failed <- List(false, true) do
+    test(
+      s"Regenerate targets a phased historical answer with the latest head and follows the fresh destination (failed=$failed)"
+    ) {
+      val h = new Harness(generation = true)
+      h.model.resume("source")
+      val partial = tool.copy(role = "assistant")
+      val trailing = message('e', Some(reply.id), "reasoning")
+      val later = message('f', Some(trailing.id), "user")
+      val latest = message('0', Some(later.id), "assistant")
+      val history = List(first, partial, output.copy(role = "reasoning"), finalAnswer, trailing, later, latest)
+      h.baseline(history)
+      h.model.draft("source draft")
+      val source = h.model.state.now()
+      assertEquals(source.generationActions.keySet, Set(reply.id, latest.id))
+      val action = source.generationActions(reply.id)
+      assertEquals(action.originalAgent, Some(assistant))
+      h.model.generate(action, alternate)
+      h.flush()
+      val request = h.request(TurnGenerate.method)
+      assertEquals(
+        h.params[TurnGenerate.Params](request),
+        TurnGenerate.Params(
+          h.target,
+          TurnGenerate.Mode.Regenerate(reply.id),
+          latest.id,
+          alternate,
+          h.info.identity.chatAgent.get
+        )
+      )
+      val fresh = finalAnswer.copy(parentId = Some(first.id), id = MessageId.sha256("new answer"), agentId = alternate)
+      val session = SessionState(
+        destination,
+        List(alternate),
+        if failed then 1 else 2,
+        Some(if failed then first.id else fresh.id),
+        canContinue = failed
+      )
+      val outcome: GenerationOutcome = if failed then GenerationOutcome.Failed(Some(session), savedFailure)
+      else GenerationOutcome.Succeeded(session, AgentResult(alternate, "new answer"))
+      h.socket.reply(request, outcome)
+      h.flush()
+      assertEquals(h.target, destination)
+      assertEquals(h.model.state.now().active, destination.value)
+      assert(!h.model.state.now().canGenerate)
+      assertEquals(h.ids, Nil)
+      h.baseline(if failed then List(first) else List(first, fresh), canContinue = failed)
+      val state = h.model.state.now()
+      assertEquals(state.current.agent, Some(alternate))
+      assertEquals(state.current.draft, "")
+      assertEquals(state.conversations("source").draft, "source draft")
+      assertEquals(state.conversations("source").snapshot, source.current.snapshot)
+      assertEquals(state.conversations("source").notice, "")
+      assertEquals(state.current.notice, if failed then savedFailure.message else "")
+      if failed then assertEquals(state.generationActions(first.id).label, "Retry")
+      h.model.generate(action, alternate)
+      h.flush()
+      assertEquals(h.socket.sent.count(_.method == TurnGenerate.method), 1)
+      assert(!h.socket.sent.exists(_.method == TurnSubmit.method))
+      h.close()
+    }
+
+  test("background regeneration cannot replace another active conversation, draft or subscription") {
+    val h = new Harness(generation = true)
+    h.model.resume("source")
+    h.baseline(List(first, tool, output, finalAnswer))
+    h.model.generate(h.model.state.now().generationActions(reply.id), assistant)
+    h.model.resume("other")
+    h.baseline(List(first))
+    h.model.draft("keep")
+    val count = h.subscribeCount
+    val session = SessionState(destination, List(assistant), 1, Some(first.id), canContinue = true)
+    h.socket.reply(
+      h.request(TurnGenerate.method),
+      GenerationOutcome.Failed(Some(session), savedFailure): GenerationOutcome
+    )
+    h.flush()
+    assertEquals(h.model.state.now().active, "other")
+    assertEquals(h.model.state.now().current.draft, "keep")
+    assertEquals(h.model.state.now().current.notice, "")
+    assertEquals(h.subscribeCount, count)
+    h.model.resume(destination.value)
+    h.baseline(List(first), canContinue = true)
+    assertEquals(h.model.state.now().current.notice, savedFailure.message)
+    assertEquals(h.model.state.now().generationActions(first.id).label, "Retry")
+    h.close()
+  }
+
+  for status <- List(
+      TurnRecover.Result.Succeeded(Some(destination)),
+      TurnRecover.Result.Failed(Some(destination)),
+      TurnRecover.Result.Unknown()
+    )
+  do
+    test(s"interrupted generation polls status without replay and follows only a confirmed destination: $status") {
+      val h = new Harness(generation = true, recoverable = true)
+      h.model.resume("source")
+      h.baseline(List(first, tool, output, finalAnswer))
+      val action = h.model.state.now().generationActions(reply.id)
+      h.model.generate(action, alternate)
+      h.flush()
+      val token = h.params[TurnGenerate.Params](h.request(TurnGenerate.method)).recoveryId.get
+      h.model.disable()
+      h.socket.client.close()
+      h.flush()
+      assert(h.model.state.now().pending.exists(_.recovering))
+      h.model.configure(h.initialize())
+      h.baseline(List(first, tool, output, finalAnswer))
+      val lookup = h.request(TurnRecover.method)
+      assertEquals(h.params[TurnRecover.Params](lookup).recoveryId, token)
+      h.socket.reply(lookup, status: TurnRecover.Result)
+      h.flush()
+      assert(!h.model.state.now().canGenerate)
+      if status == TurnRecover.Result.Unknown() then {
+        assertEquals(h.model.state.now().active, "source")
+        assert(h.model.state.now().current.reviewRequired)
+        h.model.generate(action, assistant)
+      } else {
+        assertEquals(h.target, destination)
+        val failed = status.isInstanceOf[TurnRecover.Result.Failed]
+        h.baseline(if failed then List(first) else List(first, tool, output, finalAnswer), canContinue = failed)
+        if failed then assertEquals(h.model.state.now().generationActions(first.id).label, "Retry")
+      }
+      h.flush()
+      assert(h.replies.isEmpty)
+      assertEquals(h.socket.sent.count(_.method == TurnGenerate.method), 1)
+      assert(!h.socket.sent.exists(_.method == TurnSubmit.method))
+      h.close()
+    }
+
+  for recoverable <- List(true, false) do
+    test(
+      s"interrupted submit never pre-fills a possibly accepted prompt or marks the old head as Retry (recovery=$recoverable)"
+    ) {
+      val h = new Harness(generation = true, recoverable = recoverable)
+      h.model.resume("source")
+      h.baseline(List(first), canContinue = true)
+      h.send()
+      h.model.disable()
+      h.socket.client.close()
+      h.flush()
+      h.model.configure(h.initialize())
+      h.flush()
+      if recoverable then {
+        h.socket.reply(h.request(TurnRecover.method), TurnRecover.Result.Failed(): TurnRecover.Result)
+        h.flush()
+      }
+      h.baseline(List(first), canContinue = true)
+      assertEquals(h.model.state.now().current.draft, "")
+      assert(h.model.state.now().current.reviewRequired)
+      assert(!h.model.state.now().canGenerate)
+      h.model.reload()
+      h.baseline(List(first), canContinue = true)
+      assertEquals(h.model.state.now().generationActions(first.id).label, "Continue")
+      assertEquals(h.socket.sent.count(_.method == TurnSubmit.method), 1)
+      assert(!h.socket.sent.exists(_.method == TurnGenerate.method))
+      h.close()
+    }
+
+  test("detached Graph generation recovers once, preserves Chat drafts and cannot follow after navigation") {
+    val h = new Harness(generation = true, recoverable = true)
+    h.model.draft("unrelated draft")
+    h.model.leave()
+    val source = SessionId.unsafe("graph-source")
+    val action = ChatGeneration(source, reply.id, TurnGenerate.Mode.Regenerate(reply.id), Some(assistant))
+    var result = Option.empty[String]
+    def generate(): Unit = h.model.generateFromGraph(action, alternate, id => result = Some(id))
+    h.model.setVoiceBusy(true)
+    generate()
+    h.model.setVoiceBusy(false)
+    h.model.setBranchBusy(true)
+    generate()
+    h.model.setBranchBusy(false)
+    h.flush()
+    assert(!h.socket.sent.exists(_.method == TurnGenerate.method))
+    generate()
+    generate()
+    h.flush()
+    assertEquals(h.model.state.now().active, "")
+    assertEquals(h.model.state.now().current.draft, "unrelated draft")
+    assertEquals(h.model.state.now().pending.map(_.conversation), Some(source.value))
+    h.model.disable()
+    h.socket.client.close()
+    h.flush()
+    h.model.resume(source.value)
+    h.model.draft("later source draft")
+    h.model.enter()
+    h.model.configure(h.initialize())
+    h.baseline(List(first, tool, output, reply))
+    h.socket.reply(h.request(TurnRecover.method), TurnRecover.Result.Succeeded(Some(destination)): TurnRecover.Result)
+    h.flush()
+    assertEquals(result, Some(destination.value))
+    assertEquals(h.model.state.now().active, source.value)
+    assertEquals(h.model.state.now().current.draft, "later source draft")
+    assertEquals(h.model.state.now().conversations("").draft, "unrelated draft")
+    assertEquals(h.socket.sent.count(_.method == TurnGenerate.method), 1)
+    assertEquals(h.socket.sent.count(_.method == TurnRecover.method), 1)
+    h.close()
+  }
+
+  test("Graph cannot bypass the source review guard after an unknown result") {
+    val h = new Harness(generation = true)
+    h.model.leave()
+    val source = SessionId.unsafe("graph-source")
+    val action = ChatGeneration(source, first.id, TurnGenerate.Mode.Continue, None)
+    def generate(): Unit = h.model.generateFromGraph(action, alternate, _ => fail("unconfirmed destination"))
+    generate()
+    h.flush()
+    h.model.disable()
+    h.socket.client.close()
+    h.flush()
+    h.model.configure(h.initialize(), refreshSessions = false)
+    assert(h.model.state.now().conversations(source.value).reviewRequired)
+    generate()
+    h.flush()
+    assertEquals(h.socket.sent.count(_.method == TurnGenerate.method), 1)
+    h.close()
+  }
+
+  test("generation requires advertised operator capability and an explicit reload after stale-head rejection") {
+    val h = new Harness(generation = true)
+    h.model.resume("source")
+    h.baseline(List(first), canContinue = true)
+    val action = h.model.state.now().generationActions(first.id)
+    h.model.generate(action, assistant)
+    h.flush()
+    val request = h.request(TurnGenerate.method)
+    h.socket.sockets.last.events
+      .message(JsonRpc.Failure(request.id, JsonRpc.Error(ErrorCode.Conflict, "changed")).toJson)
+    h.flush()
+    assert(h.model.state.now().current.reviewRequired)
+    h.model.generate(action, assistant)
+    h.model.reload()
+    h.baseline(List(first, tool, output, reply))
+    assertEquals(h.model.state.now().generationActions.keySet, Set(reply.id))
+    for info <- List(
+        h.info.copy(methods = List(TurnSubmit.method)),
+        h.info.copy(identity = h.info.identity.copy(role = Role.Viewer))
+      )
+    do {
+      h.model.configure(info)
+      h.baseline(List(first), canContinue = true)
+      assert(h.model.state.now().generationActions.isEmpty)
+      h.model.generate(action, assistant)
+      h.flush()
+    }
+    assertEquals(h.socket.sent.count(_.method == TurnGenerate.method), 1)
     h.close()
   }
 

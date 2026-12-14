@@ -2,7 +2,7 @@ package fmgp.yallmo.orchestration
 
 import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 
-import fmgp.yallmo.model.{AgentId, BlobId, Message, InferenceMetadata, MessageId, MessagePayload}
+import fmgp.yallmo.model.{AgentId, AssistantPhase, BlobId, Message, InferenceMetadata, MessageId, MessagePayload}
 import fmgp.yallmo.tool.FunctionKey
 import java.time.Instant
 import zio.Chunk
@@ -28,10 +28,16 @@ final case class EventSession(
     revision: Long,
     error: Option[String] = None,
     meta: Option[SessionMetadata] = None,
-    info: Option[SessionInfo] = None
+    info: Option[SessionInfo] = None,
+    canContinue: Boolean = false
 )
 
 object EventSession {
+
+  /** Eligibility of the stored context only; execution admission and authorization remain the caller's concern. */
+  def canContinue(session: Session): Boolean =
+    GenerationContext.continueFrom(session).isRight
+
   def from(session: Session, revision: Long): EventSession =
     EventSession(
       session.id,
@@ -40,7 +46,8 @@ object EventSession {
       session.messages.lastOption.map(_.id),
       revision,
       meta = session.meta,
-      info = session.info
+      info = session.info,
+      canContinue = canContinue(session)
     )
 }
 
@@ -56,7 +63,8 @@ final case class EventMessage(
     toolName: Option[FunctionKey],
     executionEnvironment: Option[ScalaExecutionEnvironment] = None,
     loadedSkills: Chunk[fmgp.yallmo.skill.SkillRef] = Chunk.empty,
-    inference: Option[InferenceMetadata] = None
+    inference: Option[InferenceMetadata] = None,
+    phase: Option[AssistantPhase] = None
 )
 
 object EventMessage {
@@ -82,7 +90,11 @@ object EventMessage {
         Chunk.fromIterable(loaded.skills.keys.toVector.sortBy(_.value))
       case _ => Chunk.empty
     },
-    message.inference
+    message.inference,
+    message.payload match {
+      case MessagePayload.Assistant(_, phase) => phase
+      case _                                  => None
+    }
   )
 }
 

@@ -17,7 +17,7 @@ object ReplDebug {
     message match
       case audio: MessagePayload.AudioAttachment             => textMessage("user", audio.contentStr, timestamp)
       case MessagePayload.User(text)                         => textMessage("user", text, timestamp)
-      case MessagePayload.Assistant(text)                    => textMessage("assistant", text, timestamp)
+      case MessagePayload.Assistant(text, _)                 => textMessage("assistant", text, timestamp)
       case MessagePayload.RagResult(retrieverKey, documents) =>
         ujson.Obj(
           "role" -> "ragResult",

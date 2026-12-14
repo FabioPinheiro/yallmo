@@ -3,8 +3,6 @@ package fmgp.yallmo.repl
 import fmgp.yallmo.model.*
 import fmgp.yallmo.model.llm.{AgentTurnRequest, AgentTurnResponse}
 import fmgp.yallmo.orchestration.*
-import java.time.{Instant, ZoneOffset}
-import java.time.format.DateTimeFormatter
 import zio.*
 
 /** REPL-facing extension of [[Orchestrator]]. */
@@ -17,7 +15,7 @@ trait ReplOrchestrator[-R] extends Orchestrator[R] {
     *
     * The flow is:
     *   1. Reject execution unless its agent matches the selected assistant, before creating or writing a session.
-    *   2. Validate the session ID in `previous`, or create a timestamp-named session if no ID is present.
+    *   2. Validate the session ID in `previous`, or create a UUID-named session if no ID is present.
     *   3. Delegate to `submit` with the configured human author and `AgentTask(prompt)`. The core saves the prompt,
     *      runs execution against the stored transcript, then saves newly generated messages. Callers must not append
     *      the prompt themselves; `previous.runContext` is not the source of execution history.
@@ -125,13 +123,7 @@ final class ReplOrchestratorLive[-R] private (
 
   private def sessionId(name: Option[String]): IO[YallmoError, SessionId] = name match {
     case Some(value) => ZIO.fromEither(SessionId.from(value).left.map(YallmoError.InvalidSessionId(value, _)))
-    case None        =>
-      val id = SessionId.unsafe(ReplOrchestratorLive.SessionNameFormatter.format(Instant.now()))
-      orchestrator.loadSession(id).either.flatMap {
-        case Left(YallmoError.StorageFailed(_: YallmoError.SessionNotFound)) => ZIO.succeed(id)
-        case Right(_)                                                        => ZIO.sleep(1.second) *> sessionId(None)
-        case Left(error)                                                     => ZIO.fail(error)
-      }
+    case None        => ZIO.succeed(SessionId.fresh())
   }
 
 }
@@ -150,6 +142,4 @@ object ReplOrchestratorLive {
       assistantAgent: Option[Agent[R]]
   ): ReplOrchestrator[R] =
     new ReplOrchestratorLive(orchestrator, userAgent.id, assistantAgent.map(_.id))
-
-  private val SessionNameFormatter = DateTimeFormatter.ofPattern("'main-'uuuuMMdd-HHmmss").withZone(ZoneOffset.UTC)
 }

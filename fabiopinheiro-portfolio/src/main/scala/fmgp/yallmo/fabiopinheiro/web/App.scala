@@ -4,7 +4,6 @@ import com.raquo.laminar.api.L.*
 import fmgp.yallmo.model.{AssistantPhase, MessageId}
 import fmgp.yallmo.orchestration.SessionId
 import fmgp.yallmo.server.protocol.YallmoProtocol.SessionState
-import java.util.UUID
 import org.scalajs.dom
 import scala.concurrent.ExecutionContext.Implicits.global
 import scala.scalajs.js
@@ -33,7 +32,7 @@ object App {
     var generation = 0
     var session = Option.empty[SessionState]
     val existing = dom.window.location.hash.stripPrefix("#conversation=")
-    val sessionId = if existing.isEmpty then Right(SessionId.unsafe(s"portfolio-${UUID.randomUUID()}"))
+    val sessionId = if existing.isEmpty then Right(SessionId.fresh(prefix = "portfolio"))
     else SessionId.from(existing)
 
     def accept(saved: SavedConversation): Unit = {

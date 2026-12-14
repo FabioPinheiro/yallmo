@@ -6,7 +6,6 @@ import fmgp.yallmo.model.llm.{AgentTurnRequest, AgentTurnResponse}
 import fmgp.yallmo.orchestration.storage.{StorageFS, StorageEvents, StorageInMemory, StoreageUtils}
 import java.nio.file.Path
 import zio.*
-import fmgp.yallmo.tool.{FunctionCall, FunctionCallId}
 
 /** Default [[Orchestrator]] implementation backed by an internal [[Storage]]. */
 final class OrchestratorLive[-R] private[orchestration] (
@@ -62,6 +61,25 @@ final class OrchestratorLive[-R] private[orchestration] (
         )
       )
     }
+
+  override def generate[R1](
+      session: SessionId,
+      execution: AgentExecution[R1]
+  ): ZIO[R1, SessionSubmitFailure, SessionTurn] = ZIO.suspendSucceed {
+    val origin = EventOrigin(session, Some(java.util.UUID.randomUUID().toString))
+    events.executionOrigin.locally(Some(origin))(
+      for {
+        accepted <- (for {
+          _ <- getAgent(execution.agentId)
+          saved <- loadSession(session)
+          context <- ZIO.fromEither(GenerationContext.continueFrom(saved))
+        } yield (saved, context)).mapError(SessionSubmitFailure(_, None))
+        (saved, context) = accepted
+        submitted <- managedSubmit(saved.messages, Some(saved), context.task, execution)
+          .mapError(failure => SessionSubmitFailure(failure.error, failure.session))
+      } yield SessionTurn(submitted.session.getOrElse(saved), submitted.result, submitted.appended.map(_.payload))
+    )
+  }
 
   override def submitBranch[R1](
       parentId: MessageId,
@@ -185,7 +203,10 @@ final class OrchestratorLive[-R] private[orchestration] (
                 previous <- published.get.map(_.getOrElse(accepted))
                 expected = previous.messages.lastOption.map(_.id)
                 _ <- attemptedPublication.set(next)
-                _ <- (ZIO.foreachDiscard(next.map(_.agentId).distinct)(addSessionAgent(id, _)) *>
+                // Existing participants already own their stored messages. Historical user registrations may have
+                // expired across a restart; only new authors need enrollment for this publication.
+                missing = next.map(_.agentId).distinct.filterNot(previous.agentIds.contains)
+                _ <- (ZIO.foreachDiscard(missing)(addSessionAgent(id, _)) *>
                   storage
                     .compareAndSetSessionHead(id, expected, target)
                     .flatMap(saved =>
@@ -396,35 +417,8 @@ final class OrchestratorLive[-R] private[orchestration] (
       chain :+ Message(original.data.copy(parentId = chain.lastOption.map(_.id))).copy(inference = original.inference)
     }
 
-  /** Complete independent exchanges only. Call IDs are unique throughout each validated chain. */
-  private def validateToolExchanges(messages: Chunk[Message]): IO[YallmoError, Unit] = ZIO.fromEither {
-    messages
-      .foldLeft[Either[YallmoError, (Map[FunctionCallId, FunctionCall], Set[FunctionCallId])]](
-        Right((Map.empty, Set.empty))
-      ) { (state, message) =>
-        state.flatMap { case (calls, outputs) =>
-          def invalid = Left(YallmoError.InvalidMessage("Invalid or incomplete tool exchange in managed rebase"))
-          message.payload match {
-            case MessagePayload.ToolCall(call) =>
-              if calls.contains(call.id) || call.id.value.trim.isEmpty || call.validate.isLeft then invalid
-              else Right((calls.updated(call.id, call), outputs))
-            case MessagePayload.ToolOutput(output) =>
-              if outputs(output.callId) || !calls.get(output.callId).exists(_.name == output.name) ||
-                output.validate.isLeft
-              then invalid
-              else Right((calls, outputs + output.callId))
-            case _ => Right((calls, outputs))
-          }
-        }
-      }
-      .flatMap { case (calls, outputs) =>
-        Either.cond(
-          calls.keySet == outputs,
-          (),
-          YallmoError.InvalidMessage("Incomplete tool exchange in managed rebase")
-        )
-      }
-  }
+  private def validateToolExchanges(messages: Chunk[Message]): IO[YallmoError, Unit] =
+    ZIO.fromEither(ToolExchanges.validate(messages, requireTaskBoundaries = false))
 
   // A retained output must still refer to its unique original call, not a later same-ID replacement.
   private def validateOriginalToolPairs(source: Chunk[Message], retained: Chunk[Message]): IO[YallmoError, Unit] =
@@ -635,8 +629,8 @@ final class OrchestratorLive[-R] private[orchestration] (
       }
     } yield result
 
-  override def fork(source: SessionId, target: SessionId): IO[YallmoError, Session] =
-    storage.fork(source, target).mapError(YallmoError.StorageFailed.apply)
+  override def fork(at: MessageId, target: SessionId): IO[YallmoError, Session] =
+    storage.fork(at, target).mapError(YallmoError.StorageFailed.apply)
 
   private def validateAuthors(agentIds: Seq[AgentId]): IO[YallmoError, Unit] =
     ZIO.foreachDiscard(agentIds)(catalog.validateAuthor)

@@ -248,8 +248,8 @@ another process racing between read and replace can lose updates. Do not edit co
 | `/exit` | Exit the client. |
 
 A REPL starts with no selected session. Sessions use process-local in-memory storage. `/new`
-creates an empty session named `main-YYYYMMDD-HHMMSS` (UTC), or `/new <name>` creates the requested safe name. If a
-prompt is submitted before `/new`, the REPL creates the same timestamped session automatically. Session IDs are shown
+creates an empty session with a bare UUID ID from `SessionId.fresh()`, or `/new <name>` creates the requested safe name.
+If a prompt is submitted before `/new`, the REPL automatically creates a session with a fresh UUID ID. Session IDs are shown
 by `/session list`; use `/session resume <id>` to restore one.
 
 For a selected agent, each submitted user prompt is saved in memory before the agent runner starts; a failed save

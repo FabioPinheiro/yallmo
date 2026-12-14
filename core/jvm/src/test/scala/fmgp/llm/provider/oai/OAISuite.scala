@@ -2,7 +2,7 @@ package fmgp.yallmo.provider.oai
 
 import fmgp.yallmo.tool.*
 
-import fmgp.yallmo.model.{AudioFormat, MessagePayload}
+import fmgp.yallmo.model.{AssistantPhase, AudioFormat, MessagePayload}
 import fmgp.yallmo.model.MessagePayload.AudioAttachment
 import fmgp.yallmo.model.llm.ProviderGenerateOptions
 import fmgp.yallmo.model.llm.*
@@ -10,6 +10,18 @@ import munit.FunSuite
 import zio.Chunk
 
 final class OAISuite extends FunSuite:
+  test("Chat Completions neither sends nor invents assistant phase") {
+    val messages =
+      OAIChatCompletionsMapper.messages(Seq(MessagePayload.Assistant("prior", Some(AssistantPhase.FinalAnswer))))
+    assert(!messages(0).obj.contains("phase"))
+    val response = OAIChatCompletionsMapper
+      .parseResponse(
+        """{"choices":[{"message":{"content":"done","phase":"final_answer"},"finish_reason":"stop"}]}"""
+      )
+      .flatMap(OAIChatCompletionsMapper.agentTurnResponse)
+    assertEquals(response.map(_.output), Right(Chunk(MessagePayload.Assistant("done"))))
+  }
+
   test("bad accounting does not reject valid output or leak host correlation into request JSON") {
     for invalid <- List("9223372036854775808", "9007199254740992.1", "-1", "1e999") do {
       val parsed = OAIChatCompletionsMapper.parseResponse(

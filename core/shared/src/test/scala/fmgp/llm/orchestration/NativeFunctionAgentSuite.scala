@@ -84,6 +84,52 @@ final class NativeFunctionAgentSuite extends FunSuite:
       }
     }
 
+  for (reason, withCall) <- List(
+      LlmStopReason.Stop -> false,
+      LlmStopReason.Length -> false,
+      LlmStopReason.Length -> true,
+      LlmStopReason.ContentFilter -> false,
+      LlmStopReason.ContentFilter -> true
+    )
+  do
+    test(
+      s"native $reason rejects commentary-only or truncated output without retry or tool execution (call=$withCall)"
+    ) {
+      runZIO {
+        for {
+          turns <- Ref.make(0)
+          executions <- Ref.make(0)
+          call = FunctionCall(FunctionCallId.unsafe("once"), FunctionKey.unsafe("probe"), "{}")
+          phase = if reason == LlmStopReason.Stop then AssistantPhase.Commentary else AssistantPhase.FinalAnswer
+          output = Chunk[MessagePayload](Message.Assistant("partial", Some(phase))) ++ Option.when(withCall)(
+            Message.ToolCall(call)
+          )
+          client = new Agent[Any] {
+            val id = NativeId
+            def turn(request: AgentTurnRequest): IO[YallmoError, AgentTurnResponse] =
+              turns.update(_ + 1).as(AgentTurnResponse(output, reason))
+          }
+          probe = new AgentFunction[Any] {
+            val definition = FunctionToolDefinition(call.name, "Probe")
+            def execute(call: ExternalFunctionCall) = executions.update(_ + 1).as(ExternalFunctionResult("unexpected"))
+          }
+          result <- new AgentRunner[Any](Map(call.name -> probe))
+            .run(
+              NativeFunctionAgent[Agent[Any]](NativeId, "test-model").bind[Any](client),
+              AgentTask("test"),
+              StaticContext[Any]("System", functions = Chunk(probe.definition))
+            )
+            .either
+          count <- executions.get
+          requests <- turns.get
+        } yield (result, count, requests)
+      } { case (result, count, requests) =>
+        assert(result.left.exists(_.isInstanceOf[YallmoError.InvalidAgentDecision]))
+        assertEquals(count, 0)
+        assertEquals(requests, 1)
+      }
+    }
+
   test("runner records provider calls and links the trusted output before the next native turn") {
     runZIO {
       for {
@@ -98,13 +144,20 @@ final class NativeFunctionAgentSuite extends FunSuite:
               case history if history.size == 1 =>
                 AgentTurnResponse(
                   Chunk(
+                    Message.Assistant("Checking", Some(AssistantPhase.Commentary)),
                     Message.Reasoning(Some("Checking the time"), continuation),
                     Message.ToolCall(call)
                   ),
                   LlmStopReason.ToolUse
                 )
               case _ =>
-                AgentTurnResponse(Chunk(Message.Assistant("It is noon.")), LlmStopReason.Stop)
+                AgentTurnResponse(
+                  Chunk(
+                    Message.Assistant("Checked", Some(AssistantPhase.Commentary)),
+                    Message.Assistant("It is noon.", Some(AssistantPhase.FinalAnswer))
+                  ),
+                  LlmStopReason.Stop
+                )
             }
         }
         tool = new AgentFunction[Agent[Any]] {
@@ -129,8 +182,13 @@ final class NativeFunctionAgentSuite extends FunSuite:
       } yield run -> seenRequests
     } { result =>
       assertEquals(result._1.result, AgentResult(NativeId, "It is noon."))
+      assert(result._2(1).input.contains(Message.Assistant("Checking", Some(AssistantPhase.Commentary))))
+      assertEquals(
+        result._1.runContext.messages.last,
+        Message.Assistant("It is noon.", Some(AssistantPhase.FinalAnswer))
+      )
       assert(!result._1.runContext.messages.exists {
-        case Message.Assistant(text) => text.isEmpty; case _ => false
+        case Message.Assistant(text, _) => text.isEmpty; case _ => false
       })
       assert(result._1.runContext.messages.exists {
         case Message.ToolCall(call) => call.id.value == "call-clock"; case _ => false
@@ -139,7 +197,7 @@ final class NativeFunctionAgentSuite extends FunSuite:
         case Message.ToolOutput(output) => output.output == "12:00"; case _ => false
       })
       assert(!result._2(1).input.exists {
-        case Message.Assistant(text) => text.isEmpty; case _ => false
+        case Message.Assistant(text, _) => text.isEmpty; case _ => false
       })
       assert(result._2(1).input.exists {
         case Message.ToolOutput(output) => output.callId.value == "call-clock"; case _ => false

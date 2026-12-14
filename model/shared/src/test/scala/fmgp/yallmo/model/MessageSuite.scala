@@ -37,6 +37,24 @@ final class MessageSuite extends FunSuite {
     )
   }
 
+  test("legacy assistant JSON and SHA-256 are exact; a supplied phase is part of the addressed payload") {
+    val legacy = Message(data.copy(payload = Message.Assistant("answer")))
+    val json = """{"agentId":"human","timestamp":"2026-01-01T00:00:00Z","payload":{"Assistant":{"text":"answer"}}}"""
+    val id = "sha256:fbbf8b6d1ff8909a142d5da1bc0ea27482ccb1e205b7c840f97fdc9f28109e88"
+    assertEquals(legacy.data.toJson, json)
+    assertEquals(MessageId.value(legacy.id), id)
+    assertEquals(legacy.toJson, s"""{"id":"$id","data":$json}""")
+    assertEquals(legacy.toJson.fromJson[Message], Right(legacy))
+    AssistantPhase.values.foreach { phase =>
+      val phased = Message(data.copy(payload = Message.Assistant("answer", Some(phase))))
+      val maybe: MessageMaybe = phased
+      assertNotEquals(phased.id, legacy.id)
+      assertEquals(phased.toJson.fromJson[Message], Right(phased))
+      assertEquals(maybe.toJson.fromJson[MessageMaybe], Right(maybe))
+      assert(phased.toJson.replace(MessageId.value(phased.id), id).fromJson[Message].isLeft)
+    }
+  }
+
   test("message preserves the id/data wire shape and UTF-8 content address across platforms") {
     assertEquals(data.toJson, dataJson)
     assertEquals(MessageId.value(message.id), expectedId)

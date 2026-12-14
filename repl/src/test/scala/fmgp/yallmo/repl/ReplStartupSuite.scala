@@ -252,7 +252,7 @@ final class ReplStartupSuite extends FunSuite {
     assert(second.events.exists(_.isInstanceOf[ReplEvent.AgentTurn]), second.events.toString)
     assertEquals(second.state.sessionId, first.state.sessionId)
     assertEquals(
-      second.state.runContext.messages.collect { case MessagePayload.Assistant(text) => text },
+      second.state.runContext.messages.collect { case MessagePayload.Assistant(text, _) => text },
       Seq("ECHO: First message", "ECHO: Second message")
     )
   }

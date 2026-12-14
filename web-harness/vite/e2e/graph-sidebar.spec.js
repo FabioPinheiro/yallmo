@@ -7,9 +7,14 @@ const root = { id: id('a'), agentId: 'web-user-test', timestamp: '2026-12-03T16:
 const older = { ...root, id: id('b'), parentId: root.id, agentId: 'assistant', role: 'assistant', timestamp: '2026-12-03T16:55:29.000000001Z' };
 const newer = { ...root, id: id('c'), parentId: root.id, timestamp: '2026-12-03T16:55:30Z' };
 
-async function setup(page, deferredRead = null, initialMessages = [root, older, newer]) {
+const later = { ...newer, parentId: older.id };
+async function setup(page, deferredRead = null, initialMessages = [root, older, newer], generation = null) {
   const requests = [], messages = [...initialMessages];
   const sessions = new Map([['main', { id: 'main', head: older.id, agentIds: ['assistant'], info: { title: 'Main' }, revision: 1, meta: { revision: 0 } }]]);
+  if (generation) {
+    Object.assign(sessions.get('main'), { head: later.id, canContinue: true });
+    if (generation.shared) sessions.set('second', { ...sessions.get('main'), id: 'second', info: {} });
+  }
   const subscriptions = new Map();
   const ancestry = head => {
     const result = [];
@@ -40,13 +45,18 @@ async function setup(page, deferredRead = null, initialMessages = [root, older, 
       case 'initialize': return reply({
         serverInstanceId: 'graph-sidebar-test',
         identity: { id: 'test', role: 'operator', agentIds: ['user-test', 'web-user-test'] },
-        methods: ['turn.submit', 'events.subscribe', 'events.unsubscribe', 'sessions.list', 'sessions.state', 'sessions.create', 'sessions.moveHead', 'sessions.rename', 'sessions.archive', 'branches.submit', 'messages.read'],
-        notifications: ['events.update'], maxBlobChunkBytes: 16384, configuredAgentIds: ['assistant'],
+        methods: ['turn.submit', ...(generation ? ['turn.generate'] : []), 'events.subscribe', 'events.unsubscribe', 'sessions.list', 'sessions.state', 'sessions.create', 'sessions.moveHead', 'sessions.rename', 'sessions.archive', 'branches.submit', 'messages.read'],
+        notifications: ['events.update'], maxBlobChunkBytes: 16384, configuredAgentIds: generation ? ['assistant', 'alternate'] : ['assistant'],
       });
       case 'events.subscribe': {
         const subscriptionId = `sub-${requests.length}`;
         const { scope, nonce } = request.params;
         subscriptions.set(subscriptionId, { scope, nonce, sequence: 0 });
+        if (generation && scope.kind === 'all') generation.moveHead = () => {
+          const main = sessions.get('main');
+          main.head = older.id; main.canContinue = false; main.revision++;
+          publish(main.id);
+        };
         return reply({
           subscriptionId, streamId: 'test', nonce, startSequence: 0,
           messages: scope.kind === 'all' ? messages : scope.kind === 'session' ? ancestry(sessions.get(scope.sessionId)?.head) : [],
@@ -87,6 +97,24 @@ async function setup(page, deferredRead = null, initialMessages = [root, older, 
         publish(target.id);
         return reply(session(target.id));
       }
+      case 'turn.generate': {
+        const { source, expectedHead, agentId, mode } = request.params;
+        const original = sessions.get(source);
+        if (mode.kind === 'continue' && expectedHead !== original.head) {
+          return ws.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32005, message: 'Head moved' } }));
+        }
+        generation.finish = () => {
+          const fork = mode.kind === 'regenerate';
+          const target = fork ? { ...original, id: 'destination', info: {} } : original;
+          const answer = { ...older, id: id('e'), agentId, parentId: fork ? root.id : original.head, content: 'Generated answer' };
+          messages.push(answer);
+          target.head = answer.id; target.canContinue = false; target.revision++;
+          sessions.set(target.id, target);
+          publish(target.id, [answer]);
+          reply({ status: 'succeeded', session: session(target.id), result: { agentId, text: answer.content } });
+        };
+        return;
+      }
       case 'turn.submit': {
         expect(request.params.target.kind).toBe('existing');
         const target = sessions.get(request.params.target.sessionId);
@@ -124,6 +152,130 @@ async function search(page, query) {
   await page.getByRole('searchbox', { name: 'Search graph metadata (not message content)' }).fill(query);
   await page.locator('.graph-search-results button').first().click();
 }
+
+const generationRequests = requests => requests.filter(r => r.method === 'turn.generate');
+
+for (const label of ['Continue', 'Regenerate']) {
+  test(`Graph ${label} confirms an explicit source and agent and follows only the destination while paused`, async ({ page }) => {
+    const continuing = label === 'Continue';
+    const generation = { shared: continuing };
+    const requests = await setup(page, null, [root, older, later], generation);
+    await selectAgent(page, 'assistant');
+    await page.getByLabel('Live', { exact: true }).uncheck();
+    await search(page, root.id);
+    await expect(page.locator('.graph-message-actions button')).toHaveText(['New Session']);
+    await search(page, continuing ? later.id : older.id);
+    const sidebar = page.locator('.graph-message-sidebar');
+    await sidebar.locator('#graph-composer').fill('keep branch draft');
+    const actions = sidebar.locator('.graph-message-actions button');
+    await expect(actions).toHaveText([`↻ ${label}`, 'New Session']);
+    const generate = actions.first();
+    if (continuing) {
+      await expect(generate).toBeDisabled();
+      await sidebar.getByRole('combobox', { name: 'Source session' }).selectOption('second');
+    }
+    await generate.click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByRole('button')).toHaveText(['Close', label]);
+    await dialog.getByRole('button', { name: 'Close' }).click();
+    await generate.click();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(generate).toBeFocused();
+    expect(generationRequests(requests)).toHaveLength(0);
+    expect(requests.filter(r => r.method === 'events.subscribe')).toHaveLength(1);
+    await generate.click();
+    const agent = dialog.getByRole('combobox', { name: 'Agent' });
+    await expect(agent).toHaveValue('assistant');
+    await agent.selectOption('alternate');
+    await dialog.getByRole('button', { name: label, exact: true }).click();
+    await expect.poll(() => generationRequests(requests).length).toBe(1);
+    expect(generationRequests(requests)[0].params).toEqual({
+      source: continuing ? 'second' : 'main', expectedHead: later.id, agentId: 'alternate', actingAgentId: 'user-test',
+      mode: continuing ? { kind: 'continue' } : { kind: 'regenerate', answerId: older.id },
+    });
+    await expect(generate).toBeDisabled();
+    await expect(actions.last()).toBeDisabled();
+    await expect(sidebar.getByRole('button', { name: 'Send reply' })).toBeDisabled();
+    generation.finish();
+    await expect(sidebar.locator('.graph-session-metadata dd')).toHaveText([continuing ? 'second' : 'destination', id('e')]);
+    await expect(sidebar.locator('.graph-session-message-card')).toContainText('Generated answer');
+    expect(requests.filter(r => r.method === 'events.subscribe').map(r => r.params.scope)).toEqual([
+      { kind: 'all' }, { kind: 'session', sessionId: continuing ? 'second' : 'destination' },
+    ]);
+    await expect(page.getByLabel('Live', { exact: true })).not.toBeChecked();
+    await search(page, later.id);
+    await expect(sidebar.locator('.graph-message-sessions a')).toHaveText(['Main']);
+    await expect(sidebar.locator('#graph-composer')).toHaveValue('keep branch draft');
+    expect(generationRequests(requests)).toHaveLength(1);
+    expect(requests.filter(r => ['turn.submit', 'branches.submit', 'sessions.create', 'sessions.moveHead'].includes(r.method))).toHaveLength(0);
+  });
+}
+
+test('Graph invalidates a captured confirmation when the historical answer becomes the head', async ({ page }) => {
+  const generation = {};
+  const requests = await setup(page, null, [root, older, later], generation);
+  await selectAgent(page, 'assistant');
+  await search(page, older.id);
+  await page.getByRole('button', { name: 'Regenerate' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  generation.moveHead();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(generationRequests(requests)).toHaveLength(0);
+  await search(page, later.id);
+  await expect(page.locator('.graph-message-actions button')).toHaveText(['New Session']);
+});
+
+test('Graph never replays a rejected Continue from a paused baseline', async ({ page }) => {
+  const generation = {};
+  const requests = await setup(page, null, [root, older, later], generation);
+  await selectAgent(page, 'assistant');
+  await search(page, later.id);
+  await page.getByLabel('Live', { exact: true }).uncheck();
+  await expect.poll(() => requests.some(r => r.method === 'events.unsubscribe')).toBe(true);
+  generation.moveHead();
+  const button = page.getByRole('button', { name: 'Continue', exact: true });
+  await button.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Continue' }).click();
+  await expect(page.locator('.graph-message-info')).toContainText('Head moved');
+  await expect(button).toBeDisabled();
+  await page.getByLabel('Live', { exact: true }).check();
+  await expect(page.locator('.graph-message-actions button')).toHaveText(['New Session']);
+  expect(generationRequests(requests)).toHaveLength(1);
+});
+
+test('a later graph selection is not replaced when a generation finishes', async ({ page }) => {
+  const generation = {};
+  const requests = await setup(page, null, [root, older, later], generation);
+  await search(page, older.id);
+  await page.getByRole('button', { name: 'Regenerate' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Regenerate' }).click();
+  await expect.poll(() => generationRequests(requests).length).toBe(1);
+  await search(page, later.id);
+  generation.finish();
+  await expect(page.locator('.graph-message-actions button').first()).toBeEnabled();
+  await expect(page.locator('.graph-message-info dd').first()).toHaveText(later.id);
+  expect(requests.filter(r => r.method === 'events.subscribe')).toHaveLength(1);
+});
+
+test('leaving Graph while regenerating preserves the original session and its draft in Chat', async ({ page }) => {
+  const generation = {};
+  const requests = await setup(page, null, [root, older, later], generation);
+  await search(page, 'Main');
+  await page.locator('#graph-composer').fill('keep session draft');
+  await search(page, older.id);
+  await page.getByRole('button', { name: 'Regenerate' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Regenerate' }).click();
+  await expect.poll(() => generationRequests(requests).length).toBe(1);
+  await page.evaluate(() => { location.hash = '#/chat'; });
+  await expect(page.locator('#chat-composer')).toHaveValue('keep session draft');
+  await expect(page.locator('#new-conversation')).toBeDisabled();
+  generation.finish();
+  await expect(page.locator('#new-conversation')).toBeEnabled();
+  await expect(page.locator('.toolbar-context')).toHaveText('Chat (Main)');
+  await expect(page.locator('#chat-composer')).toHaveValue('keep session draft');
+  expect(requests.some(r => r.params.scope?.sessionId === 'destination')).toBe(false);
+});
 
 test('session replies update the session while direct message replies remain unnamed branches', async ({ page }) => {
   const requests = await setup(page);
@@ -337,7 +489,7 @@ test('history focus and message navigation use the resized graph viewport, not t
   expect(resized.positions).toEqual(before.positions);
   await focus.click();
   await expect.poll(async () => (await geometry()).centerError).toBeLessThan(1);
-  await canvas.evaluate(canvas => canvas._cyreg.cy.panBy({ x: 180, y: 80 }));
+  await canvas.evaluate(canvas => { canvas._cyreg.cy.panBy({ x: 180, y: 80 }); });
   await sessionIdentity.click();
   await expect.poll(async () => (await geometry()).centerError).toBeLessThan(1);
   await expect(sidebar.getByRole('heading', { name: 'Session information', exact: true })).toBeVisible();
@@ -345,7 +497,7 @@ test('history focus and message navigation use the resized graph viewport, not t
   await expect(sidebar.locator('.graph-info-actions button')).toHaveText(['Focus']);
   const identity = sidebar.locator('.graph-message-info dd').first().getByRole('link', { name: root.id, exact: true });
   await expect(identity).toHaveAttribute('href', '#/graph');
-  await canvas.evaluate(canvas => canvas._cyreg.cy.panBy({ x: 180, y: 80 }));
+  await canvas.evaluate(canvas => { canvas._cyreg.cy.panBy({ x: 180, y: 80 }); });
   await focus.click();
   const selectedPosition = await canvas.evaluate(canvas => {
     const cy = canvas._cyreg.cy;
@@ -353,7 +505,7 @@ test('history focus and message navigation use the resized graph viewport, not t
   });
   expect(selectedPosition.id).toBe(root.id);
   expect(selectedPosition.x).toBeCloseTo(selectedPosition.center, 0);
-  await canvas.evaluate(canvas => canvas._cyreg.cy.panBy({ x: -180, y: 40 }));
+  await canvas.evaluate(canvas => { canvas._cyreg.cy.panBy({ x: -180, y: 40 }); });
   await identity.click();
   await expect.poll(() => canvas.evaluate(canvas => {
     const cy = canvas._cyreg.cy;

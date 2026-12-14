@@ -41,18 +41,10 @@ private[webharness] final class ChatSessionFeed(
   }
 
   private def emit(baseline: Boolean = false): Boolean = {
-    var next = canonical.flatMap(_.head)
-    var seen = Set.empty[MessageId]
-    var chain = List.empty[MessageSnapshot]
-    while next.nonEmpty && !seen.contains(next.get) && objects.contains(next.get) do {
-      val message = objects(next.get)
-      seen += message.id
-      chain = message :: chain
-      next = message.parentId
-    }
-    val complete = next.isEmpty && canonical.forall(s => s.error.isEmpty && s.messageCount == chain.size.toLong)
+    val snapshot = canonical.flatMap(ChatSessionFeed.snapshot(_, objects))
+    val complete = canonical.isEmpty || snapshot.nonEmpty
     if complete then {
-      val snapshot = canonical.map(s => SessionSnapshot(id, s.agentIds, chain, s.meta, s.info))
+      val seen = snapshot.iterator.flatMap(_.messages.iterator.map(_.id)).toSet
       // Stored objects off the canonical chain are not transcript messages, even if this turn produced them.
       val pending = observations.valuesIterator.flatten.toList
         .distinctBy(_.id)
@@ -131,7 +123,7 @@ private[webharness] final class ChatSessionFeed(
                 if !bounded then invalid("Chat publication buffer overflow.")
                 else if !emit() then invalid("Incomplete canonical Chat ancestry.")
               case _: EventChange.Referenced => invalid("Unresolved Chat event reference.")
-              case EventChange.Uncertain(_)  => invalid("Chat outcome uncertain. Review history before resending.")
+              case EventChange.Uncertain(_)  => invalid("Chat outcome uncertain. Reload and review saved history.")
             }
           }
         }
@@ -182,5 +174,32 @@ private[webharness] final class ChatSessionFeed(
         publish(last)
       case _ => ()
     }
+  }
+}
+
+private[webharness] object ChatSessionFeed {
+
+  /** Both scoped and Graph feeds must establish the entire confirmed chain, not just find a matching message. */
+  def snapshot(session: EventSession, objects: Map[MessageId, MessageSnapshot]): Option[SessionSnapshot] = {
+    if session.messageCount > objects.size then return None
+    var next = session.head
+    var chain = List.empty[MessageSnapshot]
+    var remaining = session.messageCount
+    while next.nonEmpty && remaining > 0 && objects.contains(next.get) do {
+      val message = objects(next.get)
+      chain = message :: chain
+      next = message.parentId
+      remaining -= 1
+    }
+    Option.when(session.error.isEmpty && next.isEmpty && remaining == 0)(
+      SessionSnapshot(
+        session.id,
+        session.agentIds,
+        chain,
+        session.meta,
+        session.info,
+        canContinue = session.canContinue
+      )
+    )
   }
 }

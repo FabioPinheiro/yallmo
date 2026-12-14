@@ -71,7 +71,7 @@ object LlmProviderPayloadDebug {
         "responseId" -> response.responseId.map(ujson.Str(_)).getOrElse(ujson.Null),
         "stopReason" -> response.stopReason.toString,
         "raw" -> originalBody.map(responseBodyJson).getOrElse(ujson.Null),
-        "text" -> response.output.collect { case MessagePayload.Assistant(text) => text }.mkString,
+        "text" -> response.output.collect { case MessagePayload.Assistant(text, _) => text }.mkString,
         "toolCalls" -> ujson.Arr.from(
           response.output
             .collect { case MessagePayload.ToolCall(call) => call }

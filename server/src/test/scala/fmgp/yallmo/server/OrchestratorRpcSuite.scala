@@ -62,6 +62,71 @@ final class OrchestratorRpcSuite extends ZSuite {
     })
   }
 
+  testZ("turn.generate requires operator ownership and rejects stale continuation or unsafe stored context") {
+    ZIO.scoped(for {
+      configured <- backend
+      master = configured.application.master
+      id = SessionId.unsafe("generate-guard")
+      _ <- master.createSession(id, Chunk(executable))
+      saved <- master.append(
+        id,
+        executable,
+        Chunk(MessagePayload.User("question"), MessagePayload.Assistant("progress", Some(AssistantPhase.Commentary)))
+      )
+      head = saved.messages.last.id
+      rpc = new OrchestratorRpc(configured)
+      operator <- rpc.openAuthenticatedConnection(UserId("alice"))
+      viewer <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(operator) *> rpc.disconnect(viewer))
+      request = TurnGenerate.Params(id, TurnGenerate.Mode.Regenerate(head), head, executable, alice)
+      wire = (params: TurnGenerate.Params) => JsonRpc.Request(Json.Str("generate"), TurnGenerate.method, params).toJson
+      unauthorized <- rpc.handle(wire(request), operator).map(_.get)
+      initialized <- init(rpc, operator, None)
+      viewerInfo <- init(rpc, viewer, None)
+      forbidden <- rpc.handle(wire(request), viewer).map(_.get)
+      spoofed <- rpc.handle(wire(request.copy(actingAgentId = bob)), operator).map(_.get)
+      stale <- rpc
+        .handle(wire(request.copy(mode = TurnGenerate.Mode.Continue, expectedHead = saved.messages.head.id)), operator)
+        .map(_.get)
+      commentary <- rpc.handle(wire(request), operator).map(_.get)
+      foreign <- rpc
+        .handle(wire(request.copy(mode = TurnGenerate.Mode.Regenerate(MessageId.sha256("other")))), operator)
+        .map(_.get)
+      invalid <- rpc.handle(wire(request.copy(recoveryId = Some("bad"))), operator).map(_.get)
+      key = fmgp.yallmo.tool.FunctionKey.unsafe("probe")
+      call = fmgp.yallmo.tool.FunctionCall(fmgp.yallmo.tool.FunctionCallId.unsafe("a"), key, "{}")
+      partial <- master.append(
+        id,
+        executable,
+        Chunk(
+          MessagePayload.User("task"),
+          MessagePayload.ToolCall(call),
+          MessagePayload.ToolCall(call.copy(id = fmgp.yallmo.tool.FunctionCallId.unsafe("b"))),
+          MessagePayload.ToolOutput(fmgp.yallmo.tool.FunctionGenericOutput(call.id, key, "result"))
+        )
+      )
+      incomplete <- rpc
+        .handle(
+          wire(request.copy(mode = TurnGenerate.Mode.Continue, expectedHead = partial.messages.last.id)),
+          operator
+        )
+        .map(_.get)
+      inventory <- master.listSessions
+      after <- master.loadSession(id)
+    } yield {
+      assertEquals(error(unauthorized).code, ErrorCode.Unauthorized)
+      assert(success[Initialize.Result](initialized).methods.contains(TurnGenerate.method))
+      assert(!success[Initialize.Result](viewerInfo).methods.contains(TurnGenerate.method))
+      List(forbidden, spoofed).foreach(reply => assertEquals(error(reply).code, ErrorCode.Forbidden))
+      assertEquals(error(stale).code, ErrorCode.Conflict)
+      assertEquals(error(invalid), JsonRpc.Error.InvalidParams)
+      List(commentary, foreign, incomplete).foreach(reply => assertEquals(error(reply).code, ErrorCode.Rejected))
+      assert(!SessionState.from(after).canContinue)
+      assertEquals(inventory.map(_.id), Chunk(id))
+      assertEquals(after, partial)
+    })
+  }
+
   testZ("archive is operator-only, revision-checked, reversible and preserves history and info") {
     ZIO.scoped(for {
       configured <- backend
@@ -208,6 +273,7 @@ final class OrchestratorRpcSuite extends ZSuite {
             "events.subscriptions",
             "events.unsubscribe",
             "turn.submit",
+            "turn.generate",
             "turn.recover",
             "branches.submit",
             "diagnostics.request",
@@ -220,7 +286,7 @@ final class OrchestratorRpcSuite extends ZSuite {
             "providers.login.cancel"
           )
         )
-        assertEquals(result.methods.size, 34)
+        assertEquals(result.methods.size, 35)
         assertEquals(result.notifications, List(EventsUpdate.method))
         assertEquals(error(changed).code, ErrorCode.Conflict)
         assertEquals(error(removed).code, ErrorCode.Conflict)
@@ -808,7 +874,7 @@ final class OrchestratorRpcSuite extends ZSuite {
         first <- rpc.nextNotification(connection)
         second <- rpc.nextNotification(connection)
         accepted <- live.append(waiting, executable, Chunk(MessagePayload.User("canonical")))
-        _ <- live.fork(waiting, forked)
+        _ <- live.fork(accepted.messages.last.id, forked)
         _ <- live.append(waiting, executable, Chunk(MessagePayload.Assistant("not-in-fork")))
         forkReply <- rpc.handle(
           JsonRpc
@@ -1130,6 +1196,8 @@ final class OrchestratorRpcSuite extends ZSuite {
       assertEquals(error(denied).code, ErrorCode.Forbidden)
       assertEquals(error(missing).code, ErrorCode.NotFound)
       assertEquals(success[SessionState](created).head, Some(head))
+      assertEquals(success[SessionState](created).info.flatMap(_.title), Some(s"fork-${MessageId.value(head)}"))
+      assertEquals(saved.info.flatMap(_.title), Some(s"fork-${MessageId.value(head)}"))
       assertEquals(error(duplicate).code, ErrorCode.Conflict)
       assertEquals(saved.messages, original.messages.take(1))
       assertEquals(retained, original)

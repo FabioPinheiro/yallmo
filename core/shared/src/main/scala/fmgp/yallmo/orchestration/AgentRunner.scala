@@ -41,7 +41,7 @@ final class AgentRunner[R](
     val runnerId: UUID = UUID.randomUUID() //  Identifier added to logs
 ) {
 
-  /** Builds an opaque loop handle. Only Orchestrator.submit can execute it and supply transcript persistence. */
+  /** Builds an opaque loop handle. Only orchestration can execute it and supply transcript persistence. */
   def execution(
       agent: AgentInstance[R],
       staticContext: StaticContext[R],
@@ -119,7 +119,12 @@ final class AgentRunner[R](
                 turn <- agent.next(AgentTask(input.contentStr), executable, RunContext(Chunk(input), Some(executionId)))
                 result <- (turn.decision match {
                   case AgentDecision.FinalAnswer(text) if text.trim.nonEmpty =>
-                    ZIO.succeed(InvocationOutput(MessagePayload.Assistant(text), turn.inference))
+                    val answer = turn.output.reverseIterator
+                      .collectFirst {
+                        case assistant: MessagePayload.Assistant if assistant.text == text => assistant
+                      }
+                      .getOrElse(MessagePayload.Assistant(text))
+                    ZIO.succeed(InvocationOutput(answer, turn.inference))
                   case AgentDecision.FinalAnswer(_) =>
                     ZIO.fail(YallmoError.InvalidAgentDecision("Agent invocation must return a non-blank answer"))
                   case AgentDecision.Actions(_) =>

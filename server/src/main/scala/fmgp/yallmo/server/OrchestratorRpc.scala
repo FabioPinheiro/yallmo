@@ -205,6 +205,7 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
                 if userId.nonEmpty then
                   methods ++ List(
                     TurnSubmit.method,
+                    TurnGenerate.method,
                     TurnRecover.method,
                     SessionsRename.method,
                     SessionsArchive.method,
@@ -347,7 +348,13 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
               _ <- ZIO.fromOption(found).orElseFail(JsonRpc.Error(ErrorCode.NotFound, "Message not found"))
               author = UserId.websiteAgent(owner)
               _ <- domain(configured.application.registerUser(author))
-              _ <- domain(master.createSession(request.name, Chunk(author)))
+              _ <- domain(
+                master.createSession(
+                  request.name,
+                  Chunk(author),
+                  Some(SessionInfo(title = Some(s"fork-${MessageId.value(request.head)}")))
+                )
+              )
               session <- domain(master.moveSessionHead(request.name, None, request.head))
               result <- encode(SessionState.from(session))
             } yield result
@@ -356,7 +363,9 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
               _ <- operator(state)
               _ <- ZIO.fail(JsonRpc.Error.InvalidParams).unless(params.fields.exists(_._1 == "expectedHead"))
               request <- decode[SessionsMoveHead.Params](params)
-              session <- domain(master.moveSessionHead(request.sessionId, request.expectedHead, request.head))
+              session <- configured.withHeadMove(request.sessionId)(
+                domain(master.moveSessionHead(request.sessionId, request.expectedHead, request.head))
+              )
               result <- encode(SessionState.from(session))
             } yield result
           case MessagesAncestors.method =>
@@ -420,6 +429,26 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
                       request.task.prompt,
                       request.expectedHead,
                       request.resetContinuation,
+                      request.recoveryId.map(owner -> _)
+                    )
+                  }
+                }
+                result <- encode(outcome)
+              } yield result
+            }
+          case TurnGenerate.method =>
+            connection.pages.terminal {
+              for {
+                request <- decode[TurnGenerate.Params](params)
+                _ <- acting(state, request.actingAgentId)
+                owner <- operator(state)
+                outcome <- ZIO.logAnnotate("sessionId", request.source.value) {
+                  ZIO.logAnnotate("agentId", AgentId.value(request.agentId)) {
+                    configured.generate(
+                      request.source,
+                      request.mode,
+                      request.expectedHead,
+                      request.agentId,
                       request.recoveryId.map(owner -> _)
                     )
                   }

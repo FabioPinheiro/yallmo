@@ -37,7 +37,7 @@ private[terminal] object TerminalMessageRenderer {
         s"${author.fold("user> ")(id => TerminalPrompt.user(id))}${audio.contentStr}"
       case MessagePayload.User(text) =>
         s"${author.fold("user> ")(id => TerminalPrompt.user(id))}$text"
-      case MessagePayload.Assistant(text) =>
+      case MessagePayload.Assistant(text, _) =>
         s"${author.fold("assistant> ")(id => TerminalPrompt.assistant(id))}$text"
       case MessagePayload.RagResult(key, documents) => s"retriever[$key]> ${documents.size} document(s)"
       case MessagePayload.ToolCall(call)            => s"tool-call[${call.name}]> ${call.argumentsJson}"

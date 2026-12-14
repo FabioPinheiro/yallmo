@@ -81,6 +81,30 @@ trait Orchestrator[-R] extends BlobOps {
       execution: AgentExecution[R1]
   ): ZIO[R1, SessionSubmitFailure, SessionTurn]
 
+  /** Executes the saved unfinished task in an existing session without adding a prompt or creating another session.
+    *
+    * Loads and validates the session's current context: a nonblank user prompt or completed tool results for an
+    * unfinished task. Captures that snapshot's head internally and uses compare-and-set publication so competing
+    * session changes are never overwritten. Generated objects remain inspectable even if publication conflicts.
+    *
+    * The caller owns execution admission and provider-continuation policy, as for [[submit]]. Retrying a failed or
+    * stopped execution uses the same session. To generate an alternative from history, explicitly [[fork]] at the
+    * desired prompt first, then generate in that new session. Failures after acceptance retain the last acknowledged
+    * session publication; no prompt or accepted output is rolled back.
+    *
+    * @param session
+    *   existing session whose saved context is executed and whose head is advanced
+    * @param execution
+    *   registered agent's managed loop; no stored tool calls are replayed automatically
+    */
+  def generate[R1](
+      session: SessionId,
+      execution: AgentExecution[R1]
+  ): ZIO[R1, SessionSubmitFailure, SessionTurn] = {
+    val _ = (session, execution)
+    ZIO.fail(SessionSubmitFailure(YallmoError.InvalidConfig("Stored-context generation unsupported"), None))
+  }
+
   /** Executes against complete persisted ancestry plus one newly saved user prompt parented exactly to parentId. Never
     * creates, joins or publishes a session. The configured runner owns the normal managed tool loop. Generated writes
     * are drained and verified before success; failures can retain partial immutable branches. Repeating the request can
@@ -194,5 +218,8 @@ trait Orchestrator[-R] extends BlobOps {
     */
   def rebase(base: MessageId, head: MessageId, onto: Option[MessageId]): IO[YallmoError, Chunk[Message]]
 
-  def fork(source: SessionId, target: SessionId): IO[YallmoError, Session]
+  /** Creates a new session at a stored message, sharing its complete ancestry without changing any existing session.
+    * Participants are the distinct historical authors; audit metadata is fresh and no parent session is inferred.
+    */
+  def fork(at: MessageId, target: SessionId): IO[YallmoError, Session]
 }

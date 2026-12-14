@@ -689,7 +689,7 @@ final class OrchestrationEventsSuite extends FunSuite {
       storage = new StorageEvents(base, updates)
       _ <- storage.createSession(unrelated, Chunk(author))
       _ <- storage.putMessage(Message(root.data.copy(payload = MessagePayload.User("standalone"))))
-      _ <- storage.fork(id, shared)
+      _ <- storage.fork(child.id, shared)
       _ <- storage.addSessionAgent(id, AgentId("not-shared"))
       _ <- storage.compareAndSetSessionHead(shared, Some(child.id), Some(root.id))
       conflict <- storage.compareAndSetSessionHead(shared, Some(child.id), None).either
@@ -1055,7 +1055,7 @@ final class OrchestrationEventsSuite extends FunSuite {
       base.putMessagesAndUpdateSession(id, expected, messages)
     def compareAndSetSessionHead(id: SessionId, expected: Option[MessageId], head: Option[MessageId]) =
       base.compareAndSetSessionHead(id, expected, head)
-    def fork(source: SessionId, target: SessionId) = base.fork(source, target)
+    def fork(at: MessageId, target: SessionId) = base.fork(at, target)
     def putBlob(blob: Blob) = base.putBlob(blob)
     def getBlob(id: BlobId) = base.getBlob(id)
     def readBlob(id: BlobId, timeout: Duration) = base.readBlob(id, timeout)

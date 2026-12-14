@@ -2386,7 +2386,7 @@ final class ManagedHistorySubmitSuite extends FunSuite {
       delegate.putMessagesAndUpdateSession(id, head, messages)
     def putBlob(blob: Blob) = delegate.putBlob(blob)
     def getBlob(id: BlobId) = delegate.getBlob(id)
-    def fork(source: SessionId, target: SessionId) = delegate.fork(source, target)
+    def fork(at: MessageId, target: SessionId) = delegate.fork(at, target)
     def readBlob(id: BlobId, timeout: Duration) = delegate.readBlob(id, timeout)
     def beginBlobUpload(id: BlobId, size: Long) = delegate.beginBlobUpload(id, size)
   }

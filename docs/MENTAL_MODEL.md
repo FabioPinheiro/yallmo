@@ -62,6 +62,18 @@ The model may **propose** a tool call. Trusted application code decides whether 
 Agent-owned tools are bound to the selected agent; exposing a tool implementation does not automatically grant
 permission to use it.
 
+## Generation from saved context
+
+`Orchestrator.generate(session, execution)` runs the unfinished task already stored in one existing session. It loads
+and validates the current context, captures its starting head internally, and reuses managed history and compare-and-set
+publication. It does not accept a new prompt, create a session or choose a historical answer. A retry stays in the same
+session and requires caller-owned admission after prior work has actually finished or stopped.
+
+For an alternative answer, the application selects the original prompt using `GenerationContext.forAnswer`, explicitly
+calls `fork(promptId, target)`, then calls `generate(target, execution)`. Forking uses immutable ancestry and has no
+source-head condition. The server still reserves both session IDs to reject overlap with background execution; the
+wire-level Continue head check is request policy, not part of the core generation interface.
+
 ## Managed history in ordinary submissions
 
 `Orchestrator.submit` durably accepts the prompt once, then supplies `ManagedHistory` to the runner. An agent program's
@@ -200,7 +212,10 @@ not live service acceptance.
 - Graph edges prove ancestry, not rewrite origin. Copy/original and removed-reasoning mappings are identifier-only
   logs; there is no durable operation/provenance journal. Keep the logged IDs if that relationship matters.
 - Pointer-conflict branches remain inspectable but are not automatically named, resumed or attached to sessions.
-  `fork` forks the current published session, not an arbitrary inventory head; standalone `rebase` only copies objects.
+  `fork(at, target)` explicitly creates a new session at a stored message, including standalone or detached ancestry;
+  it does not check another session's head. Participants come from the historical authors, audit metadata is fresh,
+  and no source-session lineage is inferred. Retrying execution stays in the existing session and is not a fork.
+  Standalone `rebase` only copies objects.
   No public arbitrary-head publication/recovery UI or new session policy is provided. Do not treat a pointer conflict
   as automatic branch recovery or promise that later submissions will resume that local rewrite.
 

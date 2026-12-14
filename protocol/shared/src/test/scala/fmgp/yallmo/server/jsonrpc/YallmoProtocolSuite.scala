@@ -515,7 +515,12 @@ final class YallmoProtocolSuite extends FunSuite {
     assertWire(EventsSubscribe.Params("graph", SubscriptionScope.All()), """{"nonce":"graph","scope":{"kind":"all"}}""")
     assert("""{"kind":"inventory","sessionId":"s1"}""".fromJson[SubscriptionScope].isLeft)
     val state = SessionState(sessionId, List(agentId), 10000L, Some(head))
-    assertWire(state, s"""{"id":"s1","agentIds":["agent1"],"messageCount":10000,"head":"${MessageId.value(head)}"}""")
+    assertWire(
+      state,
+      s"""{"id":"s1","agentIds":["agent1"],"messageCount":10000,"head":"${MessageId.value(
+          head
+        )}","canContinue":false}"""
+    )
     assert(!state.toJson.contains("messages"))
     assertWire(SessionsState.Params(sessionId), """{"sessionId":"s1"}""")
     val page = MessagesAncestors.Result(Chunk.empty, Some(head))
@@ -558,6 +563,76 @@ final class YallmoProtocolSuite extends FunSuite {
     }
     assert("""{"agentId":"agent1"}""".fromJson[AgentsInvoke.Params].isLeft)
     assert(params.copy(input = input.copy(id = head)).toJson.fromJson[AgentsInvoke.Params].isLeft)
+  }
+
+  test("turn.generate is strict about stored context, selection and server allocation") {
+    val params = TurnGenerate.Params(sessionId, TurnGenerate.Mode.Continue, head, agentId, AgentId("user-human"))
+    assertWire(
+      JsonRpc.Request(Json.Str("g"), TurnGenerate.method, params),
+      s"""{"id":"g","method":"turn.generate","params":{"source":"s1","mode":{"kind":"continue"},"expectedHead":"${MessageId
+          .value(head)}","agentId":"agent1","actingAgentId":"user-human"},"jsonrpc":"2.0"}"""
+    )
+    val regenerate =
+      params.copy(mode = TurnGenerate.Mode.Regenerate(head), recoveryId = Some("00000000-0000-0000-0000-000000000001"))
+    assertEquals(regenerate.toJson.fromJson[TurnGenerate.Params], Right(regenerate))
+    assert(regenerate.toJson.contains(s""""mode":{"kind":"regenerate","answerId":"${MessageId.value(head)}"}"""))
+    for invalid <- List(
+        params.toJson.replace("expectedHead", "stale"),
+        params.toJson.replace("continue", "regenerate"),
+        params.toJson.replace("continue", "retry"),
+        regenerate.toJson.replace("regenerate", "continue"),
+        regenerate.toJson.replace("\"kind\"", "\"destination\":\"named\",\"kind\""),
+        params.toJson.replace("\"source\"", "\"prompt\":\"untrusted\",\"source\"")
+      )
+    do assert(invalid.fromJson[TurnGenerate.Params].isLeft, invalid)
+    val state = SessionState(sessionId, List(agentId), 1L, Some(head))
+    val outcomes: List[GenerationOutcome] = List(
+      GenerationOutcome.Succeeded(state, AgentResult(agentId, "answer")),
+      GenerationOutcome.Failed(Some(state), ApplicationError("execution_failed", "Generation failed"))
+    )
+    for outcome <- outcomes do {
+      assertEquals(outcome.toJson.fromJson[GenerationOutcome], Right(outcome))
+      assert(!outcome.toJson.contains("acceptance"))
+    }
+    assertWire[TurnRecover.Result](
+      TurnRecover.Result.Failed(Some(sessionId)),
+      """{"status":"failed","sessionId":"s1"}"""
+    )
+    assertWire[TurnRecover.Result](TurnRecover.Result.Succeeded(), """{"status":"succeeded"}""")
+  }
+
+  test(
+    "stored-context eligibility and optional assistant phases survive snapshots and events, defaulting safe for legacy data"
+  ) {
+    val prompt = Message(MessageData(agentId, None, Instant.EPOCH, MessagePayload.User("question")))
+    val session = Session(sessionId, List(agentId), List(prompt))
+    val snapshot = SessionSnapshot.from(session)
+    val event = EventSession.from(session, 1L)
+    assert(snapshot.canContinue && event.canContinue && SessionState.from(session).canContinue)
+    assertEquals(SessionState.from(snapshot), SessionState.from(session))
+    assertEquals(event.toJson.fromJson[EventSession], Right(event))
+    assertEquals(
+      event.toJson.replace(",\"canContinue\":true", "").fromJson[EventSession].map(_.canContinue),
+      Right(false)
+    )
+    assertEquals(
+      snapshot.toJson.replace(",\"canContinue\":true", "").fromJson[SessionSnapshot].map(_.canContinue),
+      Right(false)
+    )
+    val answer = Message(MessageData(agentId, Some(prompt.id), Instant.EPOCH, MessagePayload.Assistant("answer")))
+    val legacy = MessageSnapshot.from(answer)
+    assert(!legacy.toJson.contains("phase"))
+    assertEquals(legacy.toJson.fromJson[MessageSnapshot].map(_.phase), Right(None))
+    AssistantPhase.values.foreach { phase =>
+      val phased = Message(answer.data.copy(payload = MessagePayload.Assistant("answer", Some(phase))))
+      val header = MessageSnapshot.from(EventMessage.from(phased))
+      assertEquals(header.phase, Some(phase))
+      assertEquals(phase.toJson, s"\"$phase\"")
+      assertEquals(header, MessageSnapshot.from(phased))
+      assertEquals(header.toJson.fromJson[MessageSnapshot], Right(header))
+      assertEquals(MessageSnapshot.from(EventMessage.from(prompt).copy(phase = Some(phase))).phase, None)
+      assert(!EventSession.from(session.copy(messages = List(prompt, phased)), 2L).canContinue)
+    }
   }
 
   test("turn.submit uses an optional expected-head message ID") {
@@ -636,7 +711,7 @@ final class YallmoProtocolSuite extends FunSuite {
     assertEquals(
       encoded,
       s"""{"id":"r3","result":{"status":"succeeded","session":{"id":"s1","agentIds":["agent1"],"messageCount":1,"head":"${MessageId
-          .value(message.id)}"},"result":{"agentId":"agent1","text":"Hi"}},"jsonrpc":"2.0"}"""
+          .value(message.id)}","canContinue":false},"result":{"agentId":"agent1","text":"Hi"}},"jsonrpc":"2.0"}"""
     )
     assert(!encoded.contains("\"messages\""))
     assert(!encoded.contains("newMessages"))
@@ -716,7 +791,7 @@ final class YallmoProtocolSuite extends FunSuite {
       s"""{"sessionId":"s1","messageId":"${MessageId.value(head)}"}"""
     )
     val session = Session(sessionId, Chunk(AgentId("human")), Chunk.empty)
-    assertWire(SessionSnapshot.from(session), """{"id":"s1","agentIds":["human"],"messages":[]}""")
+    assertWire(SessionSnapshot.from(session), """{"id":"s1","agentIds":["human"],"messages":[],"canContinue":false}""")
   }
 
   test("public session snapshots and canonical events preserve optional metadata and info") {

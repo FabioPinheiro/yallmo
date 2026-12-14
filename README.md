@@ -70,14 +70,14 @@ use the selected agent read root when configured, otherwise workspace, independe
 - [Mental model](docs/MENTAL_MODEL.md) — responsibilities, execution flow and runtime ownership; start here for the architecture.
 - [Service wiring and component boundaries](docs/SERVICE_WIRING.md) — startup composition, agent selection, execution/persistence diagrams, tool authorization and resource ownership.
 - [Plans and delivery status](docs/PLANS.md) — active work, open acceptance checks.
-- [Setup and running](docs/HOW_TO_RUN.md)
+- [Setup and running](yallmo-storage/skills/yallmo-guide/how-to-run.md)
 - [Docker and Sandbox — quick start](docker/README-DOCKER.md)
 - [JSON/YAML configuration and explicit migration](docs/CONFIG_AGENT_PROVIDER.md#json-and-yaml-configuration)
 - [Interactive REPL](docs/REPL.md) — startup, connections, commands and retained feature details.
 - [Client controls — quick reference](docs/CLIENT_CONTROLS.md) — keyboard/mode tables for the website and REPL, dictation and ClientHarness.
 - [Capabilities architecture](docs/Capabilities_Architecture.md) — configuration inheritance, restrictions, enforcement flow, and REPL voice policy.
 - [Typed RPC](rpc/README-RPC.md) — standalone service contracts, JVM/Node WebSocket clients, typed errors, streaming and scoped connection authority.
-- [ChatGPT subscription profiles](docs/HOW_TO_RUN.md#chatgpt-subscription-profiles)
+- [ChatGPT subscription profiles](server/README-SERVER.md#provider-login-in-the-browser)
 - [Attachments and blob storage](lixo/completed/orchestration/ATTACHMENTS_AND_BLOB_STORAGE_PLAN.md) — retained recordings, reference-only messages, ingestion APIs, and storage limits.
 - [Orchestrator website and API](server/README.md) — Scala.js/Laminar SPA, Vite development and JVM asset packaging.
 - [Shared SDLC planning tools](plan-tool/README.md) — agent tools, task/intent journals and the HTTP-backed web inspector.
@@ -118,7 +118,7 @@ isolated linker tooling into server-owned scoped temporary storage, cleaned up a
 remains application data, not a compiler/artifact root. There are no `--scalamode-js-root` or `--scalamode-node`
 executable configuration options: `node` and `scala-cli` must be on PATH, and the pinned compiler and dependency
 caches must be provisioned for offline use. Bundling the reviewed APIs does **not** provision those full caches.
-Use the normal server startup described in [Setup and running](docs/HOW_TO_RUN.md).
+Use the normal server startup described in [Setup and running](yallmo-storage/skills/yallmo-guide/how-to-run.md).
 
 See the [Scalamode tool contract](docs/tools/TOOL-SCALA-SCRIPT.md) and
 [reviewed API and host boundaries](scalamode/README.md) for details.

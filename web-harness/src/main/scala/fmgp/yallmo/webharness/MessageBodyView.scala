@@ -7,6 +7,9 @@ private[webharness] object MessageBodyView {
   def apply(text: String, markdown: Boolean = true): HtmlElement =
     if markdown then MarkdownView(text) else MarkdownView.blocks(text)
 
+  /** Exact stored source, never parsed as Markdown, decoded as tool JSON or syntax-highlighted. */
+  def raw(text: String): HtmlElement = pre(cls := "message-raw", text)
+
   def toggle(collapsed: Var[Boolean], metadata: HtmlElement*): HtmlElement =
     button(
       typ := "button",

@@ -632,6 +632,7 @@ object App {
       (initial.role != "assistant" && initial.role != "user" && initial.content.isEmpty) ||
         MessageText.startsCollapsed(initial.role, initial.content.getOrElse(""))
     )
+    val raw = Var(false)
     val loadError = Var(Option.empty[String])
     var active = false
     var loading = false
@@ -674,6 +675,17 @@ object App {
         ),
         span(role := "status", hidden <-- pending.map(!_), "Pending publication"),
         beforeRead,
+        button(
+          typ := "button",
+          cls := "message-raw-toggle",
+          "Raw",
+          title := "Show original message text",
+          aria.pressed <-- raw.signal.map(_.toString),
+          onClick --> { _ =>
+            raw.update(!_)
+            collapsed.set(false)
+          }
+        ),
         speech.buttonFor(message.map(_.content.getOrElse("")))
       ),
       div(
@@ -689,8 +701,9 @@ object App {
           case (Some(inference), true) => MessageInferenceView(inference)
           case _                       => emptyNode
         },
-        child <-- message.combineWith(pending, loadError.signal).map { (value, provisional, error) =>
-          if value.content.nonEmpty then messageBody(value)
+        child <-- message.combineWith(pending, loadError.signal, raw.signal).map { (value, provisional, error, raw) =>
+          if value.content.nonEmpty then
+            if raw then MessageBodyView.raw(value.content.getOrElse("")) else messageBody(value)
           else if provisional || getMessage.isEmpty then
             p(role := "status", "Content not delivered; pending publication.")
           else
@@ -761,8 +774,7 @@ object App {
           div(
             cls := "source-file",
             MarkdownView.scalaCode(source)
-          ),
-          rawArguments(message)
+          )
         )
       case None =>
         ToolCallContent.bashCommand(message.role, message.toolName, message.content.getOrElse("")) match {
@@ -776,18 +788,11 @@ object App {
                   span(cls := "terminal-prompt", aria.hidden := true, "$"),
                   pre(code(command))
                 )
-              ),
-              rawArguments(message)
+              )
             )
           case None => genericMessageBody(message)
         }
     }
-
-  private def rawArguments(message: MessageSnapshot): HtmlElement =
-    detailsTag(
-      summaryTag("Raw arguments JSON"),
-      MessageBodyView(MessageText.format(message.role, message.content.getOrElse("")), markdown = false)
-    )
 
   private def genericMessageBody(message: MessageSnapshot): HtmlElement =
     (if message.role == "tool_result" then ToolResultContent.parse(message.content.getOrElse("")) else None) match {

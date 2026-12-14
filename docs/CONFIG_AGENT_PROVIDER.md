@@ -206,7 +206,7 @@ Keep the server file gitignored and owner-readable/writable, never share its con
 profile and preserves unrelated/unknown fields. Refreshed rotating tokens remain only in cached connection memory;
 durable refresh write-back and cross-process coordination remain deferred.
 
-See [setup](HOW_TO_RUN.md), [terminal behavior](REPL.md), and the secret-free [example](examples/yallmo.json).
+See [setup](../yallmo-storage/skills/yallmo-guide/how-to-run.md), [terminal behavior](REPL.md), and the secret-free [example](examples/yallmo.json).
 
 ## Optional streaming live dictation
 

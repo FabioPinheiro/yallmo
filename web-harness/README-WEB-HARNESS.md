@@ -124,12 +124,17 @@ dark palette. Language tags are case-insensitive; unknown/unlabeled languages an
 remain readable plain code. Inline code stays inline. Fenced `mermaid` blocks retain diagram rendering and source access
 on these routes too.
 
+Every Chat and Graph message card has a **Raw** toggle beside **Read**. Markdown is the default; Raw shows the exact
+original message content as selectable plain text, including Markdown markers, code fences, whitespace and unformatted
+tool JSON. Clicking Raw on a collapsed card expands it and loads its content through the existing on-demand read path.
+The setting is local to each card, survives collapse/reopen, and does not change stored content, attachments or speech.
+Click Raw again to return to the processed view.
+
 Scalamode tool calls with the known `{"code":"..."}` arguments display as syntax-highlighted Scala source,
 decoding the JSON string once and preserving the source literally (including Markdown fences inside code).
-Original arguments remain available under **Raw arguments JSON**. Neither code nor command panels add a header row.
 Bash tool calls with `{"command":"..."}` arguments display as a terminal-style panel with a `$` prompt,
 showing the decoded command literally, including multiline scripts. This is display-only: commands are not executed
-by the browser, and embedded HTML/Markdown remains text. Raw arguments are available in the same disclosure.
+by the browser, and embedded HTML/Markdown remains text.
 Other tool calls and malformed/unknown Scalamode or Bash arguments keep their pretty-printed, literal JSON display.
 Decoded tool-result blocks and Scalamode output/logs preserve whitespace
 and literal Markdown outside top-level fenced blocks, while supporting Scala highlighting and Mermaid inside fences.

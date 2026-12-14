@@ -142,7 +142,7 @@ a different profile or a paid platform API. In the line UI, inspect a ChatGPT pr
 log in and save credentials privately to that profile's config. This retained **embedded** flow requires restart and
 does not update its running snapshot. The current **connected** picker instead uses server-owned live activation as
 described above; successful active login needs no restart or reselection. Automatic refresh still stays only in memory.
-See [setup and credential limitations](HOW_TO_RUN.md#chatgpt-subscription-profiles).
+See [setup and credential limitations](../server/README-SERVER.md#provider-login-in-the-browser).
 
 ## Conversation labels
 

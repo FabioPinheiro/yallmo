@@ -27,10 +27,10 @@ The first version of Yallmo extracted the LLM and TTS logic from my ASAR applica
 Yallmo is now a personal laboratory for learning how to manage context and knowledge in AI-agent systems, and how to orchestrate agent loops.
 
 - Optimize for short/small context windows!
-- Keep the codebase clean and maintainable. AI will be the dog saying everything is fine when the house is burning down in the background.
-  - The goal is not to review all the code or even understand it exactly, but it should not be burning.
-  - Don't overtest, and have a plan to review and delete tests. No point in spending tokens to keep useless and duplicate tests.
-  - Keep a consistent language
+- Keep the codebase clean and maintainable. AI is like the *meme of the dog saying everything is fine when the house is burning down in the background*.
+  - No need to review all the code or even understand it exactly, but it should not be burning.
+  - Have checks but avoid overtest. No point in spending tokens to keep useless and duplicate tests.
+  - Keep a consistent language. (Have a Glossary)
 - Experimenting with Scala's new capture-checking feature, different technologies, and model types beyond LLMs—such as System One decision models.
 - Orchestrating across multiple providers, including local ones.
 - Defining code and architectural ownership between humans and agents.
@@ -42,6 +42,8 @@ Yallmo is now a personal laboratory for learning how to manage context and knowl
 - Live collaboration working space.
   - Can two/multiple people work on a project among side automated agents?
 - Research
+  - Explore [OpenAI’s MCPFS experiment](https://github.com/openai/mcpfs): expose MCP servers as a read-only filesystem using Linux FUSE, read resources and skills with standard Unix tools, and invoke MCP tools as shell commands.
+  - Try Metals MCP newest version https://scalameta.org/metals/docs/features/mcp/
   - What is a Durable Agent harness
     - [Pi.dev Durable](https://earendil.com/posts/pi-durable/)
 

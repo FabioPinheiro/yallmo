@@ -13,6 +13,9 @@ AI context-flow patterns are reusable ways to decide what information reaches an
   - [ ] Edit and resubmit
 - [x] Regenerate
 - [ ] Steer message vs Follow-up queue
+  - [ ] Steer message
+    - REVIEW [OpenAI Mid-turn steering](https://developers.openai.com/api/docs/guides/steering) - Mid-turn steering lets users add requirements or change direction without waiting for a response to finish.
+  - [ ] Follow-up message queue
 - [ ] Context injection
   - (Skill injection when JIT conditions are met)
   - (Documents/documentation injection when JIT conditions are met)
@@ -32,6 +35,9 @@ AI context-flow patterns are reusable ways to decide what information reaches an
   - [ ] Tool-trace pruning
   - [x] Context retrieval
   - [ ] Cached specialist
+- REVIEW OpenAI flow
+  - [ ] [Persistent Reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning) what is?
+  - [ ] [Background mode](https://developers.openai.com/api/docs/guides/background) - 
 
 # Glossary:
 - **Input / Prompt** - Everything supplied to the model for one call.
@@ -125,9 +131,9 @@ See type 'TurnLoopId'
 
 ### Regenerate
 
-In Yallmo Chat, **Regenerate** calls the selected agent in a new session sharing the original history through the user prompt, inclusive. The source session and its later replies stay intact. `GenerationStart` finds the prompt from the selected answer’s ancestry. Chat and the server use the same turn-boundary check: the answer must end a user turn (ignoring trailing reasoning) and cannot be `Commentary`. An older reply without a phase can qualify by position, without modifying its stored value. The server validates the full prompt and tool exchanges before execution.
+In Yallmo Chat, **Regenerate** calls the selected agent in a new session sharing the original history through the user prompt, inclusive. The source session and its later replies stay intact. `GenerationContext.forAnswer` selects the original prompt. The application explicitly calls `fork(promptId, target)` and then `generate(target, execution)`; core generation does not create sessions and regeneration has no source-head condition. Chat and the server use the same turn-boundary check: the answer must end a user turn (ignoring trailing reasoning) and cannot be `Commentary`. An older reply without a phase can qualify by position, without modifying its stored value. The server validates the full prompt and tool exchanges before execution.
 
-**Retry** after a known failure and **Continue** on an eligible saved conversation call the selected agent at the current head instead. Neither appends the prompt again. Completed tool results remain in context; the agent can choose new actions. Neither operation rolls back external effects. Both modes use [`turn.generate`](../../../server/PROTOCOL.md#manual-generation-from-saved-history), not `turn.submit` or an automatic retry.
+**Retry** after a known failure and **Continue** on an eligible saved conversation call `generate(session, execution)` in the existing session instead; retry is not a fork. Neither appends the prompt again. The server rejects overlapping execution as Busy until earlier application-owned work has actually stopped or completed. The wire-level Continue request still checks its observed head; core generation captures the current saved head internally and uses CAS only to protect publication. Completed tool results remain in context; the agent can choose new actions. Neither operation rolls back external effects. Both modes use [`turn.generate`](../../../server/PROTOCOL.md#manual-generation-from-saved-history), not `turn.submit` or an automatic retry.
 
 ```text
 Same starting context ─┬─> Model A ─┬─> Completion A

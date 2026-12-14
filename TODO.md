@@ -3,6 +3,12 @@
 Pending work is grouped by area. Completed items are recorded at the end; moving a plan to
 `lixo/completed/` does not close its unfinished follow-ups. Active proposals remain in `docs/PLANS.md`.
 
+## New Items
+
+- [ ] UI - We have Author in the graph page but not in the Left site bar
+- [ ] UI - Remove remove the top bar in the graph bar (it just says "Conversation graph" there is no need for that) 
+- [ ] UI - The Raw button is missing. We show all message as processed Markdown. Buy show time I want to see the raw to copy some part of the text.
+
 ## Maintenance and cleanup
 
 - [ ] Remove `TerminalVoiceModeStatus.remoteConnection`. It currently controls connected/local hints and selected-agent display; preserve those behaviors when refactoring.
@@ -10,6 +16,10 @@ Pending work is grouped by area. Completed items are recorded at the end; moving
   - [x] Normalize imports in the `protocol/` module: group project, JDK/Scala and third-party imports; sort named selectors.
 - [ ] Remove unsupported methods from the `Orchestrator` trait after reviewing implementations and callers.
 - [ ] Deprecate voice in the REPL, including JVM microphone capture and the retained legacy browser-audio backend.
+- [ ] REVIEW and cleanup scala-developer:
+  - [ ] [Scala Testing](yallmo-storage/skills/scala-developer/references/07-testing.md)
+    - MUnit and MUnit + ZIO style.
+    - rules to remove/cleanup old tests
 
 ## Storage, messages and protocol
 

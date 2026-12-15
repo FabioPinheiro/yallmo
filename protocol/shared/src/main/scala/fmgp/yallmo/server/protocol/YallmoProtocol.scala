@@ -326,7 +326,8 @@ object YallmoProtocol {
   }
 
   /** The connected user and its server-provisioned actors; recipient agents are advertised separately. */
-  final case class Identity(id: UserId, role: Role, agentIds: Chunk[AgentId]) derives JsonCodec {
+  final case class Identity(id: UserId, role: Role, agentIds: Chunk[AgentId], admin: Boolean = false)
+      derives JsonCodec {
     def chatAgent: Option[AgentId] = agentIds.find(_ == UserId.chatAgent(id))
     def websiteAgent: Option[AgentId] = agentIds.find(_ == UserId.websiteAgent(id))
   }
@@ -636,6 +637,24 @@ object YallmoProtocol {
     val method: String = "providers.login.cancel"
     final case class Params(attemptId: String) derives JsonCodec
     type Result = Empty
+  }
+
+  /** Opt-in, authenticated dev-host control. Success acknowledges submission, not rebuild/startup completion. */
+  object ServerRestart {
+    val method: String = "server.restart"
+    final case class Params()
+    object Params {
+      // Zero-field derivation ignores extras; explicitly reject every client-supplied argument.
+      given JsonCodec[Params] = JsonCodec(
+        JsonEncoder[Json].contramap(_ => Json.Obj()),
+        JsonDecoder[Json].mapOrFail {
+          case Json.Obj(fields) if fields.isEmpty => Right(Params())
+          case _                                  => Left("server.restart requires an empty parameters object")
+        }
+      )
+    }
+    @jsonNoExtraFields
+    final case class Result(accepted: Boolean) derives JsonCodec
   }
 
   /** Read-only operator capability discovery, separate from strict legacy initialize codecs. */

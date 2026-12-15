@@ -71,9 +71,28 @@ jobs:
       - uses: docker/setup-buildx-action@v4
       - name: Fast tests
         run: |
-          python3 -m pip install --disable-pip-version-check --quiet --target "$RUNNER_TEMP/docker-test-deps" docker pyyaml supervisor
+          python3 -m pip install --disable-pip-version-check --quiet --target "$RUNNER_TEMP/docker-test-deps" docker pyyaml
           PATH="$RUNNER_TEMP/docker-test-deps/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/docker-test-deps" python3 -m unittest discover -s docker/tests -p 'test_*.py' -v
-          bash -n docker/image/entrypoint.sh docker/image/coursier-env.sh docker/image/coursier-tool.sh docker/tests/smoke.sh docker/publish.sh docker/publishing/push-image.sh docker/publishing/publish-manifests.sh docker/yallmo-sandbox/kit/start.sh docker/yallmo-sandbox/yallmo-workspace/server.sh
+          for script in \
+            docker/image/entrypoint.sh \
+            docker/image/coursier-env.sh \
+            docker/image/coursier-tool.sh \
+            docker/tests/smoke.sh \
+            docker/publish.sh \
+            docker/publishing/push-image.sh \
+            docker/publishing/publish-manifests.sh \
+            docker/yallmo-sandbox/kit-yallmo/start.sh \
+            docker/yallmo-sandbox/kit-yallmo/service/bash-env.sh \
+            docker/yallmo-sandbox/kit-yallmo/service/user-bus.sh \
+            docker/yallmo-sandbox/kit-yallmo/service/yallmo_service/assets/launch.sh \
+            docker/yallmo-sandbox/kit-yallmo/service/yallmo_service/assets/namespace.sh \
+            docker/yallmo-sandbox/kit-yallmo/service/yallmo_service/assets/prepare-agent.sh \
+            docker/yallmo-sandbox/kit-pi/start.sh \
+            docker/yallmo-sandbox/kit-pi/playwright.sh \
+            docker/yallmo-sandbox/kit-zsh/bash-history.bash
+          do
+            bash -n "$script"
+          done
       - name: Build fresh native image
         run: docker buildx build --platform 'linux/${{ matrix.arch }}' --pull --no-cache --load --provenance=false --file docker/Dockerfile --target runtime --tag "$IMAGE" .
       - name: Native image smoke tests

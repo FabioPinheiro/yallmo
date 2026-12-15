@@ -104,7 +104,8 @@ trivy image \
 ## Development sandbox (experimental)
 
 The sandbox adds Bash, Metals (including standalone `metals-mcp`), Bloop, Pi, `pi-subagents`, `pi-ssh-remote`, Playwright/MCP,
-`gh`, `vim` and `htop`. It uses the **published** `fmgp/yallmo:latest`, not your local build.
+`gh`, `vim` and `htop`. Its toolchain base is the **published** `fmgp/yallmo:latest`;
+the development service builds and runs the mounted checkout through sbt.
 The Pi mixin explicitly provisions Node/npm from the official `node:latest` image and
 refreshes npm before installing Pi and Playwright, so it also supports published
 Yallmo images that do not yet include Node/npm.
@@ -115,8 +116,10 @@ Live sandbox creation and host-proxy authentication still need host validation.
 
 The environment composes a workload and optional mixin kits:
 
-- `kit-yallmo/` — workload: development tools, Yallmo service manager, workspace
-  mounts, shared network/host-credential policy and interactive shell launcher.
+- [`kit-yallmo/`](yallmo-sandbox/kit-yallmo/README.md) — workload: development tools,
+  root namespace bootstrap, unprivileged Yallmo user-unit controls, SDK checkout launch,
+  shared network/host-credential policy and interactive shell launcher. Requests
+  runtime privilege for namespace/cgroup setup; the app itself runs as `agent`.
 - `kit-pi/` — mixin: Pi, extensions, Playwright/MCP, public configuration templates
   and `prepare.py`. Removing it leaves a working Yallmo development shell; also
   remove the `/home/agent/.pi` and `/home/agent/.agents/skills` mounts from the
@@ -138,6 +141,13 @@ The environment composes a workload and optional mixin kits:
 
 The `pi/`, `workspace/` and `yallmo-workspace/` directories remain user-managed
 state beside the kits. No existing profile contents are rewritten by this split.
+
+The kit now uses [systemd namespaces](yallmo-sandbox/kit-yallmo/README.md).
+A root startup hook creates the namespace and delegates `agent`'s user manager;
+native `systemctl --user` controls need no root or manual bus exports. There is
+no Supervisor or custom app-control command. Source-level namespace, public user
+bus, real Yallmo and browser restart passed live testing; automatic startup and
+fresh-shell setup still need host validation after recreating SBX with the new kit.
 
 The Pi launcher defaults to `PI_CLIPBOARD_OSC52=1` so Pi's `/copy` and Ctrl+X send
 text to the host terminal clipboard. The optional shell kit also exports this default
@@ -186,13 +196,12 @@ nested Docker works; never mount the Mac's socket to bypass provisioning.
 
 Host mount sources in `sbxenv.yaml` resolve relative to that file, not your shell's
 working directory. `workspace: .` shares the repository root at its host absolute
-path, for example `/Users/fabio/workspace/yallmo`. The kits also declare four fixed
-sandbox destinations:
+path, for example `/Users/fabio/workspace/yallmo`. SBX supplies that path through
+`WORKSPACE_DIR`; the workload shell validates it and starts there. The Pi kit also
+declares these fixed sandbox destinations:
 
 | Host directory (relative to root `sbxenv.yaml`) | Sandbox path | Purpose |
 | --- | --- | --- |
-| `./docker/yallmo-sandbox/workspace` | `/home/agent/workspace` | `hello.py` and your coding projects; Bash, Pi and Playwright start here |
-| `./docker/yallmo-sandbox/yallmo-workspace` | `/home/agent/yallmo-workspace` | Yallmo's `server.sh`, `yallmo.yaml`, storage and logs |
 | `./docker/yallmo-sandbox/pi` | `/home/agent/.pi` | Sandbox-specific Pi profile |
 | `./yallmo-storage/skills` | `/home/agent/.agents/skills` | Shared Yallmo/Pi skills; automatically discovered by Pi |
 
@@ -203,9 +212,35 @@ managed host directory instead. No `skills` setting is needed in Pi's settings:
 `~/.pi/agent/skills/`. Recreate the sandbox when adding or changing a mount; after
 that, skill edits only need Pi's `/reload`.
 
-Bash/Pi still start in `/home/agent/workspace`; use
-`cd /Users/fabio/workspace/yallmo` to work on the repository (adjust for your host path).
-`YALLMO_WORKSPACE` selects the service directory independently of the coding workspace.
+Bash/Zsh starts in the checkout at `WORKSPACE_DIR`. Pi launched there uses the
+checkout as its session directory; Playwright MCP defaults to that session directory
+because its template omits `cwd`. You can still `cd` to another project before
+launching Pi, or explicitly configure the MCP server's `cwd` (relative paths resolve
+against Pi's session directory). The ordinary `playwright` CLI retains its caller's
+working directory. No wrapper forces browser tools back to the checkout.
+`WORKSPACE_DIR` also supplies the unit's working directory. With `workspace: .`,
+the service uses the existing `./yallmo.yaml` and `./yallmo-storage` beside
+`sbxenv.yaml`, not a sandbox-specific dataset.
+
+When upgrading, remove exactly this line from the root `sbxenv.yaml` **on the Mac**:
+
+```yaml
+  /home/agent/workspace: ./docker/yallmo-sandbox/workspace
+```
+
+Keep `workspace: .` and the Pi/skills mount entries. Do not bypass SBX's read-only
+protection to edit the environment from inside the sandbox. Recreate SBX from the
+Mac after the kit and mount changes. The old host `docker/yallmo-sandbox/workspace/`
+directory, `hello.py` and any user projects are **not deleted or migrated**; they
+remain reachable through the checkout, without a separate coding mount.
+
+Existing Pi profiles are not synchronized by `prepare.py`. If your persisted
+`docker/yallmo-sandbox/pi/agent/mcp.json` (inside SBX:
+`/home/agent/.pi/agent/mcp.json`) still has `"cwd": "/home/agent/workspace"` under
+`mcpServers.playwright`, manually remove that property and its separating comma,
+preserving all other settings. Keep or change an intentionally chosen project
+`cwd` instead if desired. Reload Pi with `/reload` (or relaunch it) afterward.
+No private profile is read or rewritten by this upgrade.
 
 **The repository mount exposes the entire checkout**, including any `.env`, local
 credentials/data, and `docker/yallmo-sandbox/` (the kit and sandbox-specific Pi profile).
@@ -232,8 +267,8 @@ The GitHub token stays on the host; `gh` and HTTPS Git use the sandbox proxy.
 Without that binding, `gh` is installed but unauthenticated. Recreate an existing
 sandbox to apply the new credential capability.
 
-Approve the host-managed OAuth request, repository workspace and fixed coding,
-Yallmo, shared skills and private Pi mounts.
+Approve the host-managed OAuth request, repository workspace, shared skills and
+private Pi mounts.
 `kit-pi/prepare.py` creates only missing `auth.json`, `settings.json`, `mcp.json` and
 `models.json` in ignored `docker/yallmo-sandbox/pi/agent/` from the local
 `kit-pi/templates/`. It never reads or imports a host `~/.pi/agent`, skills, sessions or
@@ -322,57 +357,56 @@ providers to the sandbox's sentinel flow. Those logins store credentials in the
 private mounted profile. `prepare.py` still requires sentinel-only authentication,
 so do not rerun it after adding normal logins.
 
-Bash opens normally; **Yallmo starts in the background, Pi stays manual**:
+Bash/Zsh opens with the user bus configured; **Yallmo and Pi both stay manual**:
 
 ```bash
 pi
 # Alternative Pi provider; requires Docker Model Runner's host TCP API and model:
 pi --provider docker-mr --model ai/gemma4:E4B
 
-yallmo-service status               # Process state, local HTTP readiness and log paths
-yallmo-service stop                 # Graceful stop; leaves Bash/Pi running
-yallmo-service start                # Start again; waits for the local website
-yallmo-service restart
-yallmo-service logs                 # Last 100 lines of combined stdout/stderr
-yallmo-service logs --follow        # Live output; Ctrl-C stops following, NOT Yallmo
-yallmo-service logs --supervisor    # Manager diagnostics
+systemctl --user status yallmo-dev.service
+systemctl --user start yallmo-dev.service    # Build/start; wait for owned-listener readiness
+systemctl --user restart yallmo-dev.service  # Stop, rebuild, start
+systemctl --user stop yallmo-dev.service     # Stop only Yallmo, not the manager
+tail -F "$WORKSPACE_DIR/yallmo-storage/logs/yallmo.log"
+tail -n 100 /run/yallmo-service/manager.log   # Namespace bootstrap diagnostics
 ```
 
-Open **http://127.0.0.1:8080**; stop any ordinary Docker container using that port first.
-Startup waits up to 30 seconds for the local website, not upstream model providers.
-Failures leave Bash available: inspect `status` and `logs`. Crashes are not automatically
-retried. Reconnecting Bash does not start another server or undo a manual stop.
-For foreground debugging, stop the managed service first, then run
-`bash /home/agent/yallmo-workspace/server.sh` inside the sandbox.
-Port conflicts fail normally; there is no extra storage lock or killing of port owners.
+Open **http://127.0.0.1:8080**. The private PID namespace shares SBX networking;
+there is no inner Docker bridge or port publish. Keep the Mac-side forward on
+`hostIP: 127.0.0.1`. Port conflicts fail without killing another listener.
 
-If service logs report `exec: java: not found` but `java --version` works in Bash,
-the lifecycle environment is missing Temurin's Java directory. The shared `server.sh`
-restores `JAVA_HOME` (default `/opt/java/openjdk`) and prepends its `bin` to `PATH`
-inside the managed child; forwarding `PATH` alone is not sufficient. With the current
-host-mounted script, run `yallmo-service start` again—no sandbox rebuild is needed.
-Shell exports alone do not update an already-running manager's environment.
+Native `start`/`restart` wait for the unit's bundle/build and server readiness,
+with a 15-minute unit startup limit.
+Failures leave the shell and user manager available. There is no app restart loop.
+The root hook prepares systemd automatically but **never starts Yallmo**. Start it
+explicitly as `agent`; normal controls talk only to that user's bus. No `sudo` is used.
 
-**Logs live on the host too:** `docker/yallmo-sandbox/yallmo-workspace/logs/yallmo.log`
-contains stdout and stderr (10 MB rotation, three backups). `supervisor.log` contains
-manager events (5 MB, two backups). They survive restarts; treat logs as private.
-Service control sockets and PID files stay inside the sandbox, outside the shared directories.
+**Existing configuration/storage are used directly:** `./yallmo.yaml` and
+`./yallmo-storage` relative to `sbxenv.yaml`. Build/app logs are in
+`./yallmo-storage/logs/yallmo.log` (10 MiB with three backups). There are no
+config copies, replacement datasets or application files under `/run/yallmo`. Namespace
+startup diagnostics are at `/run/yallmo-service/manager.log` inside SBX; use
+`tail -n 100 /run/yallmo-service/manager.log`. Private root units and runtime sockets are ephemeral; no
+configuration/data directory is recursively chowned or deleted on shutdown.
 
-The kit keeps the sandbox/service running after you exit Bash. To pause the whole
-sandbox, run `sbx stop yallmo-sandbox` on the host. To disable boot autostart, set
-`YALLMO_AUTOSTART: "0"` in `sbxenv.yaml` before creating/recreating the sandbox;
-`yallmo-service start` still works manually. To inspect from another host terminal:
+The kit keeps the sandbox manager and any manually started Yallmo running after
+you exit Bash. To pause the whole sandbox, run `sbx stop yallmo-sandbox` on the host.
+Every SBX boot leaves Yallmo stopped; there is no app-autostart setting or saved
+stop marker. The UI's rebuild/restart explicitly stops, rebuilds and starts the
+user unit. To inspect from another host terminal:
 
 From the repository root:
 
 ```bash
-sbx env exec . -- yallmo-service status
-sbx env exec . -- yallmo-service logs --follow
+sbx env exec . -- bash -c 'systemctl --user status yallmo-dev.service'
+sbx env exec . -- bash -c 'tail -F "$WORKSPACE_DIR/yallmo-storage/logs/yallmo.log"'
 ```
 
-`docker/yallmo-sandbox/pi/`, `workspace/` and `yallmo-workspace/` persist on the host
-and are writable by sandbox processes. Back them up; the original host Pi profile
-is not mounted or synced.
+`docker/yallmo-sandbox/pi/` and any historical `workspace/` or `yallmo-workspace/`
+directories persist on the host and remain writable through the checkout. Back
+them up; removing an extra mount does not delete their contents. The original host
+Pi profile is not mounted or synced.
 
 ### Optional Zsh kit
 
@@ -434,12 +468,11 @@ The renamed Zsh kit may receive a new history volume: back up any important
 history and sandbox-local `.zshrc` before removal. The host-mounted Pi profile
 and workspaces do not move.
 
-Kit/image/mount changes require a fresh sandbox. Stop the old sandbox before moving
-its service data. If your old checkout still has service files under `workspace/`,
-move `server.sh`, `yallmo.yaml`, `storage/`, and any `logs/` or `debug/` into
-`yallmo-workspace/`, preserving their contents. Do not overwrite an existing destination
-or leave a second copy of storage in use. Keep `hello.py` and coding projects in
-`workspace/`.
+Kit/image/mount changes require a fresh sandbox. Remove the obsolete coding mount
+and update an old Playwright MCP `cwd` as described in [Sandbox mounts](#sandbox-mounts).
+Do not move or delete historical `workspace/` or `yallmo-workspace/` data, including
+`hello.py` and user projects. The service uses the checkout's existing `yallmo.yaml`
+and `yallmo-storage/` in place; this upgrade does not migrate older datasets.
 
 ### Update Pi and recreate the environment
 
@@ -493,7 +526,8 @@ If an exact version was specified, it should match that version.
 sbx env exec . -- /usr/local/bin/pi-cli --version
 ```
 
-The host-mounted `workspace/`, `yallmo-workspace/` and `pi/` directories remain on the host.
+The `pi/` profile and historical `workspace/` and `yallmo-workspace/` directories
+remain on the host; sandbox recreation does not remove them.
 
 ## Publish to Docker Hub
 

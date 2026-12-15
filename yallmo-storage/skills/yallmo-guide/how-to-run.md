@@ -19,3 +19,28 @@ npm --prefix web-harness/vite run dev # http://lovalhost:5173 (port 15173 on the
 ```sh
 sbt --server -no-server 'repl/run --user-name fabio --server ws://127.0.0.1:8080/rpc'
 ```
+
+## SBX with systemd
+
+```sh
+sbx stop yallmo-sandbox; sbx env rm . # sbx env plan .
+sbx env run .
+```
+
+Inside a fresh SBX shell, as **agent** (bus settings are configured automatically):
+
+```sh
+systemctl --user start yallmo-dev.service
+systemctl --user status yallmo-dev.service
+systemctl --user restart yallmo-dev.service
+systemctl --user stop yallmo-dev.service
+tail -F "$WORKSPACE_DIR/yallmo-storage/logs/yallmo.log"
+```
+
+Open **http://localhost:8080**. SBX boot prepares systemd but leaves Yallmo stopped.
+The UI's **Rebuild & restart** stops, rebuilds and starts the app only for authenticated administrators (`admin: true`).
+
+Configuration and storage are the existing `./yallmo.yaml` and `./yallmo-storage`,
+relative to `sbxenv.yaml` (`workspace: .`).
+
+See [SBX setup](../../../docker/yallmo-sandbox/kit-yallmo/README.md) for runtime details.

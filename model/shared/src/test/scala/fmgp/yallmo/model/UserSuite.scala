@@ -9,16 +9,26 @@ final class UserSuite extends FunSuite {
 
   test("User round-trips with mandatory id and secretHash") {
     val user = User(UserId("Alice"), hash)
-    assertEquals(user.toJson, s"""{"id":"Alice","secretHash":"$hash"}""")
+    assertEquals(user.toJson, s"""{"id":"Alice","secretHash":"$hash","admin":false}""")
     assertEquals(user.toJson.fromJson[User], Right(user))
     assertEquals(user.toJsonAST.flatMap(_.as[User]), Right(user))
   }
 
-  test("User optionally retains a default recipient without changing legacy JSON") {
+  test("User optionally retains a default recipient") {
     val user = User(UserId("fabio"), hash, Some(AgentId("sol")))
     assertEquals(user.toJson.fromJson[User], Right(user))
     assertEquals(user.toJsonAST.flatMap(_.as[User]), Right(user))
     assert(user.toJson.contains("\"defaultAgentId\":\"sol\""))
+  }
+
+  test("User legacy codecs default admin to false and retain explicit administrator configuration") {
+    val legacy = s"""{"id":"Alice","secretHash":"$hash"}"""
+    val administrator = User(UserId("Alice"), hash, admin = true)
+    assertEquals(legacy.fromJson[User], Right(administrator.copy(admin = false)))
+    assertEquals(legacy.fromJson[zio.json.ast.Json].flatMap(_.as[User]), Right(administrator.copy(admin = false)))
+    assertEquals(administrator.toJson.fromJson[User], Right(administrator))
+    assertEquals(administrator.toJsonAST.flatMap(_.as[User]), Right(administrator))
+    assert(administrator.toJson.contains("\"admin\":true"))
   }
 
   test("User rejects missing, null or non-string secretHash and removed plaintext fields") {

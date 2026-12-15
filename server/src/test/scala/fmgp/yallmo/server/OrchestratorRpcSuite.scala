@@ -1206,6 +1206,143 @@ final class OrchestratorRpcSuite extends ZSuite {
     })
   }
 
+  private val restartUsers = Map(
+    UserId("alice") -> TestWebSession.users(UserId("alice")).copy(admin = true),
+    UserId("bob") -> TestWebSession.users(UserId("bob"))
+  )
+
+  testZ("restart requires authenticated configured admin and available support, never a claimed identity or flag") {
+    ZIO.scoped(for {
+      configured <- application.TestServerApplication.make(config = Config(users = restartUsers))
+      calls <- Ref.make(0)
+      control <- ServerRestartControl.make(calls.update(_ + 1))
+      disabled = new OrchestratorRpc(configured)
+      enabled = new OrchestratorRpc(configured, Some(control))
+      off <- disabled.openAuthenticatedConnection(UserId("alice"))
+      authenticated <- enabled.openAuthenticatedConnection(UserId("alice"))
+      ordinary <- enabled.openAuthenticatedConnection(UserId("bob"))
+      unknown <- enabled.openAuthenticatedConnection(UserId("unknown"))
+      viewer <- enabled.openConnection
+      local <- enabled.openConnection
+      _ <- ZIO.addFinalizer(
+        disabled.disconnect(off) *> ZIO.foreachDiscard(List(authenticated, ordinary, unknown, viewer, local))(
+          enabled.disconnect
+        )
+      )
+      beforeInit <- call(enabled, authenticated, ServerRestart.method)
+      spoofed <- init(enabled, ordinary, Some(alice))
+      offInfo <- init(disabled, off, None)
+      onInfo <- init(enabled, authenticated, None)
+      ordinaryInfo <- init(enabled, ordinary, None)
+      unknownInfo <- init(enabled, unknown, None)
+      viewerInfo <- init(enabled, viewer, None)
+      localInfo <- init(enabled, local, Some(alice))
+      offReply <- call(disabled, off, ServerRestart.method)
+      denied <- ZIO.foreach(List(ordinary, unknown, viewer, local))(call(enabled, _, ServerRestart.method))
+      clientFlag <- enabled
+        .handle(
+          JsonRpc
+            .Request(
+              Json.Str("spoof"),
+              Initialize.method,
+              Json.Obj("clientName" -> Json.Str("admin"), "admin" -> Json.Bool(true))
+            )
+            .toJson,
+          ordinary
+        )
+        .map(_.get)
+      invalid <- ZIO.foreach(List("command", "service", "path", "admin")) { field =>
+        enabled
+          .handle(
+            JsonRpc.Request(Json.Str("bad"), ServerRestart.method, Json.Obj(field -> Json.Str("untrusted"))).toJson,
+            authenticated
+          )
+          .map(_.get)
+      }
+      countBefore <- calls.get
+      accepted <- call(enabled, authenticated, ServerRestart.method)
+      secondAdmin <- enabled.openAuthenticatedConnection(UserId("alice"))
+      _ <- ZIO.addFinalizer(enabled.disconnect(secondAdmin))
+      _ <- init(enabled, secondAdmin, None)
+      duplicate <- call(enabled, secondAdmin, ServerRestart.method)
+      ordinaryAfter <- call(enabled, ordinary, ServerRestart.method)
+      countAfter <- calls.get
+    } yield {
+      assertEquals(error(beforeInit).code, ErrorCode.Unauthorized)
+      assertEquals(error(spoofed).code, ErrorCode.Forbidden)
+      assert(success[Initialize.Result](offInfo).identity.admin)
+      assert(!success[Initialize.Result](offInfo).methods.contains(ServerRestart.method))
+      assert(success[Initialize.Result](onInfo).identity.admin)
+      assert(success[Initialize.Result](onInfo).methods.contains(ServerRestart.method))
+      List(ordinaryInfo, unknownInfo, viewerInfo, localInfo).foreach { reply =>
+        val info = success[Initialize.Result](reply)
+        assert(!info.identity.admin)
+        assert(!info.methods.contains(ServerRestart.method))
+      }
+      // Restart is the only method difference for otherwise identical authenticated Operators.
+      assertEquals(
+        success[Initialize.Result](onInfo).methods.filterNot(_ == ServerRestart.method),
+        success[Initialize.Result](ordinaryInfo).methods
+      )
+      assertEquals(success[Initialize.Result](viewerInfo).identity.role, Role.Viewer)
+      assertEquals(success[Initialize.Result](localInfo).identity.role, Role.Operator)
+      assertEquals(error(offReply), JsonRpc.Error.MethodNotFound)
+      (denied :+ ordinaryAfter).foreach(reply => assertEquals(error(reply).code, ErrorCode.Forbidden))
+      assertEquals(error(clientFlag), JsonRpc.Error.InvalidParams)
+      invalid.foreach(reply => assertEquals(error(reply), JsonRpc.Error.InvalidParams))
+      assertEquals(countBefore, 0)
+      assertEquals(success[ServerRestart.Result](accepted), ServerRestart.Result(true))
+      assertEquals(success[ServerRestart.Result](duplicate), ServerRestart.Result(true))
+      assertEquals(countAfter, 1)
+    })
+  }
+
+  testZ("effective web user overrides are used for both administrator identity and restart authorization") {
+    ZIO.scoped(for {
+      configured <- application.TestServerApplication.make(config = Config(users = restartUsers))
+      calls <- Ref.make(0)
+      control <- ServerRestartControl.make(calls.update(_ + 1))
+      effective = restartUsers.view.mapValues(user => user.copy(admin = !user.admin)).toMap
+      rpc = new OrchestratorRpc(configured, Some(control), Some(effective))
+      aliceConnection <- rpc.openAuthenticatedConnection(UserId("alice"))
+      bobConnection <- rpc.openAuthenticatedConnection(UserId("bob"))
+      _ <- ZIO.addFinalizer(rpc.disconnect(aliceConnection) *> rpc.disconnect(bobConnection))
+      aliceInfo <- init(rpc, aliceConnection, None)
+      bobInfo <- init(rpc, bobConnection, None)
+      denied <- call(rpc, aliceConnection, ServerRestart.method)
+      accepted <- call(rpc, bobConnection, ServerRestart.method)
+      count <- calls.get
+    } yield {
+      assert(!success[Initialize.Result](aliceInfo).identity.admin)
+      assert(!success[Initialize.Result](aliceInfo).methods.contains(ServerRestart.method))
+      assert(success[Initialize.Result](bobInfo).identity.admin)
+      assert(success[Initialize.Result](bobInfo).methods.contains(ServerRestart.method))
+      assertEquals(error(denied).code, ErrorCode.Forbidden)
+      assertEquals(success[ServerRestart.Result](accepted), ServerRestart.Result(true))
+      assertEquals(count, 1)
+    })
+  }
+
+  testZ("restart submission failure is sanitized and cannot replay a failed command") {
+    ZIO.scoped(for {
+      configured <- application.TestServerApplication.make(config = Config(users = restartUsers))
+      calls <- Ref.make(0)
+      control <- ServerRestartControl.make(calls.update(_ + 1) *> ZIO.fail(new RuntimeException("PRIVATE_DETAIL")))
+      rpc = new OrchestratorRpc(configured, Some(control))
+      connection <- rpc.openAuthenticatedConnection(UserId("alice"))
+      _ <- ZIO.addFinalizer(rpc.disconnect(connection))
+      _ <- init(rpc, connection, None)
+      first <- call(rpc, connection, ServerRestart.method)
+      second <- call(rpc, connection, ServerRestart.method)
+      count <- calls.get
+    } yield {
+      assertEquals(error(first).code, JsonRpc.Error.InternalError.code)
+      assert(!first.contains("PRIVATE_DETAIL"))
+      assertEquals(error(first), error(second))
+      assertEquals(count, 1)
+    })
+  }
+
   private def init(
       rpc: OrchestratorRpc,
       connection: OrchestratorRpc.Connection,

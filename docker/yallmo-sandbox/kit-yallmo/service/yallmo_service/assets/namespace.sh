@@ -1,0 +1,49 @@
+#!/bin/bash
+set -euo pipefail
+state=$1
+cgroup=$2
+shared=$3
+mount --make-rprivate /
+mount --rbind / /
+# Preserve writable access ONLY to the private backing directory when
+# making the root mount read-only. No host system configuration is modified.
+mount --bind "$state" "$state"
+mount --bind /var/cache/coursier/1000 /var/cache/coursier/1000
+mount -o remount,bind,ro /
+mount --bind "$shared" "$state/run/user/1000"
+mount --rbind "$state/run" /run
+mount --bind "$state/units" /etc/systemd/system
+mount --bind "$state/user-units" /etc/systemd/user
+mount --bind "$state/machine-id" /etc/machine-id
+mount -o remount,bind,ro /etc/machine-id
+# Expose only the newly allocated child cgroup, never the outer hierarchy.
+mount --bind "$cgroup" /sys/fs/cgroup
+[[ "$(sed -n 's/^0:://p' /proc/self/cgroup)" == / ]]
+# A minimal private /dev: no outer console or device-directory writes.
+mkdir -p /run/source-dev
+mount --bind /dev /run/source-dev
+mount -t tmpfs -o size=2m,mode=755 tmpfs /dev
+for node in null zero full random urandom; do
+  touch "/dev/$node"
+  mount --bind "/run/source-dev/$node" "/dev/$node"
+done
+touch /dev/console
+# sbx exec captures stderr with an anonymous pipe, which is not a bind-mountable
+# filesystem path. A private regular file is mountable even without a TTY.
+mount --bind "$state/console.log" /dev/console
+ln -s /proc/self/fd /dev/fd
+ln -s /proc/self/fd/0 /dev/stdin
+ln -s /proc/self/fd/1 /dev/stdout
+ln -s /proc/self/fd/2 /dev/stderr
+
+# Reuse only the public sbt boot cache, not the outer agent's home or profiles.
+mount --bind /home/agent/.sbt/boot "$state/home/.sbt/boot"
+mount -o remount,bind,rw "$state/home/.sbt/boot"
+# Java derives user.home from passwd, not just HOME. Give both paths the same
+# private home, including its boot-cache submount, before starting agent.
+mount --rbind "$state/home" /home/agent
+# Mount this last: it hides the bootstrap backing path under the outer /tmp,
+# while the private /run and unit mounts retain their references to it.
+mount --bind "$state/tmp" /tmp
+exec /usr/lib/systemd/systemd --unit=yallmo-namespace.target --log-target=console --log-color=no
+

@@ -20,6 +20,7 @@ users:
   Fabio:
     secretHash: '${YALLMO_FABIO_PASSWORD_HASH}'
     defaultAgentId: sol # optional; must match an entry under agents
+    admin: false # optional; true permits restart only on a supported managed dev host
 ```
 
 Set that variable in the **server process** to a generated hash, or put the generated string directly in `secretHash`.
@@ -52,7 +53,10 @@ Oversized passwords are rejected before the KDF; unknown users receive the same 
 Temporary password character arrays are cleared where practical, but JVM/JSON strings cannot be reliably erased.
 There is no password recovery, account management, MFA or per-user resource isolation. Every authenticated account is an
 **Operator**, including provider administration and powerful configured tools; only provision trusted operators.
-This is not a multi-tenant auth system.
+`admin` defaults to `false` for existing users. Add `admin: true` yourself to the intended existing user entry to allow
+server restart on supported managed dev hosts; restart normally to apply config changes. Only the authenticated
+principal's effective configured user grants admin, never claimed initialize IDs or client flags. Provider management
+and other Operator capabilities are unchanged. This is not a multi-tenant auth system.
 
 Open the website and sign in before any app views or WebSocket are mounted. `POST /auth/login` accepts JSON
 `{username,password}`; `GET /auth/session` restores only `{username}`; `POST /auth/logout` revokes the cookie's session.
@@ -78,6 +82,19 @@ set it privately (do not place secrets on command lines or in shell history) and
 are plaintext and may be visible to privileged processes. Without credentials, the standalone host rejects the upgrade;
 there is no anonymous viewer or public-operator fallback. The JVM client does not persist credentials/cookies or auto-retry
 login, and its session expires under the same rules as a browser session.
+
+## SBX development service and browser restart
+
+Use the [SBX systemd user service](../docker/yallmo-sandbox/kit-yallmo/README.md) as `agent` to bundle the current checkout and
+run through sbt. `ExecStartPre` runs `server/bundle`; `ExecStart` runs `server/run` without a restart flag.
+The standalone host automatically offers restart support only on Linux inside the validated exact `yallmo-dev.service`
+user-unit cgroup. Manual/non-systemd/non-Linux runs start normally without restart capability. Detection never starts
+the app or changes unit lifecycle. Only authenticated users configured with `admin: true` are advertised `server.restart`
+and can request it; the web UI also requires that advertised method, since admin alone does not establish host support.
+Administrators can interrupt all work and restart the entire process. Keep this dev server local/trusted. Restarts clear login sessions.
+The fixed restart command accepts no browser-supplied executable, unit or arguments, uses no sudo, and submits once
+per server process. A failed build stays stopped; inspect `./yallmo-storage/logs/yallmo.log`.
+See [protocol semantics](PROTOCOL.md#development-restart) and [run commands](../yallmo-storage/skills/yallmo-guide/how-to-run.md).
 
 ## Connected terminal prompts
 

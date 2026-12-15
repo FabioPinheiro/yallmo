@@ -12,6 +12,33 @@ upgrade only; no conversation/blob REST endpoint or dedicated voice/tool-control
 Provider administration and browser OAuth use JSON-RPC on the same WebSocket. Generic binary uploads use JSON-RPC only. Operator-only
 `diagnostics.request` reads existing provider-request captures without executing a turn.
 
+## Development restart
+
+`server.restart` is an optional administrator-only request. The standalone host automatically detects restart support
+only on Linux inside the exact `yallmo-dev.service` systemd user-unit cgroup (validated through `/proc/self/cgroup`).
+Manual, non-systemd, non-Linux and unreadable-cgroup runs start normally without this capability; embedded hosts must
+supply support explicitly. No launch flag enables restart, and detection never starts the app or changes unit lifecycle.
+The method is advertised in `initialize.methods` only when support is available **and** the authenticated principal's
+effective configured user has `admin: true`. The same check is enforced on every request. Default/unknown users,
+initialize `userId`, client flags and trusted in-process claimed identities never confer administrator authority.
+`initialize.identity.admin` reports this backend-derived status (default `false`); admin alone does not imply host support.
+To grant access, add `admin: true` to the intended existing `users.<name>` entry in the private config and restart normally.
+Viewer/Operator meanings and other method discovery are unchanged; this is not a general permissions framework.
+
+Parameters must be exactly `{}`: no command, service name, path or arguments are accepted. The fixed implementation
+submits `/usr/bin/systemctl --user restart --no-block yallmo-dev.service`, with no shell or sudo. The user service's
+`ExecStartPre` builds the frontend; its `ExecStart` runs the backend. See [the dev unit](../docker/yallmo-sandbox/kit-yallmo/service/yallmo_service/assets/user/yallmo-dev.service).
+A result of `{"accepted":true}` acknowledges systemd submission only, not a completed rebuild or a healthy server.
+A lost reply or InternalError leaves the outcome uncertain; clients must never automatically replay this mutation.
+Submission is bounded to five seconds and its outcome (including failure) is cached for the process lifetime, so
+concurrent connections and repeated requests cannot execute another command in the same process.
+
+The web harness confirms interruption of active work, pauses ordinary socket recovery, and checks only
+`GET /auth/session` every three seconds, with a five-second fetch timeout and a twenty-minute overall limit.
+The old server's 200 response is not completion. When a reachable server responds 401 (restart discards in-memory
+sessions), the page reloads for sign-in and new frontend assets. Failed builds leave the host offline: the journal
+and manual systemd control remain the recovery path. No new HTTP restart endpoint or offline log endpoint exists.
+
 ## Connection and capabilities
 
 Send `initialize` first after the authenticated upgrade. It advertises capabilities; HTTP login already bound the principal.
@@ -39,7 +66,7 @@ an agent nor changes owned actors/capabilities. The web harness applies it on fi
 composers while preserving selections on reconnect; the connected REPL uses it unless `--agent` was supplied.
 The server independently resolves configured assistants; it never accepts executable code or provider state from a
 turn request. Initialization binds a `UserId`, not a message author. `Identity = {id: UserId, role: Role,
-agentIds: [AgentId]}` advertises server-owned actors, separate from `configuredAgentIds` recipients. The trusted-local
+agentIds: [AgentId], admin: Boolean = false}` advertises server-owned actors, separate from `configuredAgentIds` recipients. The trusted-local
 policy provisions `user-<UserId>` for chat and `web-user-<UserId>` for website/harness operations. Ownership mappings
 last for the handler's process lifetime and are reconstructed deterministically after restart; there is no ownership
 management API. Trusted in-process anonymous viewers have no owned actors.
@@ -389,7 +416,7 @@ Existing domain types/codecs are reused. IDs encode as strings: safe path-segmen
 64 lowercase hex characters for `MessageId`, canonical lowercase UUID for `BlobId`. Timestamps use ISO-8601 `Instant`.
 Collections encode as arrays. Protocol-local codecs do not alter storage formats.
 
-- `Identity = {id: UserId, role: "viewer" | "operator", agentIds: [AgentId]}`; owned acting agents are separate from configured recipients.
+- `Identity = {id: UserId, role: "viewer" | "operator", agentIds: [AgentId], admin: Boolean = false}`; owned acting agents are separate from configured recipients.
 - `SessionSummary = {id: SessionId, messageCount: Long, agentIds: [AgentId], meta?: SessionMetadata, info?: SessionInfo}`. Inventory includes the same optional metadata and description as session snapshots; legacy records may omit them.
 - `SubmitTarget = {kind: "new", name?: SessionId} | {kind: "existing", sessionId: SessionId}`. The target is mandatory; legacy top-level `sessionId` is rejected. `expectedHead` is valid only for existing targets.
 - `AgentTask = {prompt: String}`; `AgentResult = {agentId: AgentId, text: String}`.

@@ -46,6 +46,7 @@ Phone:   [ YALLMO ] [ Chat (<session name>) ] [ Microphone / Settings ]
   - **Live dictation:** start/stop, language, transcription agent, preview, cancel; Chat only when available.
   - **Playback:** read replies aloud.
   - **Connection:** status and Reconnect.
+  - **Development (authenticated administrator plus detected Linux user-unit support only):** Rebuild & restart, with native modal confirmation, one-shot RPC submission and bounded read-only readiness checks. All active work is interrupted; returning to the site requires sign-in. `initialize.identity.admin` and advertised `server.restart` are both required; admin alone does not establish host support. Users default to `admin: false`; configure `users.<name>.admin: true` in the private server config to grant authority. Manual/non-systemd/non-Linux hosts run normally with no control.
   - **Interface:** DEBUG and commands/keyboard shortcuts.
   - **Account:** signed-in user and Log out.
 - The whole drawer scrolls, including the preview; changes apply immediately.

@@ -1,0 +1,18 @@
+[Unit]
+Description=Standalone agent user manager for Yallmo
+DefaultDependencies=no
+[Service]
+User=agent
+Group=agent
+Type=notify
+ExecStart=/usr/lib/systemd/systemd --user --unit=yallmo-namespace.target
+Environment=HOME=/home/agent
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=SYSTEMD_UNIT_PATH=/etc/systemd/user:/usr/lib/systemd/user
+Delegate=yes
+DelegateSubgroup=init.scope
+Slice=user-1000.slice
+KillMode=mixed
+TimeoutStopSec=120s
+StandardOutput=journal
+StandardError=journal

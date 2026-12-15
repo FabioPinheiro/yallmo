@@ -20,6 +20,23 @@ class DockerWorkflowTests(unittest.TestCase):
     def setUp(self):
         self.workflow = yaml.safe_load(WORKFLOW.read_text())
 
+    def test_fast_checks_use_current_scripts_without_supervisor(self):
+        step = next(step for step in self.workflow["jobs"]["verify"]["steps"] if step.get("name") == "Fast tests")
+        script = step["run"]
+        self.assertNotIn("supervisor", script)
+        self.assertNotIn("yallmo-sandbox/kit/start.sh", script)
+        self.assertNotIn("yallmo-workspace/server.sh", script)
+        self.assertIn("kit-yallmo/service/bash-env.sh", script)
+        self.assertIn("assets/namespace.sh", script)
+        self.assertIn("kit-pi/start.sh", script)
+        self.assertIn('bash -n "$script"', script)
+        # bash -n file1 file2 only checks file1. Execute the syntax-check loop
+        # itself (not pip, the test suite, or any of the checked scripts).
+        checks = "for script in" + script.split("for script in", 1)[1]
+        run = subprocess.run([shutil.which("bash"), "-euc", checks], cwd=WORKFLOW.parents[2],
+                             capture_output=True, text=True, timeout=15)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
     def test_only_manual_and_weekly_dispatch_are_enabled_and_default_to_both_architectures(self):
         # PyYAML's YAML 1.1 parser treats the unquoted GitHub key `on` as True.
         triggers = self.workflow.get("on", self.workflow.get(True))

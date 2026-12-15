@@ -195,6 +195,7 @@ final class OrchestratorWSClient private[webharness] (
   private[webharness] def recoverTurn(id: String): Future[TurnRecover.Result] =
     request(TurnRecover.method, TurnRecover.Params(id))
   def submitBranch(params: BranchesSubmit.Params): Future[BranchOutcome] = request(BranchesSubmit.method, params)
+  def restartServer(): Future[ServerRestart.Result] = request(ServerRestart.method, ServerRestart.Params())
   def scalamodeCapabilities(): Future[ScalamodeCapabilities.Result] =
     request(ScalamodeCapabilities.method, Empty())
 

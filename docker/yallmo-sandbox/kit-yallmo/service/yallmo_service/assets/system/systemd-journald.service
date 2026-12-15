@@ -1,0 +1,12 @@
+[Unit]
+Description=Private runtime journal
+DefaultDependencies=no
+Requires=systemd-journald.socket
+[Service]
+Type=notify
+ExecStart=/usr/lib/systemd/systemd-journald
+Sockets=systemd-journald.socket
+RuntimeDirectory=systemd/journal
+FileDescriptorStoreMax=4224
+StandardOutput=null
+StandardError=null

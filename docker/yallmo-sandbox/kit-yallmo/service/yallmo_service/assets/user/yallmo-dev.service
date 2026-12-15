@@ -1,0 +1,16 @@
+[Unit]
+Description=Yallmo checkout development server
+[Service]
+Type=exec
+WorkingDirectory=@WORKSPACE@
+EnvironmentFile=/etc/systemd/user/yallmo-dev.env
+ExecStartPre=/usr/bin/python3 "@SERVICE@/output.py" bundle
+ExecStart=/usr/bin/python3 "@SERVICE@/output.py" run
+ExecStartPost=/usr/bin/python3 "@SERVICE@/ready.py"
+SuccessExitStatus=130 143
+Restart=no
+KillMode=control-group
+TimeoutStartSec=15min
+TimeoutStopSec=2min
+StandardOutput=journal
+StandardError=journal

@@ -579,3 +579,11 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
 .graph-sidebar-reply { flex-shrink: 0; max-height: 45%; overflow-y: auto; }
 .graph-sidebar-reply .graph-composer { max-height: none; padding: .75rem; }
 .graph-sidebar-reply h3 { margin: 0 0 .5rem; font-size: 1rem; }
+
+/* Dev restart uses the browser's native modal focus/inert behavior. */
+.server-restart-dialog { inline-size: min(30rem, calc(100% - 2rem)); max-block-size: calc(100dvh - 2rem); overflow: auto; padding: 1.2rem; border: 1px solid var(--control-border); border-radius: 12px; color: var(--text); background: var(--surface-sidebar); }
+.server-restart-dialog:modal { overscroll-behavior: contain; }
+.server-restart-dialog::backdrop { background: var(--backdrop); overflow: hidden; overscroll-behavior: contain; }
+.server-restart-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .75rem; }
+.server-restart-actions button { min-block-size: 44px; }
+.server-restart p { overflow-wrap: anywhere; }

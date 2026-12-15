@@ -12,26 +12,27 @@ RUN HOME=/root XDG_CACHE_HOME=/usr/share/coursier/bootstrap/xdg \
        done \
     && chmod -R a+rX,go-w /usr/share/coursier
 COPY --chmod=755 metals-mcp /usr/local/bin/metals-mcp
-COPY --chmod=755 service/control.py /opt/yallmo-service/control.py
-COPY service/supervisord.conf /opt/yallmo-service/supervisord.conf
+COPY service/ /opt/yallmo-service/
+RUN chmod -R a+rX,go-w /opt/yallmo-service \
+    && chmod 755 /opt/yallmo-service/boot.py \
+    && ln -s /opt/yallmo-service/user-bus.sh /usr/local/libexec/yallmo-user-bus.sh \
+    && ln -s /usr/local/libexec/yallmo-user-bus.sh /etc/profile.d/yallmo-user-bus.sh \
+    && printf '\n. /usr/local/libexec/yallmo-user-bus.sh\n' >> /etc/bash.bashrc
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends htop gh vim supervisor \
-    && ln -s /opt/yallmo-service/control.py /usr/local/bin/yallmo-service \
-    && mkdir -p /home/agent/workspace /home/agent/yallmo-workspace \
-    && chown agent:agent /home/agent/workspace /home/agent/yallmo-workspace \
+    && apt-get install -y --no-install-recommends htop gh vim systemd dbus-user-session \
+    && mkdir -p /etc/systemd/user \
     && rm -rf /var/lib/apt/lists/* /var/cache/coursier/0
 COPY --chmod=755 start.sh /usr/local/bin/yallmo-sandbox-shell
 USER agent
 ENV HOME=/home/agent \
+    BASH_ENV=/opt/yallmo-service/bash-env.sh \
     XDG_CACHE_HOME=/home/agent/.cache \
-    YALLMO_AUTOSTART=1 \
-    YALLMO_WORKSPACE=/home/agent/yallmo-workspace \
     SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     CURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
     REQUESTS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
     NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt \
     EDITOR=vim
-WORKDIR /home/agent/workspace
+WORKDIR /home/agent
 # Fresh agent steps initialize private caches via BASH_ENV, not root's build environment.
 RUN test "$(id -u)" = 1000 && test "$HOME" = /home/agent
 RUN metals --version

@@ -58,13 +58,19 @@ object Config {
   }
 
   @jsonNoExtraFields
-  private final case class Credential(secretHash: String, defaultAgentId: Option[AgentId] = None) derives JsonCodec
+  private final case class Credential(
+      secretHash: String,
+      defaultAgentId: Option[AgentId] = None,
+      admin: Boolean = false
+  ) derives JsonCodec
 
   given JsonCodec[Config] = {
     // Only config users omit id: the mapping key is the login identity, not a duplicate credential field.
     val usersCodec = summon[JsonCodec[Map[UserId, Credential]]].transform[Map[UserId, User]](
-      _.map { case (id, credential) => id -> User(id, credential.secretHash, credential.defaultAgentId) },
-      _.map { case (name, user) => name -> Credential(user.secretHash, user.defaultAgentId) }
+      _.map { case (id, credential) =>
+        id -> User(id, credential.secretHash, credential.defaultAgentId, credential.admin)
+      },
+      _.map { case (name, user) => name -> Credential(user.secretHash, user.defaultAgentId, user.admin) }
     )
     given JsonDecoder[Map[UserId, User]] = usersCodec.decoder
     given JsonEncoder[Map[UserId, User]] = usersCodec.encoder

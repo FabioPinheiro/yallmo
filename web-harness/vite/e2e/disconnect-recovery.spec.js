@@ -163,7 +163,7 @@ async function openGenerationSource(page) {
 
 test('message generation requires confirmation and dismisses without changing the composer', async ({ page }) => {
   const { generations, regenerate, resume, dialog, agent } = await openGenerationSource(page);
-  await expect(page.locator('.message-meta [aria-haspopup=dialog] + .message-read')).toHaveCount(2);
+  await expect(page.locator('.message-meta [aria-haspopup=dialog] + .message-raw-toggle + .message-read')).toHaveCount(2);
   await expect(page.locator('.composer select, .messages select')).toHaveCount(0);
   await expect(regenerate).toHaveCount(1);
   await expect(regenerate).toHaveText('↻');

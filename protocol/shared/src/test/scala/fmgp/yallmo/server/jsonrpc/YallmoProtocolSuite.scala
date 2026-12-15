@@ -39,6 +39,16 @@ final class YallmoProtocolSuite extends FunSuite {
   private val head = MessageId.unsafe("sha256:" + "a" * 64)
   private val blobId = BlobId.from("00000000-0000-0000-0000-000000000001").fold(fail(_), identity)
 
+  test("restart parameters are strictly empty and acknowledgment is not completion") {
+    assertEquals(ServerRestart.Params().toJson, "{}")
+    assertEquals("{}".fromJson[ServerRestart.Params], Right(ServerRestart.Params()))
+    List("command", "service", "path").foreach { field =>
+      assert(s"""{"$field":"untrusted"}""".fromJson[ServerRestart.Params].isLeft)
+    }
+    assertEquals(ServerRestart.Result(true).toJson, """{"accepted":true}""")
+    assertEquals("""{"accepted":true}""".fromJson[ServerRestart.Result], Right(ServerRestart.Result(true)))
+  }
+
   test("message event and snapshot projections retain normalized inference without private output") {
     val metadata = InferenceMetadata(
       TurnId.fresh,
@@ -860,8 +870,17 @@ final class YallmoProtocolSuite extends FunSuite {
         Nil,
         MaxBlobChunkBytes
       ),
-      """{"serverInstanceId":"instance1","identity":{"id":"human","role":"operator","agentIds":["human","web-user-human"]},"methods":["sessions.list"],"notifications":[],"maxBlobChunkBytes":65536,"streamingTranscribers":[]}"""
+      """{"serverInstanceId":"instance1","identity":{"id":"human","role":"operator","agentIds":["human","web-user-human"],"admin":false},"methods":["sessions.list"],"notifications":[],"maxBlobChunkBytes":65536,"streamingTranscribers":[]}"""
     )
+  }
+
+  test("Identity legacy codecs default admin to false and retain backend-derived admin true") {
+    val legacy = """{"id":"Alice","role":"operator","agentIds":[]}"""
+    val ordinary = Identity(UserId("Alice"), Role.Operator, Chunk.empty)
+    assertEquals(legacy.fromJson[Identity], Right(ordinary))
+    assertEquals(legacy.fromJson[Json].flatMap(_.as[Identity]), Right(ordinary))
+    assert(!ordinary.admin)
+    assertWire(ordinary.copy(admin = true), """{"id":"Alice","role":"operator","agentIds":[],"admin":true}""")
   }
 
   test("initialize advertises configured assistant IDs without exposing private config") {
@@ -880,7 +899,7 @@ final class YallmoProtocolSuite extends FunSuite {
     val capable = viewer.copy(configuredAgentIds = Some(Chunk(agentId)))
     assertWire(
       capable,
-      """{"serverInstanceId":"instance1","identity":{"id":"agent1","role":"viewer","agentIds":["agent1","web-user-agent1"]},"methods":[],"notifications":[],"maxBlobChunkBytes":65536,"configuredAgentIds":["agent1"],"streamingTranscribers":[]}"""
+      """{"serverInstanceId":"instance1","identity":{"id":"agent1","role":"viewer","agentIds":["agent1","web-user-agent1"],"admin":false},"methods":[],"notifications":[],"maxBlobChunkBytes":65536,"configuredAgentIds":["agent1"],"streamingTranscribers":[]}"""
     )
     assertEquals(viewer.toJson.fromJson[Initialize.Result], Right(viewer))
     assertEquals(viewer.defaultAgentId, None)

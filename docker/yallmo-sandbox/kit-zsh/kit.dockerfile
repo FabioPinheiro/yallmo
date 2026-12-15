@@ -19,6 +19,9 @@ RUN set -eu; \
              cp -a "$file" "/out$parent/"; \
            fi; \
          done
+# Optional workload integration: applies to fresh login, interactive and -c Zsh
+# sessions, but does nothing when this mixin is used without the Yallmo workload.
+RUN printf '\nif [ -r /usr/local/libexec/yallmo-user-bus.sh ]; then . /usr/local/libexec/yallmo-user-bus.sh; fi\n' >> /out/etc/zsh/zshenv
 COPY zshrc bash-history.bash /tmp/
 RUN /bin/zsh --version \
     && /bin/zsh -n /tmp/zshrc \

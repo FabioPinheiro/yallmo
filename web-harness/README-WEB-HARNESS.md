@@ -95,6 +95,23 @@ See [Conversation DAG inspector](../docs/CONVERSATION_GRAPH.md) for navigation, 
 best-effort branch persistence limitations. Persisted prompt/tool/reply artifacts can appear during a pending branch; automatic
 reads never retry a branch or clear its explicit recovery gate.
 
+## Development rebuild and restart
+
+Controls & settings shows **Development → Rebuild & restart** only for an authenticated administrator
+(`initialize.identity.admin: true`) when `initialize.methods` also advertises `server.restart`. Admin alone does not
+establish host support. Set `admin: true` on the intended existing `users.<name>` entry in the private server config
+(default `false`). The standalone host automatically detects support only on Linux inside the validated exact
+`yallmo-dev.service` user-unit cgroup, with no restart flag. Manual/unsupported hosts run normally without the control. The native confirmation dialog focuses Cancel and
+warns that all users' active work is interrupted, drafts must be saved and signing in again will be required.
+Confirmation submits one empty-parameter RPC; it never sends shell commands, unit names or filesystem paths.
+
+The UI pauses normal WebSocket reconnection and disables local execution controls, then uses read-only HTTP session
+checks to wait for the login gate. A lost acknowledgment/InternalError is uncertain, not permission to resend.
+A live old session does not trigger a reload. A 401 after the host returns reloads the document for fresh assets and
+sign-in. Waiting is bounded to twenty minutes; build/start failures require log inspection and manual systemd
+recovery. Polling retires on logout/unmount. Explicit authorization/contract rejection restores ordinary connection
+handling without resending restart. See [SBX setup](../docker/yallmo-sandbox/kit-yallmo/README.md).
+
 ## Skills inspection
 
 Agents offers separate **Inspect tools** and **Inspect skills** buttons. Neither inspection runs automatically.

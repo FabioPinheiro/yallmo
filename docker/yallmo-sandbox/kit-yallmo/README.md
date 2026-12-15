@@ -1,0 +1,164 @@
+# Yallmo SBX: native systemd user commands
+
+## Create or rebuild
+
+From the **Mac checkout root**:
+
+When upgrading, remove the obsolete `/home/agent/yallmo-workspace` entry from
+`mounts` and `YALLMO_WORKSPACE` from `env` in `sbxenv.yaml`, if still present.
+Also remove exactly this coding-mount line from `mounts` **on the Mac**:
+
+```yaml
+  /home/agent/workspace: ./docker/yallmo-sandbox/workspace
+```
+
+Keep `workspace: .` and the Pi/skills mount entries. Do not bypass SBX's read-only
+environment-file protection. Keep all old host directories/data, including
+`workspace/hello.py` and user projects, untouched: nothing is deleted or migrated.
+The shell and service now use the checkout's existing files.
+
+```sh
+sbx env plan .
+sbx env run .
+```
+
+For kit/image updates, save your work and back up sandbox-only files, stop/close
+its sessions, then run `sbx env rm .` first. `env run` otherwise only reattaches to
+the existing sandbox without re-provisioning it. Host-mounted data remains outside
+SBX; old inner-Docker data is not migrated and may be lost during recreation.
+
+## Normal use
+
+Bash/Zsh opens in the checkout supplied by SBX's `WORKSPACE_DIR`; the workload
+fails clearly if that directory is missing or inaccessible. No separate coding
+mount is required. Pi launched from this shell and its default Playwright MCP
+server use the same checkout. To work elsewhere, `cd` to your chosen project
+before launching Pi; an explicit MCP `cwd` is still supported. Existing Pi profiles
+are never rewritten: manually remove only the old `"cwd": "/home/agent/workspace"`
+property under `mcpServers.playwright` in the persisted `mcp.json`, preserving
+other settings, then `/reload` or relaunch Pi. See the [mount upgrade guide](../../README-DOCKER.md#sandbox-mounts).
+
+In a fresh SBX **agent** shell, no manual exports or root commands are needed:
+
+```sh
+systemctl --user start yallmo-dev.service
+systemctl --user status yallmo-dev.service
+systemctl --user restart yallmo-dev.service
+systemctl --user stop yallmo-dev.service
+```
+
+Open **http://localhost:8080**. Port 8080 is fixed. Yallmo is **never started at SBX
+boot**: only the private systemd managers start. Opening a shell waits for the
+manager, not for Yallmo, and never starts/builds the app. A failed bootstrap leaves
+the shell available for diagnostics.
+
+Native systemctl owns the jobs. Starting builds the checkout, launches Yallmo and
+waits for its own listener and website to be ready (15-minute unit startup limit).
+Restart stops the old process group, rebuilds and starts again. Stop leaves the
+manager available. There is no app restart loop, boot-enable action, saved-stop
+marker, or custom `yallmo-service` command.
+
+The UI's **Rebuild & restart** submits the same fixed user-unit restart only for
+authenticated administrators. Add `admin: true` yourself to the intended existing
+`users.<name>` entry in your private config (default `false`), then restart normally.
+The standalone host automatically detects support on Linux inside the validated exact
+`yallmo-dev.service` user-unit cgroup; there is no restart flag. Manual/non-systemd/
+non-Linux runs start normally without restart capability. Detection does not start
+the app or change unit lifecycle. The UI requires the advertised `server.restart`
+method as well as `initialize.identity.admin`; admin alone does not establish host support.
+Restart interrupts active work; keep this dev server local/trusted,
+with the Mac forward on `hostIP: 127.0.0.1`. Stop the managed unit before running
+another backend against the same storage. PIDs in native status are namespace-local.
+
+## Data and logs
+
+Paths are relative to the directory containing `sbxenv.yaml`. With `workspace: .`,
+SBX's `WORKSPACE_DIR` supplies that directory as the unit's working directory:
+
+- `./yallmo.yaml`: the existing configuration, read in place.
+- `./yallmo-storage`: the existing application storage, used in place.
+- `./yallmo-storage/logs/yallmo.log`: bounded build/app output.
+
+The launcher resolves these paths against that directory before sbt forks the
+server. Missing configuration/storage fails explicitly; no replacement dataset
+is created or migrated. There are no config copies, data aliases or application
+files under `/run/yallmo`. Only the log subdirectory is created if needed, as agent.
+Keep backups of the existing storage. The former `YALLMO_WORKSPACE` setting and
+sandbox-specific dataset are no longer used.
+
+```sh
+tail -F "$WORKSPACE_DIR/yallmo-storage/logs/yallmo.log"  # 10 MiB + 3 backups
+tail -n 100 /run/yallmo-service/manager.log           # Root bootstrap diagnostics
+```
+
+The private journal is volatile (32 MiB); outer-shell journalctl cannot directly
+see that namespace's journal. Use the persistent file log above.
+
+The source checkout must come from SBX's `WORKSPACE_DIR`, contain `build.sbt`, and
+be outside `/home/agent` (which is masked by a private home in the namespace).
+Install frontend dependencies with `npm --prefix web-harness/vite ci` if needed.
+Avoid simultaneous sbt builds against the same checkout.
+
+## Root and user-bus setup
+
+The fixed root lifecycle command is:
+
+```text
+/usr/bin/python3 -I /opt/yallmo-service/boot.py
+```
+
+Root owns private PID/mount/cgroup namespaces and the private systemd PID 1.
+SBX's own PID 1 is unchanged. The kit requests `privileged@1` for setup: approve
+only kit code you trust with this privilege. **Agent's user manager, sbt, and
+Yallmo all run as UID 1000.** No root command-proxy server, sudo or inner Docker
+runtime is used. `kit-docker` remains optional for unrelated tools.
+
+Root verifies a real outer UID 1000 can query the user manager, then atomically
+publishes `/run/yallmo-service/user` as a root-owned link to this boot's private
+user runtime. Every boot uses a fresh directory, but shells use one stable address:
+
+```text
+DBUS_SESSION_BUS_ADDRESS=unix:path=/run/yallmo-service/user/bus
+```
+
+Agent's Bash/Zsh startup sets this address and unsets `XDG_RUNTIME_DIR` **only in
+the outer sandbox**. Otherwise systemctl prefers a private socket that does not
+work across PID namespaces. Root/other users and the app's in-namespace runtime
+environment are unchanged. The workload's `BASH_ENV` composes the unchanged
+Coursier helper with bus setup; the shared toolchain script is not patched.
+There are no systemctl aliases or replacement binaries.
+From the Mac, use a shell to load this setup for one-off commands:
+
+```sh
+sbx env exec . -- bash -c 'systemctl --user status yallmo-dev.service'
+```
+
+Absolute paths and Python `-I` protect root startup from user-provided launchers
+and Python site-packages. Only allowlisted proxy/trust settings and public OAuth
+sentinels are inherited through the environment. The existing YAML is read without
+rewriting its configured credentials. The entire checkout is still visible, including private
+files/profiles stored within it; use this workspace only with trusted operators.
+
+If the manager is unavailable, inspect its log and restart SBX from the Mac to
+rerun the root hook. Do not repair this with recursive ownership changes.
+
+## Implementation review and validation
+
+- `service/boot.py`, `yallmo_service/runtime.py`: root startup, private state and shutdown.
+- `yallmo_service/namespace.py`, `assets/namespace.sh`, `assets/system/`: pinned handles, mounts and scoped cleanup.
+- `service/bash-env.sh`, `service/user-bus.sh`: workload-only shell composition and bus settings, not app-control wrappers.
+- `environment.py`, `assets/prepare-agent.sh`: explicit allowlist and agent-side directory checks.
+- `assets/user/`, `assets/launch.sh`, `ready.py`, `output.py`: build/run, owned-listener readiness and bounded logs.
+
+Unit templates substitute escaped `@WORKSPACE@` and `@SERVICE@` paths. Scripts
+execute directly from the installed package; private units/environment use
+`/etc/systemd/user`, and home isolation uses private temporary backing state.
+`/run/yallmo-service` holds only manager sockets/diagnostics, never app config or
+data. There are no shipped smoke/integration runners or chains of script rewrites.
+
+Live source testing confirmed namespace startup, agent-side access checks,
+persistent-mount startup, the public user-bus transport, real Yallmo and browser
+restart. Fresh-shell setup and stable-link transport are covered by tests. A
+rebuilt kit still needs host-side validation of automatic startup, fresh-shell
+native commands, and data persistence across SBX restarts. Source edits do not
+update an already-installed image.

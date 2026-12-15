@@ -71,7 +71,11 @@ object MainServer extends ZIOAppDefault {
               )
             )
             .when(configured.application.webUsers.isEmpty)
-          bound <- new OrchestratorWSServer(configured, Some(sdlc))
+          restart <- ServerRestartControl.detect
+          _ <- ZIO
+            .logWarning("Dev rebuild/restart is available to authenticated administrators on this host.")
+            .when(restart.nonEmpty)
+          bound <- new OrchestratorWSServer(configured, Some(sdlc), restart = restart)
             .start(options.port)
           _ <- ZIO.logInfo(s"Orchestrator listening at http://0.0.0.0:$bound (JSON-RPC WebSocket: /rpc)") // loopback
           _ <- ZIO.never

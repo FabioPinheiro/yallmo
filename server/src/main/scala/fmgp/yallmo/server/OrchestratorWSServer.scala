@@ -11,10 +11,12 @@ import zio.http.*
 final class OrchestratorWSServer(
     configured: ServerExecutionService,
     sdlc: Option[SdlcService] = None,
-    users: Option[Map[UserId, User]] = None
+    users: Option[Map[UserId, User]] = None,
+    private[server] val restart: Option[ServerRestartControl] = None
 ) {
-  private val rpc = new OrchestratorRpc(configured)
-  private val auth = new WebAuth(users.getOrElse(configured.application.webUsers))
+  private val webUsers = users.getOrElse(configured.application.webUsers)
+  private val rpc = new OrchestratorRpc(configured, restart, Some(webUsers))
+  private val auth = new WebAuth(webUsers)
   private val protectedRoutes = sdlc.fold(Routes.empty)(service => new SdlcHttpRoutes(service).routes)
 
   val routes: Routes[Any, Nothing] = Routes(

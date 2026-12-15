@@ -8,6 +8,7 @@ Read this alongside [the wire protocol](../../../server/PROTOCOL.md), [the gloss
 
 - **Viewer**: available after initialization to both viewers and operators, subject to transport authentication policy. It does not imply anonymous public access.
 - **Operator**: requires an initialized operator identity. Execution requests also validate ownership of the supplied acting agent.
+- **Administrator + restart support**: authenticated principal whose effective configured user has `admin: true` (default `false`), plus automatic Linux exact `yallmo-dev.service` user-unit cgroup detection. Claimed IDs and client flags never grant admin; unsupported runs start normally without restart.
 - **Operator + audio**: advertised only when streaming transcribers are configured; engine readiness is checked when starting a recording.
 - **Notification**: server-to-client message, not a request a page calls.
 - **Disabled**: declared in the protocol, but not dispatched or advertised by the current server.
@@ -16,6 +17,9 @@ Read this alongside [the wire protocol](../../../server/PROTOCOL.md), [the gloss
 All implemented requests except `initialize` require an initialized connection. `initialize` returns the methods and notifications enabled for that connection. A page must not infer capability from a configured agent's mere presence.
 
 `users.<name>.defaultAgentId` in `yallmo.yaml` optionally supplies the connected user's initial assistant recipient.
+`users.<name>.admin` optionally grants restart authority (default `false`). `initialize.identity.admin` is backend-derived;
+the UI must also require advertised `server.restart`, since admin does not establish host support. Viewer/Operator meanings
+and other method discovery are unchanged.
 
 ## Complete method inventory
 
@@ -52,6 +56,7 @@ All implemented requests except `initialize` require an initialized connection. 
 | `turn.recover` | Operator | `recoveryId` | `running`, `succeeded`, `failed`, or `unknown` | Read bounded, process-local, user-scoped status after disconnect. Not idempotency, transcript recovery, or permission to replay a turn. |
 | `branches.submit` | Operator | `parentId`, recipient `agentId`, prompt `task`, owned `actingAgentId` | Terminal `BranchOutcome`, including newly saved message snapshots | Execute from immutable ancestry without creating, joining, or advancing a session. Saved branches remain visible in the global graph. |
 | `agents.invoke` | Operator | Recipient `agentId`, input `Message`, owned `actingAgentId`, optional `scalamodeExecution` | One saved response `Message` parented to the saved input | Independent single-message invocation, not the managed agent/tool loop. No inherited session history; a supplied parent is validated but does not load a conversation for inference. |
+| `server.restart` | Administrator + restart support | Strictly empty `{}` | `accepted: true` means fixed systemd restart job submitted, not completed; process-wide cached submission, never replay after uncertain replies | Rebuild frontend and restart `yallmo-dev.service`; not advertised to trusted-local claimed identities or ordinary hosts. |
 | `scalamode.capabilities` | Operator | Empty | `jsNodeAvailable`, explanatory `reason` | Discover availability of the manual JS/Node Scalamode backend. Separate from agent registry inspection. |
 | `providers.list` | Operator | Empty | Configured provider summaries and credential-presence status | Inspect provider configuration without exposing credentials/endpoints. Credential presence is not proof of validity or readiness. |
 | `providers.login.start` | Operator | `providerId` | Connection-owned `attemptId`, authorization URL, expiry | Start a supported provider login workflow. |
@@ -101,6 +106,7 @@ The remaining tables describe the web harness, not this small client.
 | Application mount or reconnect | `initialize` | Restore identity, owned acting agents, configured recipients, supported methods, audio settings, and transfer limits before allowing queries/actions. |
 | Application capability configuration after connect | `scalamode.capabilities`, when advertised to an enabled operator | `App` configures the Scalamode model even if its page is not mounted; JS/Node backend discovery is therefore not exclusively a Scalamode-page mount call. |
 | Leaving/refreshing/hiding a subscribed view or cancelling history assembly | `events.unsubscribe` | Release the prior feed. Reconnection/stream invalidation uses a new subscription/baseline, not durable replay or automatic authoring retries. |
+| Controls & settings → Development → Rebuild & restart | Optional `server.restart` | Confirm once; pause normal connection recovery and submit a single restart. Read-only `/auth/session` polling waits for sign-in to become available, then reloads the document. No restart replay or build-log transport. |
 | Explicit title save/reset in Chat or Graph | `sessions.rename` | Persist the display title using the observed metadata revision. |
 | Explicit title conflict/reload workflow in Chat or Graph, or head-update reconciliation in Graph | `sessions.state` | Read the latest metadata revision/title/head without requesting a transcript on the wire; current server still materializes history internally. A read retains the edit draft and never retries the mutation. |
 | Attachment download from Chat, Graph, or Blobs | Repeated `blobs.read` | Retrieve the selected blob in chunks and assemble a browser download. Not an automatic download of all listed attachments. |

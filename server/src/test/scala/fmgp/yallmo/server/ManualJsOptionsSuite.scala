@@ -12,6 +12,19 @@ final class ManualJsOptionsSuite extends FunSuite {
     assertEquals(defaults.config, Path.of("test.json"))
   }
 
+  test("removed dev restart flag is rejected; capability detection needs no CLI options") {
+    val base = List("--storage", ".", "--config", "test.json")
+    assert(MainServer.parse(base).isRight)
+    List(
+      List("--dev-restart"),
+      List("--dev-restart", "--dev-restart"),
+      List("--dev-restart=other.service"),
+      List("--dev-restart", "other.service")
+    ).foreach { flags =>
+      assert(MainServer.parse(base ++ flags).isLeft)
+    }
+  }
+
   test("server rejects removed JS root and Node executable options in spaced and equals forms") {
     for
       flag <- List("--scalamode-js-root", "--scalamode-node")

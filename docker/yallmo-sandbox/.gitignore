@@ -5,14 +5,11 @@
 /pi/agent/*
 !/pi/agent/skills/
 
-/workspace/*
-!/workspace/hello.py
-/yallmo-workspace/*
-!/yallmo-workspace/server.sh
-!/yallmo-workspace/yallmo.yaml
-!/yallmo-workspace/storage/
-/yallmo-workspace/storage/*
-!/yallmo-workspace/storage/.gitkeep
+# Keep historical sandbox work/data private while retained on the host.
+/workspace/
+/yallmo-workspace/
 /sbxenv.local.yaml
 /__pycache__/
 /kit-*/__pycache__/
+/deprecated/
+/kit-yallmo/service/**/__pycache__/

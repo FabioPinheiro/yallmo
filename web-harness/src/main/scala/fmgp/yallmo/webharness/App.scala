@@ -160,7 +160,30 @@ object App {
     val refreshes = refresh.events.startWith(())
     var intentionalClose = false
     var mounted = false
-    val recovery = new ConnectionRecovery(
+    lazy val restart: ServerRestartModel = new ServerRestartModel(
+      () => client.restartServer(),
+      () => ServerRestartModel.readyForLogin(),
+      () => {
+        recovery.stop()
+        speech.stop()
+        voice.disable()
+        liveVoice.disable()
+        chat.disable()
+        titles.disable()
+        archives.disable()
+        heads.disable()
+        sessionCreations.disable()
+        providers.disable()
+        scalamode.disable()
+        branch.disable()
+        // Opening the native modal dismisses the phone's settings popover. Reopen it after close for progress.
+        val _ = dom.window.requestAnimationFrame(_ => if mounted && restart.restarting then settings.show())
+      },
+      () => recovery.reconnect(),
+      () => dom.window.location.reload()
+    )
+    lazy val restartView = new ServerRestartView(restart)
+    lazy val recovery: ConnectionRecovery = new ConnectionRecovery(
       () =>
         messageRepository.flatMap { _ =>
           if repositoryClosed then Future.failed(new IllegalStateException("Application closed")) else client.connect()
@@ -169,6 +192,7 @@ object App {
       info => {
         connecting.set(false)
         val graphOwnsInventory = route.now() == ViewRoute.Graph
+        restart.configure(info)
         ownAuthors.set(info.identity.agentIds.toList.map(AgentId.value))
         chat.configure(info, refreshSessions = !graphOwnsInventory)
         titles.configure(info)
@@ -204,6 +228,7 @@ object App {
         }
     }
     def close(): Unit = {
+      restart.stop()
       recovery.stop()
       connected.set(false)
       speech.stop()
@@ -225,7 +250,7 @@ object App {
     def connect(): Unit = {
       if !connecting.now() && chat.state.now().pending.forall(_.recovering) && !chat.state.now().voiceBusy &&
         !scalamode.state.now().pending && branch.state.now().pending.isEmpty && !providers.state.now().busy
-      then recovery.reconnect()
+      then if !restart.restarting then recovery.reconnect()
     }
     def openChat(): Unit = {
       route.set(ViewRoute.Chat)
@@ -331,6 +356,7 @@ object App {
     div(
       cls := "app",
       keyboard.view(),
+      restartView.confirmation,
       sidebarOpen.signal.changes --> (expanded => if expanded then settings.close()),
       branchBusy --> (busy => { chat.setBranchBusy(busy); scalamode.setBranchBusy(busy) }),
       voice.state.signal
@@ -342,6 +368,7 @@ object App {
       disconnected.events --> { error =>
         if mounted && !intentionalClose then {
           connected.set(false)
+          restart.disconnected()
           speech.stop()
           voice.disable()
           liveVoice.disable()
@@ -355,8 +382,10 @@ object App {
           scalamode.disable()
           branch.disable()
           connection.set(s"Disconnected: ${error.getMessage}")
-          checkSession()
-          recovery.disconnected(error)
+          if !restart.restarting then {
+            checkSession()
+            recovery.disconnected(error)
+          }
         }
       },
       onMountCallback { _ => mounted = true; connect() },
@@ -400,15 +429,22 @@ object App {
               "Reconnect",
               idAttr := "reconnect",
               disabled <-- connecting.signal
-                .combineWith(chat.state.signal, scalamode.state.signal, providers.state.signal, branchBusy)
-                .map { case (busy, state, scalaState, providerState, branchPending) =>
-                  busy || state.pending.exists(
+                .combineWith(
+                  chat.state.signal,
+                  scalamode.state.signal,
+                  providers.state.signal,
+                  branchBusy,
+                  restart.phase.signal.map(_.restarting)
+                )
+                .map { case (busy, state, scalaState, providerState, branchPending, restartPending) =>
+                  restartPending || busy || state.pending.exists(
                     !_.recovering
                   ) || state.voiceBusy || scalaState.pending || providerState.busy || branchPending
                 },
               onClick --> (_ => connect())
             )
           ),
+          restartView.controls,
           sectionTag(
             cls := "settings-section",
             h2("Interface"),

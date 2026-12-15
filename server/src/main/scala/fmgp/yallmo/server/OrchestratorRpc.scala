@@ -1,6 +1,16 @@
 package fmgp.yallmo.server
 
-import fmgp.yallmo.model.{AgentId, BlobId, BlobUploadFailure, BlobUploadLimits, Message, MessageId, UserId, YallmoError}
+import fmgp.yallmo.model.{
+  AgentId,
+  BlobId,
+  BlobUploadFailure,
+  BlobUploadLimits,
+  Message,
+  MessageId,
+  User,
+  UserId,
+  YallmoError
+}
 import fmgp.yallmo.orchestration.{
   BlobUploader,
   EventSession,
@@ -24,8 +34,20 @@ import zio.json.ast.Json
 /** Trusted-client read and submission handler. It owns neither transports nor an additional runtime/storage service.
   * Initialization state belongs to each connection; a future Unix adapter can use the same handler unchanged.
   */
-private[server] final class OrchestratorRpc(configured: ServerExecutionService) {
+private[server] final class OrchestratorRpc(
+    configured: ServerExecutionService,
+    restart: Option[ServerRestartControl] = None,
+    users: Option[Map[UserId, User]] = None
+) {
   import OrchestratorRpc.*
+
+  private val webUsers = users.getOrElse(configured.application.webUsers)
+
+  // Claimed initialize identities (including trusted in-process callers) never confer administrator authority.
+  private def administrator(connection: Connection): Boolean =
+    connection.principal.flatMap(webUsers.get).exists(_.admin)
+
+  private def restartAvailable(connection: Connection): Boolean = restart.nonEmpty && administrator(connection)
 
   private val master = configured.application.master
   private val skills = new SkillInspection(configured.application)
@@ -200,7 +222,8 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
                 Identity(
                   userId.getOrElse(UserId("local-viewer")),
                   if userId.nonEmpty then Role.Operator else Role.Viewer,
-                  owned
+                  owned,
+                  admin = administrator(connection)
                 ),
                 if userId.nonEmpty then
                   methods ++ List(
@@ -220,9 +243,10 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
                     ProvidersLoginStart.method,
                     ProvidersLoginComplete.method,
                     ProvidersLoginCancel.method
-                  ) ++ (if audio.nonEmpty then
-                          List(AudioStart.method, AudioAppend.method, AudioFinish.method, AudioCancel.method)
-                        else Nil)
+                  ) ++ Option.when(restartAvailable(connection))(ServerRestart.method).toList ++
+                    (if audio.nonEmpty then
+                       List(AudioStart.method, AudioAppend.method, AudioFinish.method, AudioCancel.method)
+                     else Nil)
                 else methods,
                 List(EventsUpdate.method) ++ (if audio.nonEmpty && userId.nonEmpty then List(AudioUpdated.method)
                                               else Nil),
@@ -473,6 +497,22 @@ private[server] final class OrchestratorRpc(configured: ServerExecutionService) 
                 result <- encode(outcome)
               } yield result
             }
+          case ServerRestart.method =>
+            for {
+              control <- ZIO.fromOption(restart).orElseFail(JsonRpc.Error.MethodNotFound)
+              user <- operator(state)
+              _ <- ZIO
+                .fail(JsonRpc.Error(ErrorCode.Forbidden, "Authenticated administrator required"))
+                .unless(administrator(connection))
+              _ <- decode[ServerRestart.Params](params)
+              _ <- ZIO.logWarning(s"Dev rebuild/restart requested by userId=${escapedHumanId(user)}")
+              _ <- control.request.mapError(_ =>
+                JsonRpc.Error.InternalError.copy(
+                  message = "Restart submission could not be confirmed; inspect journalctl --user -u yallmo-dev.service"
+                )
+              )
+              result <- encode(ServerRestart.Result(accepted = true))
+            } yield result
           case ScalamodeCapabilities.method =>
             operator(state) *> decode[Empty](params) *> encode(configured.application.manualJs.capabilities)
           case AgentsInvoke.method =>

@@ -1,0 +1,4 @@
+[Unit]
+Description=Yallmo systemd namespace
+DefaultDependencies=no
+Wants=user@1000.service

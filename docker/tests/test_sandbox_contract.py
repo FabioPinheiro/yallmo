@@ -1,10 +1,6 @@
 """Guard the token-isolation contract; never inspect host/user credential files or perform a login."""
 import json
-import os
 from pathlib import Path
-import subprocess
-import shutil
-import tempfile
 import unittest
 
 try:
@@ -16,7 +12,6 @@ ROOT = Path(__file__).resolve().parents[1] / "yallmo-sandbox"
 ENVIRONMENT = ROOT.parents[1] / "sbxenv.yaml"
 KIT = ROOT / "kit-yallmo"
 TEMPLATES = ROOT / "kit-pi/templates"
-WORKSPACE = ROOT / "yallmo-workspace"
 SENTINEL = "oai-oat01-proxy-managed"
 
 
@@ -38,73 +33,16 @@ class SandboxPlaceholderTests(unittest.TestCase):
         self.assertFalse(provider["models"][0]["samplingParams"]["store"])
 
 
-    def test_server_launcher_creates_workspace_storage_and_uses_the_requested_flags(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            workspace = root / "workspace"
-            workspace.mkdir()
-            shutil.copyfile(WORKSPACE / "server.sh", workspace / "server.sh")
-            shutil.copyfile(WORKSPACE / "yallmo.yaml", workspace / "yallmo.yaml")
-            binaries = root / "bin"
-            binaries.mkdir()
-            command = binaries / "yallmo"
-            command.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$@"\n')
-            command.chmod(0o755)
-            env = {"PATH": str(binaries) + os.pathsep + os.environ.get("PATH", os.defpath), "HOME": str(root)}
-            result = subprocess.run(["bash", str(workspace / "server.sh")], cwd=root, env=env,
-                                    text=True, capture_output=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines(), [str(workspace), "server", "--storage", "./storage",
-                                                          "--config", "./yallmo.yaml", "--log-level", "info"])
-            self.assertTrue((workspace / "storage").is_dir())
-            self.assertFalse((root / "storage").exists())
-
-    def test_server_launcher_restores_temurin_environment_when_hook_omits_java_home(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            shutil.copyfile(WORKSPACE / "server.sh", root / "server.sh")
-            binaries = root / "bin"
-            binaries.mkdir()
-            yallmo = binaries / "yallmo"
-            yallmo.write_text('#!/bin/sh\nprintf "%s\\n" "${JAVA_HOME:-missing}" "$PATH"\n')
-            yallmo.chmod(0o755)
-            path = str(binaries) + os.pathsep + os.defpath
-            result = subprocess.run([shutil.which("bash"), str(root / "server.sh")],
-                                    env={"PATH": path, "HOME": str(root)},
-                                    text=True, capture_output=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines(),
-                             ["/opt/java/openjdk", "/opt/java/openjdk/bin" + os.pathsep + path])
-
-    def test_server_launcher_refuses_non_sentinel_values_before_creating_storage(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            shutil.copyfile(WORKSPACE / "server.sh", root / "server.sh")
-            env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": str(root),
-                   "YALLMO_SBX_OPENAI_ACCESS_TOKEN": "synthetic-do-not-log"}
-            result = subprocess.run(["bash", str(root / "server.sh")], env=env, text=True, capture_output=True)
-            self.assertEqual(result.returncode, 1)
-            self.assertIn("Refusing non-sentinel credentials", result.stderr)
-            self.assertNotIn("synthetic-do-not-log", result.stdout + result.stderr)
-            self.assertFalse((root / "storage").exists())
-
-
 @unittest.skipUnless(yaml, "PyYAML required for kit/env schema-contract tests; CI installs it")
 class SandboxDeclarationTests(unittest.TestCase):
 
-    def test_server_config_contains_only_selected_agents_providers_and_environment_references(self):
-        config = yaml.safe_load((WORKSPACE / "yallmo.yaml").read_text())
-        self.assertEqual(set(config["agents"]), {"Transcriber-Gemma4", "Gemma", "sol"})
-        self.assertEqual(set(config["providers"]), {"docker-mr", "chatgpt-1"})
-        credentials = config["providers"]["chatgpt-1"]["credentials"]
-        self.assertTrue(credentials == {"accessToken": "${YALLMO_SBX_OPENAI_ACCESS_TOKEN}",
-                                        "refreshToken": "${YALLMO_SBX_OPENAI_REFRESH_TOKEN}", "expiresAtMillis": 0},
-                        "Server config must contain only placeholder references, never saved credentials")
+    def test_runtime_environment_contains_only_public_proxy_sentinels(self):
         environment = yaml.safe_load(ENVIRONMENT.read_text())
-        self.assertTrue(environment["env"]["YALLMO_SBX_OPENAI_ACCESS_TOKEN"] == SENTINEL)
-        self.assertTrue(environment["env"]["YALLMO_SBX_OPENAI_REFRESH_TOKEN"] == "oai-ort01-proxy-managed")
-        self.assertEqual(config["providers"]["docker-mr"]["endpoint"],
-                         "http://host.docker.internal:12434/engines/v1")
+        # Never inspect the private application YAML or print an accidental credential.
+        for key, sentinel in (("YALLMO_SBX_OPENAI_ACCESS_TOKEN", SENTINEL),
+                              ("YALLMO_SBX_OPENAI_REFRESH_TOKEN", "oai-ort01-proxy-managed")):
+            self.assertTrue(environment["env"].get(key) == sentinel,
+                            f"{key} must contain only its public proxy sentinel")
 
     def test_github_access_is_optional_runtime_only_and_proxy_managed(self):
         kit = yaml.safe_load((KIT / "kit.yaml").read_text())

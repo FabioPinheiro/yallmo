@@ -9,54 +9,29 @@ args:
     default: docker.io/fmgp/yallmo:latest
     buildArg: YALLMO_IMAGE
 capabilities:
-  - type: com.docker.sandbox/host-mount@1
-    config:
-      path: /home/agent/workspace
-  - type: com.docker.sandbox/host-mount@1
-    config:
-      path: /home/agent/yallmo-workspace
   - type: com.docker.sandbox/sbx@1
+  - type: com.docker.sandbox/privileged@1
+    description: Root startup creates private PID/mount/cgroup namespaces for systemd; Yallmo and its controls run as agent
   # Keep the background service alive when the last shell session disconnects.
   - type: com.docker.sandbox/long-running@1
   - type: com.docker.sandbox/lifecycle@1
     config:
       startup:
-        - command: [yallmo-service, supervise]
-          user: agent
+        - command: [/usr/bin/python3, -I, /opt/yallmo-service/boot.py]
+          user: "0"
           background: true
-          description: Run the Yallmo service manager independently of interactive Bash sessions
+          description: Bootstrap systemd namespaces once; expose only agent's user manager for ordinary controls
           # Hook environments are deny-by-default. Forward only the needed sandbox runtime inputs.
           env:
-            # Temurin's java lives under JAVA_HOME/bin, outside the default system PATH.
             - PATH
-            - YALLMO_AUTOSTART
-            - YALLMO_WORKSPACE
-            - XDG_STATE_HOME
-            - XDG_CACHE_HOME
-            - BASH_ENV
-            - JAVA_HOME
-            - JAVA_TOOL_OPTIONS
-            - JDK_JAVA_OPTIONS
-            - GH_TOKEN
-            - COURSIER_CACHE
-            - COURSIER_ARCHIVE_CACHE
-            - COURSIER_JVM_CACHE
-            - COURSIER_BIN_DIR
+            - IS_SANDBOX
+            - WORKSPACE_DIR
             - YALLMO_SBX_OPENAI_ACCESS_TOKEN
             - YALLMO_SBX_OPENAI_REFRESH_TOKEN
-            - YALLMO_SBX_HTTP_PROXY
             - HTTP_PROXY
             - HTTPS_PROXY
-            - ALL_PROXY
-            - NO_PROXY
             - http_proxy
             - https_proxy
-            - all_proxy
-            - no_proxy
-            - SSL_CERT_FILE
-            - CURL_CA_BUNDLE
-            - REQUESTS_CA_BUNDLE
-            - NODE_EXTRA_CA_CERTS
   - type: com.docker.sandbox/network-policy@1
     config:
       runtime:
@@ -64,8 +39,6 @@ capabilities:
           - chatgpt.com:443
           - auth.openai.com:443
           # host.docker.internal is translated to localhost by the Sandbox proxy.
-          # Only Model Runner's loopback TCP API is exposed, not the whole host network.
-          - localhost:12434
           - pi.dev:443
           - github.com:443
           - api.github.com:443
@@ -78,6 +51,10 @@ capabilities:
           - registry.npmjs.org:443
           - pypi.org:443
           - files.pythonhosted.org:443
+          # Allow specific host services, not the whole host network.
+          - localhost:12434 # Docker Model Runner
+          - localhost:6006 # Speech recognition (yallmo-sherpa-onnx)
+          - yallmo.fabiopinheiro.com:443 # Portfolio backend: HTTPS and WSS
   - type: com.docker.sandbox/credential@1
     description: Host-managed ChatGPT subscription; no API-key fallback or token passthrough
     config:

@@ -234,6 +234,28 @@ final class WebAuthSuite extends FunSuite {
     }))
   }
 
+  test("authenticated initialization uses the same effective user map as HTTP login for administrator authority") {
+    run(ZIO.scoped(for {
+      backend <- TestServerApplication.make(config = AppConfig(users = users))
+      calls <- Ref.make(0)
+      control <- ServerRestartControl.make(calls.update(_ + 1))
+      effective = users.view.mapValues(_.copy(admin = true)).toMap
+      port <- new OrchestratorWSServer(backend, users = Some(effective), restart = Some(control)).start(0)
+      client <- OrchestratorWSClient.connect(
+        s"ws://127.0.0.1:$port/rpc",
+        userId = Some(UserId("Alice")),
+        password = Some("test-secret")
+      )
+      initialized <- client.capabilities
+      count <- calls.get
+    } yield {
+      assert(initialized.get.identity.admin)
+      assertEquals(initialized.get.identity.role, Role.Operator)
+      assert(initialized.get.methods.contains(ServerRestart.method))
+      assertEquals(count, 0)
+    }))
+  }
+
   test("HTTP logout revokes session restoration and closes an already upgraded socket") {
     run(ZIO.scoped(for {
       backend <- TestServerApplication.make(config = AppConfig(users = users))

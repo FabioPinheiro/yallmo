@@ -294,12 +294,16 @@ class BashHistoryTests(unittest.TestCase):
 
 class ZshLauncherTests(unittest.TestCase):
     def prepare_launcher(self, root, shell_path):
-        workspace = root / "workspace"
+        workspace = root / "checkout with spaces"
         workspace.mkdir()
+        native = root / "systemctl"
+        native.write_text('#!/bin/sh\nprintf "loaded\\n"\n')
+        native.chmod(0o755)
         script = root / "start.sh"
         script.write_text((ROOT / "kit-yallmo/start.sh").read_text()
-                          .replace("/home/agent/workspace", str(workspace))
-                          .replace("/bin/zsh", str(shell_path)))
+                          .replace("/bin/zsh", str(shell_path))
+                          .replace("/usr/local/libexec/yallmo-user-bus.sh", str(ROOT / "kit-yallmo/service/user-bus.sh"))
+                          .replace("/usr/bin/systemctl", str(native)))
         return script
 
     def test_selected_shell_receives_arguments_environment_and_working_directory(self):
@@ -309,12 +313,12 @@ class ZshLauncherTests(unittest.TestCase):
             shell.write_text('#!/bin/sh\nprintf "%s\\n" "$SHELL" "$PWD" "$@"\n')
             shell.chmod(0o755)
             script = self.prepare_launcher(root, shell)
-            env = dict(os.environ, YALLMO_SHELL=str(shell), YALLMO_AUTOSTART="0",
-                       SBX_CRED_OPENAI_MODE="oauth")
+            env = dict(os.environ, YALLMO_SHELL=str(shell),
+                       SBX_CRED_OPENAI_MODE="oauth", WORKSPACE_DIR=str(root / "checkout with spaces"))
             result = subprocess.run(["bash", str(script), "-i"], env=env,
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.splitlines(), [str(shell), str(root / "workspace"), "-i"])
+            self.assertEqual(result.stdout.splitlines(), [str(shell), str(root / "checkout with spaces"), "-i"])
 
     def test_uninstalled_or_unsupported_shell_fails_clearly(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -324,7 +328,8 @@ class ZshLauncherTests(unittest.TestCase):
             for selected, message in ((str(missing), "is not installed"),
                                       ("/tmp/untrusted-shell", "Unsupported YALLMO_SHELL")):
                 with self.subTest(selected=selected):
-                    env = dict(os.environ, YALLMO_SHELL=selected, YALLMO_AUTOSTART="0")
+                    env = dict(os.environ, YALLMO_SHELL=selected,
+                               WORKSPACE_DIR=str(root / "checkout with spaces"))
                     result = subprocess.run(["bash", str(script), "-i"], env=env,
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode, 1)

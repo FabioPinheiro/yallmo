@@ -1,0 +1,9 @@
+[Unit]
+Description=Private journal sockets
+DefaultDependencies=no
+[Socket]
+ListenDatagram=/run/systemd/journal/socket
+ListenStream=/run/systemd/journal/stdout
+SocketMode=0666
+PassCredentials=yes
+PassSecurity=yes

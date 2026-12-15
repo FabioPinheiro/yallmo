@@ -21,6 +21,22 @@ final class OrchestratorWSClientSuite extends FunSuite {
   import OrchestratorWSClientSuite.*
   private val blob = BlobId.from("00000000-0000-0000-0000-000000000001").fold(fail(_), identity)
 
+  test("restart submits exactly one typed empty request and decodes acceptance") {
+    val h = new Harness()
+    for {
+      _ <- h.initialize()
+      restarting = h.client.restartServer()
+      request <- h.awaitRequest(ServerRestart.method)
+      _ = assertEquals(request.params.toJson, "{}")
+      _ = h.reply(request, ServerRestart.Result(true))
+      result <- restarting
+    } yield {
+      assertEquals(result, ServerRestart.Result(true))
+      assertEquals(h.sent.count(_.method == ServerRestart.method), 1)
+      h.client.close()
+    }
+  }
+
   test("mount initialization gates queries and repeated connect reuses one socket") {
     val h = new Harness()
     val sessions = h.client.sessions()

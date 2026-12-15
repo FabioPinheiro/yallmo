@@ -42,7 +42,7 @@ class SandboxSetupTests(unittest.TestCase):
             mcp = json.loads((profile / "mcp.json").read_text())["mcpServers"]["playwright"]
             self.assertEqual(mcp["command"], "playwright-mcp")
             self.assertEqual(mcp["exposure"], "direct")
-            self.assertEqual(mcp["cwd"], "/home/agent/workspace")
+            self.assertNotIn("cwd", mcp)  # Pi's adapter defaults to the session directory.
             self.assertEqual(mcp["args"], ["--browser", "chromium", "--headless", "--isolated"])
             self.assertNotIn("directTools", mcp)
 
@@ -172,31 +172,73 @@ class SandboxLauncherTests(unittest.TestCase):
             self.assertEqual(failed.returncode, 1)
             self.assertIn("kit-pi/prepare.py", failed.stderr)
 
-    def test_workload_shell_needs_no_pi_profile_and_never_starts_a_second_service(self):
+    def check_workload_shell(self, shell):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            workspace = root / "workspace"
+            workspace = root / "checkout with spaces"
             workspace.mkdir()
+            calls = root / "calls"
+            native = root / "systemctl"
+            native.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$SERVICE_TEST_CALLS"\nprintf "loaded\\n"\n')
+            native.chmod(0o755)
             script = root / "start.sh"
             script.write_text((ROOT / "kit-yallmo/start.sh").read_text()
-                              .replace("/home/agent/workspace", str(workspace)))
-            binaries = root / "bin"
-            binaries.mkdir()
-            calls = root / "calls"
-            service = binaries / "yallmo-service"
-            service.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$SERVICE_TEST_CALLS"\nexit 3\n')
-            service.chmod(0o755)
-            env = dict(os.environ, PATH=str(binaries) + os.pathsep + os.environ["PATH"],
-                       SERVICE_TEST_CALLS=str(calls), YALLMO_SHELL="/bin/bash")
-            for autostart in ("0", "1"):
-                env["YALLMO_AUTOSTART"] = autostart
+                              .replace("/usr/local/libexec/yallmo-user-bus.sh", str(ROOT / "kit-yallmo/service/user-bus.sh"))
+                              .replace("/usr/bin/systemctl", str(native)))
+            env = dict(os.environ, SERVICE_TEST_CALLS=str(calls), YALLMO_SHELL=shell, WORKSPACE_DIR=str(workspace))
+            for legacy in ("0", "1"):
+                env["YALLMO_AUTOSTART"] = legacy
                 result = subprocess.run(["bash", str(script), "-c", 'printf "%s" "$PWD"'],
-                                        env=env, text=True, capture_output=True)
+                                        env=env, text=True, capture_output=True, timeout=10)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout, str(workspace))
-                self.assertEqual(calls.exists(), autostart == "1")
-            self.assertEqual(calls.read_text().splitlines(), ["status", "--wait"])
-            self.assertIn("yallmo-service logs --follow", result.stderr)
+            self.assertEqual(calls.read_text().splitlines(),
+                             ["--user show yallmo-dev.service --property=LoadState --value"] * 2)
+            self.assertIn("systemctl --user start yallmo-dev.service", result.stderr)
+
+    def test_bash_workload_shell_uses_checkout_without_starting_the_app(self):
+        self.check_workload_shell("/bin/bash")
+
+    @unittest.skipUnless(Path("/bin/zsh").is_file(), "Zsh runtime checked during the kit image build")
+    def test_zsh_workload_shell_uses_checkout_without_starting_the_app(self):
+        self.check_workload_shell("/bin/zsh")
+
+    def test_workload_shell_rejects_missing_or_unusable_workspace_before_bus_setup(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            file = root / "not a directory"
+            file.write_text("synthetic-workspace-sentinel\n")
+            for workspace in (None, "", str(root / "missing checkout"), str(file)):
+                with self.subTest(workspace=workspace):
+                    env = dict(os.environ, SBX_CRED_OPENAI_MODE="oauth")
+                    env.pop("WORKSPACE_DIR", None)
+                    if workspace is not None:
+                        env["WORKSPACE_DIR"] = workspace
+                    result = subprocess.run(["bash", str(ROOT / "kit-yallmo/start.sh"),
+                                             "-c", "echo shell-must-not-run"],
+                                            env=env, text=True, capture_output=True, timeout=10)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("WORKSPACE_DIR", result.stderr)
+                    self.assertIn("Missing" if not workspace else "Cannot enter SDK", result.stderr)
+                    self.assertNotIn("shell-must-not-run", result.stdout)
+                    self.assertNotIn("yallmo-user-bus", result.stderr)
+                    self.assertNotIn("Start Yallmo:", result.stderr)
+
+    @unittest.skipIf(os.geteuid() == 0, "Root can enter directories without search permission")
+    def test_workload_shell_rejects_inaccessible_checkout(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary) / "inaccessible checkout"
+            workspace.mkdir(mode=0o000)
+            try:
+                result = subprocess.run(["bash", str(ROOT / "kit-yallmo/start.sh"),
+                                         "-c", "echo shell-must-not-run"],
+                                        env=dict(os.environ, WORKSPACE_DIR=str(workspace)),
+                                        text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("Cannot enter SDK WORKSPACE_DIR", result.stderr)
+                self.assertNotIn("shell-must-not-run", result.stdout)
+            finally:
+                workspace.chmod(0o700)
 
 
 class SandboxToolchainTests(unittest.TestCase):
@@ -242,6 +284,9 @@ class SandboxToolchainTests(unittest.TestCase):
         self.assertNotIn("@earendil-works/pi-coding-agent", base + workload)
         self.assertNotRegex(base + pi, r"cs install[^\n]*(?:metals|bloop)")
         self.assertIn("cs install --dir /usr/share/coursier/bin --jvm system metals bloop", workload)
+        self.assertIn("WORKDIR /home/agent\n", workload)
+        self.assertNotIn("WORKDIR $", workload)
+        self.assertNotIn("/home/agent/workspace", workload)
         self.assertIn("@earendil-works/pi-coding-agent@${PI_VERSION}", pi)
         self.assertIn("pi-subagents@latest pi-ssh-remote@latest", pi)
         self.assertIn("FROM scratch", pi)
@@ -264,31 +309,39 @@ class SandboxConfigurationTests(unittest.TestCase):
     def test_background_service_is_a_sandbox_boot_hook_with_explicit_runtime_environment(self):
         environment = yaml.safe_load(ENVIRONMENT.read_text())
         kit = yaml.safe_load((ROOT / "kit-yallmo/kit.yaml").read_text())
-        self.assertIn(environment["env"]["YALLMO_AUTOSTART"], {"0", "1"})
-        self.assertEqual(environment["env"]["YALLMO_WORKSPACE"], "/home/agent/yallmo-workspace")
         long_running = next(cap for cap in kit["capabilities"]
                             if cap["type"] == "com.docker.sandbox/long-running@1")
         self.assertNotIn("config", long_running)
         lifecycle = next(cap for cap in kit["capabilities"]
                          if cap["type"] == "com.docker.sandbox/lifecycle@1")
         hook = lifecycle["config"]["startup"][0]
-        self.assertEqual(hook["command"], ["yallmo-service", "supervise"])
-        self.assertEqual(hook["user"], "agent")
+        self.assertEqual(hook["command"], ["/usr/bin/python3", "-I", "/opt/yallmo-service/boot.py"])
+        self.assertEqual(str(hook["user"]), "0")
         self.assertTrue(hook["background"])
-        self.assertTrue({"PATH", "JAVA_HOME", "YALLMO_AUTOSTART", "YALLMO_WORKSPACE",
-                         "HTTPS_PROXY", "HTTP_PROXY", "SSL_CERT_FILE"} <= set(hook["env"]))
+        self.assertTrue({"PATH", "WORKSPACE_DIR",
+                         "HTTPS_PROXY", "HTTP_PROXY"} <= set(hook["env"]))
+        self.assertNotIn("YALLMO_AUTOSTART", hook["env"])
+        self.assertNotIn("YALLMO_WORKSPACE", hook["env"])
+        self.assertNotIn("/home/agent/yallmo-workspace", (ROOT / "kit-yallmo/kit.yaml").read_text())
+        self.assertNotIn("YALLMO_AUTOSTART", (ROOT / "kit-yallmo/kit.dockerfile").read_text())
+        self.assertNotIn("GH_TOKEN", hook["env"])
+        self.assertNotIn("JAVA_TOOL_OPTIONS", hook["env"])
+        self.assertTrue(any(cap["type"] == "com.docker.sandbox/privileged@1" for cap in kit["capabilities"]))
         self.assertNotIn("OPENAI_API_KEY", hook["env"])
         self.assertNotIn("GITHUB_TOKEN", hook["env"])
 
-    def test_kits_compose_with_separate_private_profile_and_workspace_mounts(self):
+    def test_workload_does_not_require_an_extra_host_mount(self):
+        kit = yaml.safe_load((ROOT / "kit-yallmo/kit.yaml").read_text())
+        self.assertFalse(any(cap["type"] == "com.docker.sandbox/host-mount@1"
+                             for cap in kit["capabilities"]))
+
+    def test_kits_compose_with_sdk_checkout_and_only_profile_and_skills_mounts(self):
         environment = yaml.safe_load(ENVIRONMENT.read_text())
         self.assertEqual(environment["agent"], "kit-yallmo")
         self.assertEqual(environment["workspace"], ".")
         self.assertEqual((ENVIRONMENT.parent / environment["workspace"]).resolve(),
                          ROOT.parents[1].resolve())
         self.assertEqual(environment["mounts"], {
-            "/home/agent/workspace": "./docker/yallmo-sandbox/workspace",
-            "/home/agent/yallmo-workspace": "./docker/yallmo-sandbox/yallmo-workspace",
             "/home/agent/.pi": "./docker/yallmo-sandbox/pi",
             "/home/agent/.agents/skills": "./yallmo-storage/skills",
         })
@@ -309,10 +362,11 @@ class SandboxConfigurationTests(unittest.TestCase):
         self.assertIn({"sandbox": 8080, "host": 8080, "hostIP": "127.0.0.1"}, environment["ports"])
         sources = [kit["source"] for kit in environment["kits"]]
         docker_source = "./docker/yallmo-sandbox/kit-docker"
-        # Docker and Git are independently optional; preserve the existing kits'
-        # ordering while allowing the new Git mixin.
+        # Docker, Git and MCPFS remain independently optional; native systemd
+        # does not require the Docker engine mixin.
         self.assertEqual([source for source in sources
-                          if source not in {docker_source, "./docker/yallmo-sandbox/kit-git"}],
+                          if source not in {docker_source, "./docker/yallmo-sandbox/kit-git",
+                                            "./docker/yallmo-sandbox/kit-mcpfs"}],
                          ["./docker/yallmo-sandbox/kit-yallmo",
                           "./docker/yallmo-sandbox/kit-pi",
                           "./docker/yallmo-sandbox/kit-zsh"])

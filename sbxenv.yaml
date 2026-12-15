@@ -39,21 +39,15 @@ kits:
   - source: ./docker/yallmo-sandbox/kit-mcpfs
     args:
       image: docker.io/fmgp/yallmo:latest
-  # - source: ./docker/yallmo-sandbox/kit-git # this is optional
-  #   args:
-  #     image: docker.io/fmgp/yallmo:latest
 # Kit-declared mounts; host sources resolve relative to this file.
 # These fixed paths remain separate from the repository's host-path workspace.
 mounts:
   /home/agent/.agents/skills: ./yallmo-storage/skills # Shared skills between yallmo and pi.dev
-  /home/agent/workspace: ./docker/yallmo-sandbox/workspace
-  /home/agent/yallmo-workspace: ./docker/yallmo-sandbox/yallmo-workspace
   # A sandbox-specific copy, NOT the host's live ~/.pi.
   /home/agent/.pi: ./docker/yallmo-sandbox/pi
 
 env:
   YALLMO_WORKSPACE: /home/agent/yallmo-workspace
-  YALLMO_AUTOSTART: "0" # Set to "0" to keep Bash/Pi but start the service manually.
   YALLMO_SBX_OPENAI_ACCESS_TOKEN: oai-oat01-proxy-managed
   YALLMO_SBX_OPENAI_REFRESH_TOKEN: oai-ort01-proxy-managed
   YALLMO_SBX_HTTP_PROXY: "true"
@@ -71,13 +65,3 @@ sandboxOptions:
   skills: off
   pullPolicy: always
   writableEnvFiles: false
-
-lifecycle:
-  postCreate:
-   # Speech recognition service running on the host.
-    - name: Allow host port 6006 (yallmo-sherpa-onnx)
-      command: sbx policy allow network --sandbox "$SBX_SANDBOX_NAME" localhost:6006
-   # Portfolio backend: HTTPS authentication and WSS chat.
-    - name: Allow Yallmo portfolio backend
-      command: sbx policy allow network --sandbox "$SBX_SANDBOX_NAME" yallmo.fabiopinheiro.com:443
-

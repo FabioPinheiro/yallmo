@@ -106,6 +106,19 @@ final class ConfigFileSuite extends FunSuite {
     }
   }
 
+  test("per-user admin defaults false in existing config and true round-trips JSON and YAML") {
+    val hash = "pbkdf2-sha256$600000$yallmo$" + "0" * 64
+    val legacy = s"""{"users":{"Alice":{"secretHash":"$hash"}}}"""
+    val ordinary = User(UserId("Alice"), hash)
+    assertEquals(legacy.fromJson[Config].map(_.users(ordinary.id)), Right(ordinary))
+    val administrator = ordinary.copy(admin = true)
+    val config = Config(users = Map(administrator.id -> administrator))
+    assertEquals(config.toJson.fromJson[Config], Right(config))
+    val yaml = s"users: { Alice: { secretHash: '$hash', admin: true } }"
+    assertEquals(ConfigDocument.parse(Path.of("admin-users.yaml"), yaml).map(_.config), Right(config))
+    assert(ConfigDocument.parse(Path.of("admin-users.yaml"), yaml.replace("admin: true", "admin: 42")).isLeft)
+  }
+
   test("per-user defaultAgentId round-trips JSON/YAML and must name a configured chat recipient") {
     val hash = "pbkdf2-sha256$600000$yallmo$a55328c40930bb6b784148df64e01cbcfdf4ed8c893457a61b574322eb854b97"
     val user = User(UserId("fabio"), hash, Some(AgentId("sol")))

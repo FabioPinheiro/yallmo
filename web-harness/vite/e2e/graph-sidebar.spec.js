@@ -148,7 +148,33 @@ async function setup(page, deferredRead = null, initialMessages = [root, older, 
   return requests;
 }
 
+for (const width of [390, 1280]) {
+  test(`graph omits the redundant title bar at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await setup(page);
+    await expect(page.locator('.toolbar-context')).toBeHidden();
+    await expect(page.locator('.graph-page .graph-toolbar')).toHaveCount(0);
+    await openSettings(page);
+    await expect(settingsPanel(page).getByRole('combobox', { name: 'Branches', exact: true })).toBeVisible();
+    await closeSettings(page);
+    if (width > 700) {
+      await expect(page.locator('.toolbar')).toBeHidden();
+      const column = await page.locator('.main-column').boundingBox();
+      const content = await page.locator('.content-area').boundingBox();
+      expect(content.y).toBe(column.y);
+    } else {
+      await expect(page.locator('.sidebar-bar')).toBeVisible();
+      await openSettings(page);
+      await closeSettings(page);
+    }
+    await page.evaluate(() => { location.hash = '#/chat'; });
+    await expect(page.locator('.toolbar-context')).toBeVisible();
+    await expect(page.locator('.toolbar-context')).toContainText('Chat');
+  });
+}
+
 async function search(page, query) {
+  await openSettings(page);
   await page.getByRole('searchbox', { name: 'Search graph metadata (not message content)' }).fill(query);
   await page.locator('.graph-search-results button').first().click();
 }
@@ -716,8 +742,10 @@ for (const width of [1280, 390]) {
     await search(page, older.id);
     const info = page.locator('.graph-message-sidebar');
     await info.locator('#graph-composer').fill('keep graph reply');
+    await openSettings(page);
     await page.getByRole('combobox', { name: 'Branches', exact: true }).selectOption('all');
     await page.getByLabel('Live', { exact: true }).uncheck();
+    await closeSettings(page);
     const box = await page.locator('.graph-canvas').boundingBox();
     await page.evaluate(() => {
       window.originalGraphCanvas = document.querySelector('.graph-canvas');
@@ -751,10 +779,12 @@ for (const width of [320, 640, 1280]) {
     const header = page.locator('.toolbar-context');
     await expect(header).toHaveText('Chat (Main)');
     await expect(header).toHaveAttribute('title', 'Chat (Main)');
+    await openSettings(page);
     await page.locator('#rename-conversation').click();
     const longTitle = 'Planning a very long session name ' + 'x'.repeat(100);
     await page.getByRole('textbox', { name: 'Conversation title', exact: true }).fill(longTitle);
     await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await closeSettings(page);
     await expect(header).toHaveText(`Chat (${longTitle})`);
     await expect(header).toHaveAttribute('title', `Chat (${longTitle})`);
     if (width <= 700) {
@@ -771,5 +801,64 @@ for (const width of [320, 640, 1280]) {
     await page.locator('#new-conversation').click();
     await expect(header).toHaveText('Chat (New conversation)');
     expect(requests.filter(r => ['turn.submit', 'branches.submit'].includes(r.method))).toHaveLength(0);
+  });
+}
+
+for (const width of [390, 1280]) {
+  test(`Chat and Graph controls belong to the right panel at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await setup(page);
+    await search(page, 'Main');
+    await expect(page.locator('.graph-message-sidebar')).toHaveAttribute('aria-hidden', 'false');
+    await page.evaluate(() => { location.hash = '#/chat'; });
+    await expect(page.locator('.chat-main')).toBeVisible();
+    await expect(page.locator('.chat-main .chat-heading')).toHaveCount(0);
+    await openSettings(page);
+    const panel = settingsPanel(page);
+    await expect(panel.locator('.chat-heading')).toBeVisible();
+    await expect(panel.locator('#reload-history')).toBeVisible();
+    await expect(panel.locator('#settings-title')).toHaveText('Session:');
+    await expect(panel.locator('.settings-general-title')).toHaveText('Controls & settings');
+    const row = panel.locator('.conversation-session-actions');
+    await expect(row.locator('button:visible')).toHaveText(['Edit', 'Reload', 'Archive']);
+    const boxes = await row.locator('button:visible').evaluateAll(buttons => buttons.map(button => {
+      const box = button.getBoundingClientRect();
+      return { top: box.top, right: box.right };
+    }));
+    expect(new Set(boxes.map(box => box.top)).size).toBe(1);
+    expect(boxes.at(-1).right).toBeLessThanOrEqual((await row.boundingBox()).x + (await row.boundingBox()).width);
+    const title = await panel.locator('.conversation-title-display h2').boundingBox();
+    const separator = await panel.locator('.settings-page-separator').boundingBox();
+    const settings = await panel.locator('.settings-general-title').boundingBox();
+    expect(title.y + title.height).toBeLessThanOrEqual(boxes[0].top);
+    expect(separator.y).toBeGreaterThan(boxes[0].top);
+    expect(settings.y).toBeGreaterThan(separator.y);
+    await expect(page.locator('.graph-toolbar')).toHaveCount(0);
+    await page.locator('#rename-conversation').click();
+    await page.getByRole('textbox', { name: 'Conversation title', exact: true }).fill('Retained title draft');
+    await closeSettings(page);
+    await openSettings(page);
+    await expect(page.getByRole('textbox', { name: 'Conversation title', exact: true })).toHaveValue('Retained title draft');
+    await closeSettings(page);
+    for (let visit = 0; visit < 2; visit++) {
+      await page.evaluate(() => { location.hash = '#/graph'; });
+      await expect(page.locator('.graph-canvas')).toBeVisible();
+      await openSettings(page);
+      await expect(panel.locator('.graph-toolbar')).toHaveCount(1);
+      await expect(panel.locator('#settings-title')).toHaveText('Graph');
+      await expect(panel.locator('.settings-page-separator')).toBeVisible();
+      await expect(panel.locator('.settings-general-title')).toHaveText('Controls & settings');
+      await expect(page.locator('.chat-heading')).toHaveCount(0);
+      await expect(panel.getByRole('searchbox')).toBeVisible();
+      await expect(panel.getByRole('combobox', { name: 'Branches', exact: true })).toHaveValue('siblings');
+      await closeSettings(page);
+      await page.evaluate(() => { location.hash = '#/chat'; });
+      await expect(page.locator('.chat-main')).toBeVisible();
+      await expect(page.locator('.graph-toolbar')).toHaveCount(0);
+    }
+    if (width <= 700) {
+      await expect(page.locator('#open-settings > span').first()).toHaveText('⋮');
+      await expect(page.locator('#open-settings')).toHaveAccessibleName('Open controls and settings');
+    }
   });
 }

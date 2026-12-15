@@ -106,6 +106,7 @@ private[webharness] final class LiveVoiceControls(
     div(
       idAttr := "live-dictation-preview",
       cls := "live-voice-preview-panel",
+      hidden <-- state.map(!_.previewVisible),
       role := "region",
       aria.label := "Live dictation preview",
       p(

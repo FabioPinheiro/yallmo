@@ -13,12 +13,14 @@ private[webharness] object ConversationTitleEditor {
       blocked: Boolean
   )
 
+  /** Extra session actions share a compact row with the text Edit button; inspectors retain the inline pencil. */
   def apply(
       model: ConversationTitleModel,
       target: Signal[Option[ConversationTitleTarget]],
       blocked: Signal[Boolean] = Val(false),
       headingPrefix: String = "Conversation: ",
-      emptyTitle: String = "New conversation"
+      emptyTitle: String = "New conversation",
+      actions: Seq[HtmlElement] = Nil
   ): HtmlElement = {
     val state = target.combineWith(model.drafts.signal, model.enabled.signal, blocked).map {
       case (selected, drafts, enabled, blocked) =>
@@ -41,10 +43,10 @@ private[webharness] object ConversationTitleEditor {
     val editButton = button(
       typ := "button",
       idAttr := "rename-conversation",
-      cls := "conversation-title-edit",
+      cls := (if actions.isEmpty then "conversation-title-edit" else "conversation-title-edit-text"),
       aria.label := "Edit conversation title",
       title := "Edit conversation title",
-      span(aria.hidden := true, "✎"),
+      if actions.isEmpty then span(aria.hidden := true, "✎") else span("Edit"),
       hidden <-- state.map(s => !s.enabled || s.target.isEmpty),
       disabled <-- state.map(_.blocked),
       onClick --> (_ => withTarget(model.begin))
@@ -69,14 +71,22 @@ private[webharness] object ConversationTitleEditor {
         }
       },
       div(
-        cls := "conversation-title-display",
+        cls := (if actions.isEmpty then "conversation-title-display" else "conversation-title-display has-actions"),
         hidden <-- draft.map(_.nonEmpty),
         h2(
           child.text <-- target.map(
             _.fold(emptyTitle)(t => headingPrefix + t.title.map(_.trim).filter(_.nonEmpty).getOrElse(t.id.value))
           )
         ),
-        editButton
+        if actions.isEmpty then editButton
+        else
+          div(
+            cls := "conversation-session-actions",
+            role := "group",
+            aria.label := "Session actions",
+            editButton,
+            actions
+          )
       ),
       form(
         cls := "conversation-title-form",

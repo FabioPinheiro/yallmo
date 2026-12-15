@@ -25,6 +25,9 @@ private[webharness] final case class LiveVoiceState(
   def busy: Boolean = phase != LiveVoicePhase.Idle && phase != LiveVoicePhase.Failed
   def finalizedText: String = finals.map(_._2).filter(_.nonEmpty).mkString(" ")
   def preview: String = (finals.map(_._2) ++ partial.map(_._2)).filter(_.nonEmpty).mkString(" ")
+
+  /** Idle, empty previews take no sidebar space; active capture and recovery content stay visible. */
+  def previewVisible: Boolean = busy || phase == LiveVoicePhase.Failed || preview.nonEmpty || error.nonEmpty
 }
 
 /** Live preview is transient. Only a successful terminal event uses ChatModel's originating-draft insertion rules. */

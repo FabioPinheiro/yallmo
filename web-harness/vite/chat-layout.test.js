@@ -83,3 +83,69 @@ test("debug inference uses compact inline label/value pairs like identity", () =
     dom.window.close();
   }
 });
+
+test("routed page controls stack in the settings panel without a top-bar border", () => {
+  const dom = new JSDOM(`<!doctype html><style>${stylesheet}</style>
+    <aside class="settings-host"><div class="settings-drawer">
+      <div class="settings-page-controls">
+        <div class="conversation-header chat-heading"><div class="conversation-title"></div><button>Reload history</button></div>
+        <div class="conversation-header graph-toolbar"><div class="graph-search"><input type="search"><ul class="graph-search-results"></ul></div>
+          <div class="graph-filters"><label class="graph-filter"><select></select></label></div>
+        </div>
+      </div>
+    </div></aside>`);
+  try {
+    const style = selector => dom.window.getComputedStyle(dom.window.document.querySelector(selector));
+    for (const selector of [".chat-heading", ".graph-toolbar"]) {
+      assert.equal(style(selector).flexDirection, "column");
+      assert.equal(style(selector).alignItems, "stretch");
+      assert.equal(style(selector).borderBottomWidth, "0px");
+    }
+    assert.equal(style(".graph-filter").flexDirection, "column");
+    assert.equal(style(".graph-search").width, "100%");
+    assert.equal(style(".graph-search-results").position, "static");
+    assert.equal(style("button").minBlockSize, "44px");
+  } finally {
+    dom.window.close();
+  }
+});
+
+test("session name sits above a single action row, followed by the settings separator", () => {
+  const dom = new JSDOM(`<!doctype html><style>${stylesheet}</style>
+    <div class="settings-page-controls"><div class="conversation-title-display has-actions">
+      <h2>Session name</h2><div class="conversation-session-actions">
+        <button>Edit</button><button>Reload</button><span class="conversation-archive"><button>Archive</button></span>
+      </div>
+    </div></div><hr class="settings-page-separator"><h2 class="settings-general-title">Controls &amp; settings</h2>`);
+  try {
+    const style = selector => dom.window.getComputedStyle(dom.window.document.querySelector(selector));
+    assert.equal(style(".conversation-title-display").flexDirection, "column");
+    assert.equal(style(".conversation-session-actions").display, "flex");
+    assert.equal(style(".conversation-session-actions").flexWrap, "nowrap");
+    assert.equal(style(".conversation-session-actions").overflowX, "auto");
+    assert.equal(style("button").whiteSpace, "nowrap");
+    assert.equal(style("button").minBlockSize, "44px");
+    assert.match(style(".settings-page-separator").borderBlockStart, /^1px solid /);
+  } finally {
+    dom.window.close();
+  }
+});
+
+test("shared settings actions have no internal section borders and account keeps username casing", () => {
+  const dom = new JSDOM(`<!doctype html><style>${stylesheet}</style>
+    <section class="settings-section settings-actions"><span>Connected</span><button>Reconnect</button>
+      <div class="server-restart"><button>Rebuild &amp; restart</button></div><button>DEBUG</button><button>Commands</button>
+    </section><section class="settings-section"><h2>Account <span class="username">TestUser</span></h2></section>`);
+  try {
+    const style = selector => dom.window.getComputedStyle(dom.window.document.querySelector(selector));
+    assert.equal(style(".settings-actions").display, "grid");
+    assert.equal(style(".server-restart").display, "grid");
+    assert.equal(style(".server-restart").borderTopStyle, "none");
+    assert.equal(parseFloat(style(".server-restart").paddingTop), 0);
+    assert.equal(style(".server-restart > button").inlineSize, "100%");
+    assert.equal(style(".username").textTransform, "none");
+    assert.equal(style(".username").overflowWrap, "anywhere");
+  } finally {
+    dom.window.close();
+  }
+});

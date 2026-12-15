@@ -125,7 +125,7 @@ test('unsupported microphone leaves its settings accessible but cannot start cap
   await keyboard(page);
   await expect(page.locator('#live-dictation')).toBeDisabled();
   await openSettings(page);
-  await expect(preview(page)).toBeVisible();
+  await expect(preview(page)).toBeHidden();
   await expect(page.locator('#live-dictation-settings')).toBeDisabled();
   expect(requests.filter(request => request.method === 'audio.start')).toHaveLength(0);
 });
@@ -258,3 +258,17 @@ test('long view names wrap within the merged header without covering actions', a
   expect(settings.x + settings.width).toBeLessThanOrEqual(320);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
+
+for (const width of [390, 1200]) {
+  test(`unused live preview is hidden and cancel restores the empty state at ${width}px`, async ({ page }) => {
+    await setup(page, { width });
+    await openSettings(page);
+    await expect(page.locator('#live-dictation-preview')).toBeHidden();
+    await expect(page.getByLabel('Live dictation language', { exact: true })).toBeVisible();
+    await page.locator('#live-dictation-settings').click();
+    await expect(preview(page)).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel live dictation', exact: true }).click();
+    await expect(page.locator('#live-dictation-preview')).toBeHidden();
+    await expect(page.locator('#live-dictation-preview')).toHaveCount(1);
+  });
+}

@@ -53,7 +53,9 @@ private[webharness] object ConversationGraphView {
         liveChanged: js.Function1[Boolean, Unit],
         messageSelected: js.Function1[js.UndefOr[String], Unit],
         inspectSession: js.Function2[String, dom.Element, js.Function0[Unit]],
-        mountReply: js.Function1[dom.Element, js.Function0[Unit]]
+        mountReply: js.Function1[dom.Element, js.Function0[Unit]],
+        controlsHost: dom.Element,
+        searchSelected: js.Function0[Unit]
     ): GraphHandle = js.native
   }
 
@@ -83,7 +85,9 @@ private[webharness] object ConversationGraphView {
       titleUpdates: EventStream[SessionState],
       editTitle: EventStream[Unit],
       ownAuthors: Signal[List[String]],
-      getMessage: MessageId => Future[MessageSnapshot]
+      getMessage: MessageId => Future[MessageSnapshot],
+      controlsHost: dom.Element,
+      searchSelected: () => Unit
   ): HtmlElement = {
     var ready = false
     var visible = !dom.document.hidden
@@ -260,7 +264,9 @@ private[webharness] object ConversationGraphView {
                   )
                 )
                 () => root.unmount()
-              }
+              },
+              controlsHost,
+              () => searchSelected()
             )
           )
           graph.foreach(_.setOwnAuthors(ownAuthorIds))

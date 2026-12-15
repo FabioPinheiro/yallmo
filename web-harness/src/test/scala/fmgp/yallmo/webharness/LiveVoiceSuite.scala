@@ -13,6 +13,18 @@ import zio.json.*
 
 final class LiveVoiceSuite extends FunSuite {
   import OrchestratorWSClientSuite.Harness
+
+  test("preview is hidden only when idle and empty, never during capture or recovery") {
+    assert(!LiveVoiceState().previewVisible)
+    LiveVoicePhase.values.filter(_ != LiveVoicePhase.Idle).foreach { phase =>
+      assert(LiveVoiceState(phase = phase).previewVisible, phase.toString)
+    }
+    val segment = AudioSegmentId.fresh()
+    assert(LiveVoiceState(finals = Vector(segment -> "Retained transcript")).previewVisible)
+    assert(LiveVoiceState(partial = Some(segment -> "Partial transcript")).previewVisible)
+    assert(LiveVoiceState(error = Some("Recording failed")).previewVisible)
+    assert(!LiveVoiceState(finals = Vector(segment -> "")).previewVisible)
+  }
   private val transcribers = Chunk(
     StreamingTranscriberSettings(AgentId("test-streaming"), AudioLanguage.English, false)
   )

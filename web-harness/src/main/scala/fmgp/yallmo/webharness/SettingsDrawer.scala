@@ -139,7 +139,7 @@ private[webharness] final class SettingsDrawer(open: Var[Boolean], closeNavigati
     aria.controls := "settings-drawer",
     aria.expanded <-- open.signal,
     title := "Controls & settings",
-    span(aria.hidden := true, "⚙"),
+    span(aria.hidden := true, "⋮"),
     span(cls := "settings-trigger-label", "Settings"),
     onClick --> { event =>
       event.currentTarget.asInstanceOf[dom.HTMLElement].focus(new dom.FocusOptions { preventScroll = true })
@@ -147,15 +147,23 @@ private[webharness] final class SettingsDrawer(open: Var[Boolean], closeNavigati
     }
   )
 
-  def view(content: Seq[HtmlElement]): HtmlElement = asideTag(
-    cls := "settings-host",
-    aria.label := "Controls & settings",
-    panel.amend(
-      MobileViewport.watch(panel, List(panel))(_ => ()),
-      div(cls := "settings-heading", h1(idAttr := "settings-title", "Controls & settings"), closeButton),
-      content
+  def view(content: Seq[HtmlElement], pageTitle: Signal[Option[String]], pageControls: HtmlElement): HtmlElement =
+    asideTag(
+      cls := "settings-host",
+      aria.label := "Controls & settings",
+      panel.amend(
+        MobileViewport.watch(panel, List(panel))(_ => ()),
+        div(
+          cls := "settings-heading",
+          h1(idAttr := "settings-title", child.text <-- pageTitle.map(_.getOrElse("Controls & settings"))),
+          closeButton
+        ),
+        pageControls,
+        hr(cls := "settings-page-separator", hidden <-- pageTitle.map(_.isEmpty)),
+        h2(cls := "settings-general-title", hidden <-- pageTitle.map(_.isEmpty), "Controls & settings"),
+        content
+      )
     )
-  )
 }
 
 @js.native

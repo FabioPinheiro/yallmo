@@ -92,7 +92,7 @@ function graphStyle(window, host) {
   ];
 }
 
-export function createConversationGraph(host, inspect, selected = () => {}, liveChanged = () => {}, messageSelected = () => {}, inspectSession = null, mountReply = () => () => {}) {
+export function createConversationGraph(host, inspect, selected = () => {}, liveChanged = () => {}, messageSelected = () => {}, inspectSession = null, mountReply = () => () => {}, controlsHost = null, searchSelected = () => {}) {
   const document = host.ownerDocument, window = document.defaultView;
   const model = new ConversationGraphModel();
   const root = element(document, "div", "conversation-graph");
@@ -107,8 +107,11 @@ export function createConversationGraph(host, inspect, selected = () => {}, live
   empty.hidden = true;
   const search = new GraphSearch(document, query => model.search(query), id => {
     navigateMessageNode(id);
+    searchSelected();
   }, liveChanged);
-  root.append(search.root, empty, stage);
+  if (controlsHost) controlsHost.append(search.root);
+  else root.append(search.root);
+  root.append(empty, stage);
   host.append(root);
   const cy = cytoscape({ container: canvas, elements: [], layout: { name: "preset" }, style: graphStyle(window, host),
     minZoom: .08, maxZoom: 3, wheelSensitivity: .2, autoungrabify: true });
@@ -253,6 +256,7 @@ export function createConversationGraph(host, inspect, selected = () => {}, live
       theme.disconnect();
       sidebar.destroy();
       cy.destroy();
+      search.root.remove();
       root.remove();
     }
   };

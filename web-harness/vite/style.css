@@ -303,6 +303,11 @@ code { display: block; overflow-wrap: anywhere; margin-top: .5rem; }
 .sidebar-bar, .sidebar-floating-toggle, .sidebar-close { display: none; }
 .main-column { grid-column: 2; grid-row: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .toolbar { position: relative; z-index: 8; display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; padding: .5rem 1rem; background: var(--surface); border-bottom: 1px solid var(--border); }
+/* Graph starts at its own controls; retain the shared navigation/settings row on phones. */
+.toolbar-graph .toolbar-context { display: none; }
+@media (min-width: 701px) {
+  .toolbar-graph { display: none; }
+}
 .toolbar input, .toolbar select, .toolbar button { padding: .4rem .6rem; font-size: .85rem; }
 .username { width: 7rem; }
 .connection-status { color: var(--success); font-size: .8rem; overflow-wrap: anywhere; }
@@ -587,3 +592,28 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
 .server-restart-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .75rem; }
 .server-restart-actions button { min-block-size: 44px; }
 .server-restart p { overflow-wrap: anywhere; }
+
+/* Routed Chat/Graph controls share the right panel, including its mobile drawer. */
+.settings-page-controls:empty { display: none; }
+.settings-page-controls .conversation-header { padding: 0 0 1rem; border-bottom: 0; align-items: stretch; flex-direction: column; }
+.settings-page-controls .chat-heading .conversation-title { flex-basis: auto; }
+.settings-page-controls .conversation-title-display { flex-wrap: wrap; }
+.settings-page-controls .conversation-title-display h2 { overflow-wrap: anywhere; }
+.settings-page-controls .graph-filters, .settings-page-controls .graph-filter { flex-direction: column; align-items: stretch; }
+.settings-page-controls .graph-search, .settings-page-controls .graph-filter select { width: 100%; }
+.settings-page-controls .graph-search-results { position: static; max-height: 16rem; }
+.settings-page-controls button, .settings-page-controls select, .settings-page-controls input { min-block-size: 44px; }
+
+.settings-page-controls .conversation-title-display.has-actions { flex-direction: column; align-items: stretch; }
+.settings-page-controls .conversation-session-actions { display: flex; align-items: flex-start; gap: .35rem; flex-wrap: nowrap; overflow-x: auto; }
+.settings-page-controls .conversation-session-actions > * { flex: 0 0 auto; }
+.settings-page-controls .conversation-session-actions button { padding-inline: .4rem; white-space: nowrap; }
+.settings-page-controls .conversation-session-actions .conversation-archive { flex: 1 1 auto; min-inline-size: 0; }
+.settings-page-controls .conversation-session-actions .conversation-archive .error { white-space: normal; overflow-wrap: anywhere; }
+.settings-page-separator { margin: 0 0 1rem; border: 0; border-block-start: 1px solid var(--border); }
+.settings-general-title { margin: 0 0 .75rem; font-size: 1.15rem; overflow-wrap: anywhere; }
+
+/* Connection, restart and interface actions form one uninterrupted button stack. */
+.settings-actions .server-restart { display: grid; gap: .8rem; min-inline-size: 0; }
+.settings-actions .server-restart > button { inline-size: 100%; }
+.settings-section h2 .username { text-transform: none; letter-spacing: normal; }

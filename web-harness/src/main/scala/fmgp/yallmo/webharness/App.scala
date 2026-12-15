@@ -257,6 +257,8 @@ object App {
       dom.window.location.hash = ViewRoute.Chat.href
       sidebarOpen.set(false)
     }
+    // The bridge owns only this empty slot; routed controls never move an existing managed node.
+    val graphControls = div()
     val graphSession = Var(Option.empty[String])
     val graphNavigation = new EventBus[String]
     val graphTitleEditing = new EventBus[Unit]
@@ -335,9 +337,13 @@ object App {
               openChat()
               val _ = dom.window.requestAnimationFrame { _ =>
                 if mounted && ViewRoute.parse(dom.window.location.hash) == ViewRoute.Chat then
-                  if chat.state.now().current.snapshot.exists(s => titles.drafts.now().contains(s.id)) then
-                    focus("#conversation-title-input")
-                  else activate("#rename-conversation")
+                  settings.show()
+                  val _ = dom.window.requestAnimationFrame { _ =>
+                    if mounted && route.now() == ViewRoute.Chat then
+                      if chat.state.now().current.snapshot.exists(s => titles.drafts.now().contains(s.id)) then
+                        focus("#conversation-title-input")
+                      else activate("#rename-conversation")
+                  }
               }
             }
           }
@@ -413,8 +419,7 @@ object App {
           liveControls.view(),
           sectionTag(cls := "settings-section", h2("Playback"), speech.autoReadButton()),
           sectionTag(
-            cls := "settings-section",
-            h2("Connection"),
+            cls := "settings-section settings-actions",
             span(
               cls := "connection-status",
               role := "status",
@@ -442,12 +447,8 @@ object App {
                   ) || state.voiceBusy || scalaState.pending || providerState.busy || branchPending
                 },
               onClick --> (_ => connect())
-            )
-          ),
-          restartView.controls,
-          sectionTag(
-            cls := "settings-section",
-            h2("Interface"),
+            ),
+            restartView.controls,
             button(
               typ := "button",
               cls := "debug-toggle",
@@ -459,10 +460,22 @@ object App {
           ),
           sectionTag(
             cls := "settings-section",
-            h2("Account"),
-            span(cls := "username", idAttr := "username", tabIndex := 0, s"Signed in as $username"),
+            h2("Account ", span(cls := "username", idAttr := "username", tabIndex := 0, username)),
             button(typ := "button", "Log out", onClick --> (_ => { close(); logout() }))
           )
+        ),
+        pageTitle = route.signal.map {
+          case ViewRoute.Chat  => Some("Session:")
+          case ViewRoute.Graph => Some("Graph")
+          case _               => None
+        },
+        pageControls = div(
+          cls := "settings-page-controls",
+          child <-- route.signal.distinct.map {
+            case ViewRoute.Chat  => ChatView.controls(chat, titles, archives)
+            case ViewRoute.Graph => graphControls
+            case _               => emptyNode
+          }
         )
       ),
       ApplicationSidebar(
@@ -489,7 +502,7 @@ object App {
       div(
         cls := "main-column",
         div(
-          cls := "toolbar",
+          cls <-- route.signal.map(view => if view == ViewRoute.Graph then "toolbar toolbar-graph" else "toolbar"),
           span(
             cls := "toolbar-context",
             title <-- route.signal
@@ -525,8 +538,6 @@ object App {
                   client,
                   speech,
                   voice,
-                  titles,
-                  archives,
                   liveVoice,
                   liveDictationStarts.events,
                   getMessage
@@ -560,7 +571,9 @@ object App {
                   titleUpdates.events,
                   graphTitleEditing.events,
                   ownAuthors.signal,
-                  getMessage
+                  getMessage,
+                  graphControls.ref,
+                  () => settings.close()
                 )
               case ViewRoute.Agents =>
                 listPage(

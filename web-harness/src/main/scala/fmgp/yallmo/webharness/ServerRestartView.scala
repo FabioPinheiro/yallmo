@@ -7,12 +7,11 @@ import org.scalajs.dom
 private[webharness] final class ServerRestartView(model: ServerRestartModel) {
   import ServerRestartPhase.*
 
-  val controls: HtmlElement = sectionTag(
-    cls := "settings-section server-restart",
+  val controls: HtmlElement = div(
+    cls := "server-restart",
     hidden <-- model.available.signal
       .combineWith(model.phase.signal)
       .map((available, phase) => !available && phase == Idle),
-    h2("Development"),
     button(
       typ := "button",
       idAttr := "server-restart",

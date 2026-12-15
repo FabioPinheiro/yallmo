@@ -12,7 +12,7 @@ test('desktop settings is always visible beside the page without modality or dis
   await expect(page.locator('#open-settings')).toBeHidden();
   await expect(page.locator('.settings-close')).toBeHidden();
   await expect(settingsPanel(page).getByRole('heading', { level: 2 })).toHaveText([
-    'Agent', 'Live dictation', 'Playback', 'Connection', 'Interface', 'Account',
+    'New conversation', 'Controls & settings', 'Agent', 'Live dictation', 'Playback', 'Account test',
   ]);
   const box = await settingsPanel(page).boundingBox();
   const main = await page.locator('.main-column').boundingBox();
@@ -175,4 +175,19 @@ test('recording survives desktop/mobile layout switches with the same controls a
   await page.locator('#live-dictation-settings').click();
   await expect(page.locator('#chat-composer')).toHaveValue(/retained draft.*synthetic live transcript/);
   await expect(page.locator('#live-dictation-preview')).toContainText('synthetic live transcript');
+});
+
+test('connection and interface actions share one stack and account includes the username', async ({ page }) => {
+  await setup(page, { width: 1200, height: 800 });
+  const panel = settingsPanel(page);
+  for (const name of ['Connection', 'Development', 'Interface']) {
+    await expect(panel.getByRole('heading', { name, exact: true })).toHaveCount(0);
+  }
+  await expect(panel.locator('.settings-actions > button')).toHaveText([
+    'Reconnect', 'DEBUG', 'NORMAL · ?: commands',
+  ]);
+  await expect(panel.locator('.settings-actions .settings-section')).toHaveCount(0);
+  await expect(panel.getByRole('heading', { name: 'Account test', exact: true })).toBeVisible();
+  await expect(panel.locator('#username')).toHaveText('test');
+  await expect(panel).not.toContainText('Signed in as');
 });

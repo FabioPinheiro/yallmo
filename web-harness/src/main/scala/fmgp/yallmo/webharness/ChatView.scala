@@ -268,14 +268,44 @@ private[webharness] object ChatView {
     )
   }
 
+  /** Page controls live in the shared right-hand panel, independently of the transcript. */
+  def controls(model: ChatModel, titles: ConversationTitleModel, archives: ConversationArchiveModel): HtmlElement = {
+    val state = model.state.signal
+    div(
+      cls := "conversation-header chat-heading",
+      ConversationTitleEditor(
+        titles,
+        state.map(s =>
+          Option.when(s.active.nonEmpty && !s.current.creating) {
+            val summary = s.sessions.find(_.id.value == s.active)
+            val info = s.current.snapshot.flatMap(_.info).orElse(summary.flatMap(_.info))
+            val meta = s.current.snapshot.flatMap(_.meta).orElse(summary.flatMap(_.meta))
+            ConversationTitleTarget(SessionId.unsafe(s.active), info.flatMap(_.title), meta.fold(0L)(_.revision))
+          }
+        ),
+        state.map(s => s.current.loading || s.voiceBusy || s.current.snapshot.isEmpty),
+        headingPrefix = "",
+        actions = Seq(
+          button(
+            typ := "button",
+            "Reload",
+            aria.label := "Reload history",
+            idAttr := "reload-history",
+            disabled <-- state.map(_.currentPending.nonEmpty),
+            onClick --> (_ => model.reload())
+          ),
+          ConversationArchiveControl(model, archives)
+        )
+      )
+    )
+  }
+
   /** Routed transcript and composer; `client` is reused by persisted-message attachment download controls. */
   def apply(
       model: ChatModel,
       client: OrchestratorWSClient,
       speech: MessageSpeech,
       voice: VoiceModel,
-      titles: ConversationTitleModel,
-      archives: ConversationArchiveModel,
       liveVoice: LiveVoiceModel,
       liveStarts: EventStream[Unit],
       getMessage: fmgp.yallmo.model.MessageId => scala.concurrent.Future[
@@ -341,29 +371,6 @@ private[webharness] object ChatView {
           }
         }
       },
-      div(
-        cls := "conversation-header chat-heading",
-        ConversationTitleEditor(
-          titles,
-          state.map(s =>
-            Option.when(s.active.nonEmpty && !s.current.creating) {
-              val summary = s.sessions.find(_.id.value == s.active)
-              val info = s.current.snapshot.flatMap(_.info).orElse(summary.flatMap(_.info))
-              val meta = s.current.snapshot.flatMap(_.meta).orElse(summary.flatMap(_.meta))
-              ConversationTitleTarget(SessionId.unsafe(s.active), info.flatMap(_.title), meta.fold(0L)(_.revision))
-            }
-          ),
-          state.map(s => s.current.loading || s.voiceBusy || s.current.snapshot.isEmpty)
-        ),
-        button(
-          typ := "button",
-          "Reload history",
-          idAttr := "reload-history",
-          disabled <-- state.map(_.currentPending.nonEmpty),
-          onClick --> (_ => model.reload())
-        ),
-        ConversationArchiveControl(model, archives)
-      ),
       div(
         cls := "chat-history",
         role := "log",

@@ -24,7 +24,7 @@ TODO FIXME make it look Like a folder structure
 - **Left sidebar:** views and conversations.
 - **Desktop (>700px):** navigation stays left, content in the middle, settings always open on the right; sidebars scroll independently.
 - **Phone (≤700px):** tap the whole YALLMO bar to open navigation; the whole drawer scrolls.
-- **Phone top row:** YALLMO on the left, `Title (<session name>)` centered, microphone and Settings gear on the right; no second toolbar row.
+- **Phone top row:** YALLMO on the left, `Title (<session name>)` centered, microphone and Settings three-dot button (`⋮`) on the right; no second toolbar row.
 - Tap the YALLMO area to open navigation; microphone/settings act independently. Desktop keeps its sidebars.
 - **Floating controls:** only after the YALLMO top bar scrolls fully out of view; menu at top left, microphone and settings at top right, above the keyboard.
 - Return to the top: all floating controls disappear together; use the normal top-bar controls. Keyboard resizing alone does not show them.
@@ -39,17 +39,19 @@ Phone:   [ YALLMO ] [ Chat (<session name>) ] [ Microphone / Settings ]
 
 #### Controls & settings — right-hand drawer
 
-- **Desktop:** always open beside the content; no gear, close button, backdrop, or blocked page.
-- **Phone:** closed by default; Settings gear opens a right overlay, up to 360px / 90% of the screen, above the keyboard.
+- **Desktop:** always open beside the content; no opener, close button, backdrop, or blocked page.
+- **Phone:** closed by default; Settings three-dot button (`⋮`) opens a right overlay, up to 360px / 90% of the screen, above the keyboard.
 - **Sections, top to bottom:**
+  - **Session:** on Chat, the session name followed by a single **Edit · Reload · Archive/Unarchive** action row. On Graph the heading is **Graph**, followed by metadata search, Branches, Author, Reorganize and Live. These no longer occupy a row above the content. The graph information sidebar stays separate.
+  - A horizontal separator followed by **Controls & settings** introduces the existing controls below. Other pages show only **Controls & settings**, without an empty page section or separator.
   - **Agent:** chat-agent picker.
   - **Live dictation:** start/stop, language, transcription agent, preview, cancel; Chat only when available.
   - **Playback:** read replies aloud.
-  - **Connection:** status and Reconnect.
-  - **Development (authenticated administrator plus detected Linux user-unit support only):** Rebuild & restart, with native modal confirmation, one-shot RPC submission and bounded read-only readiness checks. All active work is interrupted; returning to the site requires sign-in. `initialize.identity.admin` and advertised `server.restart` are both required; admin alone does not establish host support. Users default to `admin: false`; configure `users.<name>.admin: true` in the private server config to grant authority. Manual/non-systemd/non-Linux hosts run normally with no control.
-  - **Interface:** DEBUG and commands/keyboard shortcuts.
-  - **Account:** signed-in user and Log out.
+  - **Shared action stack (no Connection, Development or Interface headings or internal separators):** connection status, Reconnect, optional Rebuild & restart, DEBUG and commands/keyboard shortcuts.
+    - **Rebuild & restart (authenticated administrator plus detected Linux user-unit support only):** with native modal confirmation, one-shot RPC submission and bounded read-only readiness checks. All active work is interrupted; returning to the site requires sign-in. `initialize.identity.admin` and advertised `server.restart` are both required; admin alone does not establish host support. Users default to `admin: false`; configure `users.<name>.admin: true` in the private server config to grant authority. Manual/non-systemd/non-Linux hosts run normally with no control.
+  - **Account <username>:** username appears in the heading (no “Signed in as” line), followed by Log out.
 - The whole drawer scrolls, including the preview; changes apply immediately.
+- The live-dictation preview is hidden when idle and empty. It appears during capture/finalization or when retained transcript text or a failure needs review; hiding it never clears text or stops capture.
 - **Close on phones:** tap outside, Escape, or ✕; focus returns to the opener.
 - Closing preserves recording, preview, draft, and Graph selection/details.
 - Quick microphone and settings control the same recording; agent selection is inside settings, not a floating icon.
@@ -81,16 +83,13 @@ Phone:   [ YALLMO ] [ Chat (<session name>) ] [ Microphone / Settings ]
 │ PLAYBACK                         │
 │ [ Read replies aloud: Off      ] │
 ├──────────────────────────────────┤
-│ CONNECTION                       │
 │ ● Connected                      │
 │ [ Reconnect                    ] │
-├──────────────────────────────────┤
-│ INTERFACE                        │
+│ [ Rebuild & restart (if enabled)] │
 │ [ DEBUG: Off                   ] │
 │ [ Commands & shortcuts         ] │
 ├──────────────────────────────────┤
-│ ACCOUNT                          │
-│ Signed in as Fábio               │
+│ ACCOUNT Fábio                    │
 │ [ Log out                      ] │
 └──────────────────────────────────┘
 ```
@@ -102,11 +101,11 @@ Phone:   [ YALLMO ] [ Chat (<session name>) ] [ Microphone / Settings ]
 
 ### Page #chat
 
-...
+The transcript and composer fill the content area. A **Session:** heading, session name and single-row **Edit · Reload · Archive/Unarchive** actions are at the top of the right-hand panel, above a horizontal separator and the **Controls & settings** heading (the three-dot drawer on phones), not above the transcript. Closing and reopening the drawer preserves title drafts. The rename keyboard command opens the drawer when necessary.
 
 ### Page `#/graph` — layout draft
 
-The page has two different sidebars:
+In addition to the shared rightmost Controls & settings panel, the graph has two navigation/detail panes:
 
 - **Application sidebar, on the left:** shared navigation and conversation/session list.
 - **Information sidebar, on the right:** details and reply controls for the selected graph node. Have two format:
@@ -117,14 +116,11 @@ The page has two different sidebars:
 
 ```text
 +----------------------+---------------------------------------------------------------+
-| Application sidebar  | Current view / quick microphone                               |
-|                      | Settings stays in a separate rightmost desktop column         |
-| Views                +---------------------------------------------------------------+
-| - Chat               | Search... | Branches [Current + fork v] | Reorganize | Live   |
-|                      +---------------------------------+-----------------------------+
-| - Conversation graph |                                 | Message information [Focus] |
-| - Other views        |                                 +-----------------------------+
-|                      | Graph viewport                  | Scrollable information body |
+| Application sidebar  | Graph viewport                  | Message information [Focus] |
+| Views                |                                 +-----------------------------+
+| - Chat               |                                 | Scrollable information body |
+| - Conversation graph |                                 |                             |
+| - Other views        |                                 |                             |
 | Conversations        |                                 |                             |
 | - Session A          | Message nodes and ancestry      | Inline metadata             |
 | - Session B          | edges, including forks          | Related messages / sessions |
@@ -139,11 +135,15 @@ The page has two different sidebars:
                                                Draggable resize divider
 ```
 
+The redundant “Conversation graph” title bar is omitted. The main content starts with the graph viewport. Search, filters, Reorganize and Live are in the separate rightmost **Controls & settings** panel, above Agent. On phones, open the three-dot button (`⋮`) to reach them; choosing a search result closes the drawer and reveals the selected node. The diagram above omits this shared rightmost settings column.
+
 The information header switches between **Message information** and **Session information**. It contains only **Focus** as its action; there are no **Close** or **Information** buttons.
 
 With no selected node, the information sidebar is hidden and the graph uses the entire graph stage. The application sidebar remains independent.
 
 #### Graph toolbar
+
+Mounted once in the right-hand controls panel while Graph is active. The renderer owns the external controls slot and removes its toolbar when destroyed; route changes do not leave duplicate controls. Chat controls are Laminar-owned and mount only while Chat is active.
 
 | Control | Layout and behavior |
 | --- | --- |

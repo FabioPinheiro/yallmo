@@ -52,6 +52,7 @@ capabilities:
           - pypi.org:443
           - files.pythonhosted.org:443
           # Allow specific host services, not the whole host network.
+          - "**" # Allow all outbound destinations. # REVIEW This make it easy to exfiltrate data!
           - localhost:12434 # Docker Model Runner
           - localhost:6006 # Speech recognition (yallmo-sherpa-onnx)
           - yallmo.fabiopinheiro.com:443 # Portfolio backend: HTTPS and WSS

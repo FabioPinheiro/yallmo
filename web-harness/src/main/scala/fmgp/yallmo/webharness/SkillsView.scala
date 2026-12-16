@@ -20,17 +20,6 @@ private[webharness] object SkillsView {
       refreshes --> (_ => model.reload()),
       windowEvents(_.onHashChange) --> (_ => model.navigate(SkillLocation.parse(dom.window.location.hash))),
       onUnmountCallback(_ => model.suspend()),
-      div(
-        cls := "skills-heading",
-        div(
-          h1("Skills"),
-          p(
-            cls := "muted",
-            "Browse the server’s loaded skill catalog. Inspection does not run agents or load their context."
-          )
-        ),
-        button(typ := "button", "Refresh", disabled <-- catalogState.map(_.loading), onClick --> (_ => model.reload()))
-      ),
       sectionTag(
         cls := "skills-catalog",
         div(
@@ -39,12 +28,21 @@ private[webharness] object SkillsView {
             case (true, Some(name)) => s"Skill catalog · $name"
             case _                  => "Skill catalog"
           }),
-          button(
-            typ := "button",
-            aria.expanded <-- model.collapsed.signal.map(!_),
-            aria.controls := "skill-catalog-content",
-            child.text <-- model.collapsed.signal.map(if _ then "Browse skills" else "Collapse catalog"),
-            onClick --> (_ => model.collapsed.update(!_))
+          div(
+            cls := "skills-catalog-actions",
+            button(
+              typ := "button",
+              "Refresh",
+              disabled <-- catalogState.map(_.loading),
+              onClick --> (_ => model.reload())
+            ),
+            button(
+              typ := "button",
+              aria.expanded <-- model.collapsed.signal.map(!_),
+              aria.controls := "skill-catalog-content",
+              child.text <-- model.collapsed.signal.map(if _ then "Browse skills" else "Collapse catalog"),
+              onClick --> (_ => model.collapsed.update(!_))
+            )
           )
         ),
         div(
@@ -176,7 +174,15 @@ private[webharness] object SkillsView {
   }
 
   private def detailView(model: SkillsModel, name: String): HtmlElement = div(
-    h2(code(name)),
+    div(
+      cls := "skills-section-heading",
+      h2(code(name)),
+      button(
+        typ := "button",
+        "Close skill",
+        onClick --> (_ => dom.window.location.hash = ViewRoute.Skills.href)
+      )
+    ),
     inspectionStatus(model.detail.state.signal, () => model.reload()),
     child <-- model.detail.state.signal
       .map(_.value.map(detail => (detail.skill, detail.sections, detail.metadata)))

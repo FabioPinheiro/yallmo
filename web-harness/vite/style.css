@@ -64,10 +64,8 @@ h2 { font-size: 1.1rem; overflow-wrap: anywhere; }
 .agent-skills h4 { margin: 0 0 .5rem; }
 .agent-skill-names { margin: 0; padding-left: 1.25rem; line-height: 1.9; overflow-wrap: anywhere; }
 .agent-skills p:empty { display: none; }
-.skills-heading, .skills-section-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .8rem; }
-.skills-heading { margin-bottom: 1.5rem; }
-.skills-heading p { max-width: 46rem; line-height: 1.6; margin-bottom: 0; }
-.skills-heading > button { flex-shrink: 0; }
+.skills-section-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .8rem; }
+.skills-catalog-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .8rem; }
 .skills-catalog { padding: 1rem; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
 .skills-section-heading h2, .skills-section-heading h3 { margin: 0; overflow-wrap: anywhere; }
 .skills-toolbar { display: flex; flex-wrap: wrap; gap: .8rem; margin: 1rem 0; align-items: end; }

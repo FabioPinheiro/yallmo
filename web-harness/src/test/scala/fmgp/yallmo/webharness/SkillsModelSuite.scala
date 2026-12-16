@@ -30,6 +30,42 @@ final class SkillsModelSuite extends FunSuite {
     )
   }
 
+  test("catalog pages contain up to 50 skills") {
+    assertEquals(new Harness().model.pageSize, 50)
+  }
+
+  test("selecting a skill collapses the catalog but document navigation preserves manual expansion") {
+    val h = new Harness
+    assert(!h.model.collapsed.now())
+    h.model.navigate(Some(scalaSkill.name -> None))
+    assert(h.model.collapsed.now())
+    h.model.collapsed.set(false)
+    h.model.navigate(Some(scalaSkill.name -> Some("references/intro.md")))
+    assert(!h.model.collapsed.now())
+    h.model.navigate(Some(manualSkill.name -> None))
+    assert(h.model.collapsed.now())
+  }
+
+  test("closing a skill preserves the catalog position and ignores pending detail and availability replies") {
+    val h = new Harness
+    h.model.query.set("Scala")
+    h.model.page.set(1)
+    h.model.navigate(Some(scalaSkill.name -> Some("references/intro.md")))
+    h.model.selectTab(SkillTab.Availability)
+    h.model.navigate(None)
+    h.reads.head._3.success(result(scalaSkill))
+    h.availability.head._2.success(SkillsAvailability.Result(Chunk.empty))
+    tick().map { _ =>
+      assert(!h.model.collapsed.now())
+      assertEquals(h.model.selected.now(), None)
+      assertEquals(h.model.document.now(), None)
+      assertEquals(h.model.detail.state.now().value, None)
+      assertEquals(h.model.availability.state.now().value, None)
+      assertEquals(h.model.query.now(), "Scala")
+      assertEquals(h.model.page.now(), 1)
+    }
+  }
+
   test("catalog reload is read-only and does not fetch any skill content or availability") {
     val h = new Harness
     assert(h.lists.isEmpty)

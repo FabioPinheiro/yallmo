@@ -65,7 +65,7 @@ private[webharness] final class SkillsModel(
   val page = Var(0)
   val collapsed = Var(false)
   val source = Var(false)
-  val pageSize = 8
+  val pageSize = 50
 
   val filtered: Signal[List[SkillSummary]] = catalog.state.signal
     .combineWith(query.signal, discovery.signal, agent.signal, agentSkills.state.signal)
@@ -100,6 +100,7 @@ private[webharness] final class SkillsModel(
         selected.set(Some(name))
         document.set(section)
         if changed then {
+          collapsed.set(true)
           availability.invalidate()
           source.set(false)
         }

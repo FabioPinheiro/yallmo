@@ -5,7 +5,7 @@ import com.raquo.laminar.codecs.StringAsIsCodec
 import com.raquo.laminar.keys.{EventProp, HtmlAttr}
 import fmgp.yallmo.clientharness.{KeyInput, KeyboardControls}
 import fmgp.yallmo.model.{AgentId, MessageId}
-import fmgp.yallmo.server.protocol.YallmoProtocol.TurnGenerate
+import fmgp.yallmo.server.protocol.YallmoProtocol.{MessageSnapshot, TurnGenerate}
 import fmgp.yallmo.orchestration.SessionId
 import org.scalajs.dom
 import scala.scalajs.js
@@ -20,11 +20,11 @@ import scala.scalajs.js
   * |                        | apply(...)                         | controls(...)                    |
   * | sidebar(...)           | Scrollable history                 | [Edit] [Reload] [Archive] [Fork]  |
   * | New conversation       |   Saved message/tool cards         |----------------------------------|
-  * | Unsent draft (if any)  |   Server-observed pending messages | Controls & settings              |
+  * |                        |   Server-observed pending messages | Controls & settings              |
   * | Conversations  Reload  |                                    | Agent picker                     |
   * | Show archived          |                                    | Live dictation / language        |
   * | Scrollable session list|------------------------------------| Preview (active/text/error only) |
-  * |                        | Recovery notice (when needed)      | Playback                         |
+  * |                        | Recovery notice (when needed)      | Auto-read / Compact view         |
   * |                        | Editable message composer          | Status / Reconnect               |
   * |                        | Agent warning / usage              | Rebuild & restart (if available) |
   * |                        | Send icon beside textarea          | DEBUG / Commands                 |
@@ -50,7 +50,7 @@ import scala.scalajs.js
   */
 private[webharness] object ChatView {
 
-  /** New/draft actions explicitly open Chat; the application decides where existing-session clicks navigate. */
+  /** New conversation resumes the local draft in Chat; existing-session navigation is application-owned. */
   def sidebar(
       model: ChatModel,
       openChat: () => Unit,
@@ -66,13 +66,6 @@ private[webharness] object ChatView {
         "New conversation",
         idAttr := "new-conversation",
         disabled <-- state.map(s => !s.enabled || s.pending.nonEmpty || s.voiceBusy),
-        onClick --> (_ => { model.newConversation(""); openChat() })
-      ),
-      button(
-        typ := "button",
-        "Unsent draft",
-        hidden <-- state.map(s => s.active.isEmpty || s.conversations("").draft.isEmpty),
-
         onClick --> (_ => { model.resume(""); openChat() })
       ),
       div(
@@ -354,7 +347,8 @@ private[webharness] object ChatView {
       dictationStarts: EventStream[Unit],
       getMessage: fmgp.yallmo.model.MessageId => scala.concurrent.Future[
         fmgp.yallmo.server.protocol.YallmoProtocol.MessageSnapshot
-      ]
+      ],
+      compactView: Signal[Boolean] = Val(false)
   ): HtmlElement = {
     val state = model.state.signal
     val current = state.map(_.current)
@@ -393,6 +387,30 @@ private[webharness] object ChatView {
         case (key, revision, start, end) if key == s.active && revision == s.current.draftVersion => (start, end)
       })
     }
+    def card(initial: MessageSnapshot, message: Signal[MessageSnapshot]): HtmlElement =
+      App.messageCard(
+        initial,
+        message,
+        client,
+        speech,
+        pendingIds.map(_.contains(initial.id)),
+        Some(getMessage),
+        beforeRead = child <-- actions.map(_.get(initial.id)).distinct.map {
+          case None         => emptyNode
+          case Some(action) =>
+            val caption = generationCaption(action)
+            button(
+              typ := "button",
+              cls := "message-generate",
+              title := caption,
+              aria.label := s"$caption for message at ${MessageText.formatTimestamp(initial.timestamp)}",
+              new HtmlAttr("aria-haspopup", StringAsIsCodec) := "dialog",
+              span(aria.hidden := true, "↻"),
+              disabled <-- blocked,
+              onClick.mapTo(Some(initial.id -> action)) --> requested.writer
+            )
+        }
+      )
     sectionTag(
       cls := "conversation-layout chat-main",
       liveStarts --> (_ => liveVoice.start(target())),
@@ -432,7 +450,7 @@ private[webharness] object ChatView {
           follow.set(element.scrollHeight - element.scrollTop - element.clientHeight < 100)
         },
         onMountBind { context =>
-          history.combineWith(waiting) --> { _ =>
+          history.combineWith(waiting, compactView) --> { _ =>
             if follow.now() then {
               val _ = dom.window.requestAnimationFrame { _ =>
                 if follow.now() && context.thisNode.ref.isConnected then
@@ -449,31 +467,34 @@ private[webharness] object ChatView {
         ),
         div(
           cls := "messages",
-          children <-- history.split(_.id) { (id, initial, message) =>
-            App.messageCard(
-              initial,
-              message,
-              client,
-              speech,
-              pendingIds.map(_.contains(id)),
-              Some(getMessage),
-              beforeRead = child <-- actions.map(_.get(id)).distinct.map {
-                case None         => emptyNode
-                case Some(action) =>
-                  val caption = generationCaption(action)
-                  button(
-                    typ := "button",
-                    cls := "message-generate",
-                    title := caption,
-                    aria.label := s"$caption for message at ${MessageText.formatTimestamp(initial.timestamp)}",
-                    new HtmlAttr("aria-haspopup", StringAsIsCodec) := "dialog",
-                    span(aria.hidden := true, "↻"),
-                    disabled <-- blocked,
-                    onClick.mapTo(Some(id -> action)) --> requested.writer
+          children <-- history
+            .combineWith(compactView)
+            .map(ChatTranscript.entries)
+            .split(entry => (entry.grouped, entry.id)) { (_, initialEntry, entry) =>
+              if !initialEntry.grouped then card(initialEntry.messages.head, entry.map(_.messages.head))
+              else
+                detailsTag(
+                  cls := "message-group",
+                  // Distinct prevents streamed additions from overriding a manual expand/collapse.
+                  onMountBind { context =>
+                    entry.map(_.active).distinct --> { expanded =>
+                      val details = context.thisNode.ref
+                      if !expanded && details.contains(dom.document.activeElement) then
+                        details.querySelector("summary").asInstanceOf[dom.HTMLElement].focus()
+                      if expanded then details.setAttribute("open", "") else details.removeAttribute("open")
+                    }
+                  },
+                  summaryTag(
+                    child.text <-- entry.map(e =>
+                      s"${e.messages.size} intermediate ${if e.messages.size == 1 then "message" else "messages"}"
+                    )
+                  ),
+                  div(
+                    cls := "message-group-content",
+                    children <-- entry.map(_.messages).split(_.id) { (_, initial, message) => card(initial, message) }
                   )
-              }
-            )
-          },
+                )
+            },
           child <-- waiting.map {
             case ""   => emptyNode
             case text => div(cls := "message message-fake", text)

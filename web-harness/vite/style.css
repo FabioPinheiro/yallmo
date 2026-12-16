@@ -265,7 +265,7 @@ summary { cursor: pointer; }
 .message-debug-inference dl { margin: 0; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
 .message-debug-inference dt, .message-debug-inference dd { display: inline; margin: 0; white-space: normal; }
 .message-debug-inference dt::after { content: ": "; }
-.debug-toggle[aria-pressed="true"], .auto-read[aria-pressed="true"] { background: var(--surface-selected); border-color: var(--accent); color: var(--accent); }
+.debug-toggle[aria-pressed="true"], .auto-read[aria-pressed="true"], .compact-view[aria-pressed="true"] { background: var(--surface-selected); border-color: var(--accent); color: var(--accent); }
 .result-fields { display: flex; flex-wrap: wrap; gap: .5rem; margin: .8rem 0; font-size: .8rem; }
 .result-fields:empty { display: none; }
 .result-field { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: .35rem; padding: .3rem .5rem; border-radius: 5px; background: var(--surface-hover); overflow-wrap: anywhere; }
@@ -411,6 +411,10 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
   .composer-send { min-inline-size: 48px; min-block-size: 48px; }
 }
 .chat-main .message-fake { color: var(--text-muted); background: var(--surface-hover); border-color: var(--control-border); font-size: .85rem; }
+.message-group { margin-block: .6rem; border: 1px solid var(--control-border); border-radius: 8px; background: var(--surface-hover); color: var(--text-muted); }
+.message-group > summary { cursor: pointer; min-block-size: 44px; padding: .7rem 1rem; font-size: .85rem; overflow-wrap: anywhere; }
+.message-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.message-group-content { display: grid; gap: .5rem; padding: 0 .5rem .5rem; color: var(--text); }
 .composer textarea { flex: 1; min-inline-size: 0; display: block; width: 100%; resize: vertical; max-height: 200px; }
 .voice-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; min-width: 0; }
 .voice-controls button { min-height: 44px; font-size: 1rem; }

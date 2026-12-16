@@ -12,7 +12,7 @@ test('desktop settings is always visible beside the page without modality or dis
   await expect(page.locator('#open-settings')).toBeHidden();
   await expect(page.locator('.settings-close')).toBeHidden();
   await expect(settingsPanel(page).getByRole('heading', { level: 2 })).toHaveText([
-    'New conversation', 'Controls & settings', 'Agent', 'Live dictation', 'Playback', 'Account test',
+    'New conversation', 'Controls & settings', 'Agent', 'Live dictation', 'Account test',
   ]);
   const box = await settingsPanel(page).boundingBox();
   const main = await page.locator('.main-column').boundingBox();

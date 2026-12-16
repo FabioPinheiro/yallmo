@@ -1,6 +1,6 @@
 package fmgp.yallmo.webharness
 
-/** Only existing-session clicks are contextual. New conversation and Unsent draft still explicitly open Chat. */
+/** Only existing-session clicks are contextual. New conversation explicitly opens Chat, preserving its local draft. */
 private[webharness] final class SidebarSessionNavigation(
     route: () => ViewRoute,
     resumeChat: String => Unit,

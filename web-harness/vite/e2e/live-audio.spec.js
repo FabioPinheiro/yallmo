@@ -86,7 +86,7 @@ async function open(page, fixture) {
   await expect(page.locator('.live-voice-controls')).toBeVisible();
   await expect(page.locator('.connection-status')).toContainText('Connected');
   const settingsOrder = await settingsPanel(page).getByRole('heading', { level: 2 }).allTextContents();
-  expect(settingsOrder).toEqual(['Agent', 'Live dictation', 'Playback', 'Connection', 'Interface', 'Account']);
+  expect(settingsOrder).toEqual(['New conversation', 'Controls & settings', 'Agent', 'Live dictation', `Account ${process.env.YALLMO_LIVE_USERNAME}`]);
   const agentPicker = page.getByLabel('Live transcription agent', { exact: true });
   if (await agentPicker.locator('option').count() > 2) {
     await agentPicker.selectOption(process.env.YALLMO_LIVE_TRANSCRIBER || 'Transcriber-SherpaOnnx');

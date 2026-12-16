@@ -774,6 +774,47 @@ for (const width of [1280, 390]) {
   });
 }
 
+for (const width of [390, 1280]) {
+  test(`New conversation resumes the unsent draft from Chat and Graph at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    const requests = await setup(page);
+    const openNavigation = async () => {
+      if (width <= 700) await page.locator('.sidebar-bar').click();
+    };
+    await openNavigation();
+    await page.locator('#new-conversation').click();
+    await selectAgent(page, 'assistant');
+    const composer = page.locator('#chat-composer');
+    await composer.fill('keep my unsent draft');
+    // Clicking again while already drafting must not clear the composer.
+    await openNavigation();
+    await page.locator('#new-conversation').click();
+    await expect(composer).toHaveValue('keep my unsent draft');
+
+    await openNavigation();
+    await page.locator('.conversation-list button[title="main"]').click();
+    await composer.fill('separate saved-session draft');
+    await openNavigation();
+    await expect(page.getByRole('button', { name: 'Unsent draft', exact: true })).toHaveCount(0);
+    await page.locator('#new-conversation').click();
+    await expect(composer).toHaveValue('keep my unsent draft');
+    await openSettings(page);
+    await expect(page.locator('#configured-agent')).toHaveValue('assistant');
+    await closeSettings(page);
+
+    await page.evaluate(() => { location.hash = '#/graph'; });
+    await expect(page.locator('.graph-canvas')).toBeVisible();
+    await openNavigation();
+    await page.locator('#new-conversation').click();
+    await expect(page).toHaveURL(/#\/chat$/);
+    await expect(composer).toHaveValue('keep my unsent draft');
+    await openNavigation();
+    await page.locator('.conversation-list button[title="main"]').click();
+    await expect(composer).toHaveValue('separate saved-session draft');
+    expect(requests.filter(r => ['turn.submit', 'branches.submit', 'sessions.create'].includes(r.method))).toHaveLength(0);
+  });
+}
+
 for (const width of [320, 640, 1280]) {
   test(`header shows the active chat session and follows renaming at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });

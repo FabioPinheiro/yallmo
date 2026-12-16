@@ -55,6 +55,10 @@ the current view. Function-call JSON is pretty-printed. Tool-result objects show
 (e.g. exitCode, timedOut, truncated) and labeled output with decoded line breaks; unknown fields are retained and
 invalid JSON falls back to literal text. Tool calls/results and long messages start collapsed to their header line;
 the header toggle expands the body and attachments without a separate text disclosure row. Short messages start open.
+The settings **Compact view** toggle starts off and is not saved. In Chat only, it groups consecutive reasoning,
+tool-call and tool-result messages into gray, keyboard-accessible disclosures. Groups without a newer assistant
+response start expanded and automatically collapse when that response arrives; each group can also be toggled manually.
+Turning compact view off restores the individual cards. This changes presentation only, not history or model context.
 Message identity is available beside the UTC timestamp, formatted as `YYYY-MM-DD HH:mm:ss`.
 Chat and Graph share the full-height conversation layout, header spacing and bottom composer styles. The graph canvas
 fills the remaining space between its controls and composer; typing stays visible without scrolling the whole page.
@@ -411,11 +415,12 @@ remain in the conversation. Notifications expire after five seconds and never re
 Chat allocates an ID locally and establishes a read-only session-scoped
 `events.subscribe` before Send is enabled. A missing-session subscription waits without creating anything.
 The first Send issues one `turn.submit` with `New(Some(id))`; later turns use Existing and the newest canonical head.
-**New conversation** prepares a local draft only, with an automatically allocated ID.
+**New conversation** opens the local draft, preserving any unsent text and agent selection when returning from another
+session or view. With no existing draft, it prepares one with an automatically allocated ID.
 No empty remote session or separate create request is sent. Choose an existing session, including a REPL session, in the sidebar to
 resume it in Chat, except on **Conversation graph**: there it focuses/highlights the published session path and opens
 its inspector without changing Chat state or route. Graph selection is shared with canvas/search session selection and
-starts unselected on each mount. New conversation and Unsent draft still open Chat. On narrow screens, **Menu**
+starts unselected on each mount. **New conversation** always opens Chat. On narrow screens, **Menu**
 expands navigation and conversations; selecting a graph session closes it. Agent changes
 and resumes reset the next provider continuation without clearing history or drafts.
 

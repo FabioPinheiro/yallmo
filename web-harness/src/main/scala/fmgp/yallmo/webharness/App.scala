@@ -76,6 +76,7 @@ object App {
       client.cancelProviderLogin
     )
     val skills = new SkillsModel(client.skills, client.skill, client.skillAvailability, client.agentSkills)
+    val compactView = Var(false)
     val chat = new ChatModel(client, notifications.publish)
     val titleUpdates = new EventBus[SessionState]
     val titles = new ConversationTitleModel(
@@ -430,7 +431,18 @@ object App {
             },
             ChatView.voiceControls(chat, voice, () => dictationStarts.emit(()))
           ),
-          sectionTag(cls := "settings-section", h2("Playback"), speech.autoReadButton()),
+          sectionTag(
+            cls := "settings-section",
+            speech.autoReadButton(),
+            button(
+              typ := "button",
+              idAttr := "compact-view",
+              cls := "compact-view",
+              "Compact view",
+              aria.pressed <-- compactView.signal.map(_.toString),
+              onClick --> (_ => compactView.update(!_))
+            )
+          ),
           sectionTag(
             cls := "settings-section settings-actions",
             span(
@@ -554,7 +566,8 @@ object App {
                   liveVoice,
                   liveDictationStarts.events,
                   dictationStarts.events,
-                  getMessage
+                  getMessage,
+                  compactView.signal
                 )
               case ViewRoute.Scalamode => ScalamodeView(scalamode, selectedAgent)
               case ViewRoute.Providers => ProvidersView(providers, refreshes)

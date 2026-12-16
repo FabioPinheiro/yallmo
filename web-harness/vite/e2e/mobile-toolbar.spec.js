@@ -272,3 +272,63 @@ for (const width of [390, 1200]) {
     await expect(page.locator('#live-dictation-preview')).toHaveCount(1);
   });
 }
+
+for (const width of [390, 1280]) {
+  test(`compact composer and debug-only sidebar dictation at ${width}px`, async ({ page }) => {
+    const requests = await setup(page, { width, batch: true });
+    const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+    const send = page.getByRole('button', { name: 'Send', exact: true });
+    const batch = page.getByRole('button', { name: 'Start dictation', exact: true });
+    await expect(composer).toBeVisible();
+    await expect(page.locator('.composer label')).toHaveClass('sr-only');
+    await expect(page.locator('.composer-actions, .composer-buttons, .composer-feedback')).toHaveCount(0);
+    await expect(page.locator('.composer .voice-controls')).toHaveCount(0);
+    await composer.fill('retained draft');
+    await expect(page.locator('.agent-warning')).toBeVisible();
+    await expect(send).toBeDisabled();
+    const inputBox = await composer.boundingBox();
+    const sendBox = await send.boundingBox();
+    expect(sendBox.x).toBeGreaterThan(inputBox.x + inputBox.width);
+    expect(sendBox.x + sendBox.width).toBeLessThanOrEqual(width);
+    expect(sendBox.y + sendBox.height / 2).toBeCloseTo(inputBox.y + inputBox.height / 2, 0);
+    expect(sendBox.width).toBeGreaterThanOrEqual(44);
+    expect(sendBox.height).toBeGreaterThanOrEqual(44);
+    expect(inputBox.x + inputBox.width).toBeLessThanOrEqual(width);
+    await openSettings(page);
+    await expect(batch).toBeHidden();
+    await page.getByRole('button', { name: 'DEBUG', exact: true }).click();
+    await expect(batch).toBeVisible();
+    await expect(settingsPanel(page).locator('.debug-dictation')).toBeVisible();
+    await expect(page.getByLabel('Live dictation language', { exact: true })).toBeVisible();
+    await expect(settingsPanel(page).getByText('Language', { exact: true })).toHaveCount(0);
+    const liveButton = page.locator('#live-dictation-settings');
+    const liveBox = await liveButton.boundingBox();
+    const batchBox = await batch.boundingBox();
+    expect(batchBox.width).toBeCloseTo(liveBox.width, 0);
+    expect(batchBox.height).toBeCloseTo(liveBox.height, 0);
+    const buttonStyle = element => {
+      const style = getComputedStyle(element);
+      return [style.fontSize, style.padding, style.borderRadius, style.backgroundColor];
+    };
+    expect(await batch.evaluate(buttonStyle)).toEqual(await liveButton.evaluate(buttonStyle));
+
+    expect(await page.locator('.debug-dictation').evaluate(element =>
+      element.previousElementSibling.classList.contains('live-voice-controls'))).toBe(true);
+    await batch.click();
+    await expect(page.getByRole('button', { name: 'Stop and transcribe', exact: true })).toBeVisible();
+    await closeSettings(page);
+    await openSettings(page);
+    expect(await page.evaluate(() => window.batchStarts)).toBe(1);
+    await page.getByRole('button', { name: 'Discard recording', exact: true }).click();
+    expect(await page.evaluate(() => window.batchCancels)).toBe(1);
+    await expect(composer).toHaveValue('retained draft');
+    await page.getByRole('button', { name: 'DEBUG', exact: true }).click();
+    await expect(batch).toBeHidden();
+    expect(requests.filter(request => ['turn.submit', 'agents.invoke', 'blobs.upload'].includes(request.method))).toHaveLength(0);
+    await closeSettings(page);
+    await composer.fill('line one');
+    await composer.press('Shift+Enter');
+    await composer.press('l');
+    await expect(composer).toHaveValue('line one\nl');
+  });
+}

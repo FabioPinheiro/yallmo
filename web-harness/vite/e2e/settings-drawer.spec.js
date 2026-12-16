@@ -191,3 +191,22 @@ test('connection and interface actions share one stack and account includes the 
   await expect(panel.locator('#username')).toHaveText('test');
   await expect(panel).not.toContainText('Signed in as');
 });
+
+for (const width of [320, 390, 701, 1200]) {
+  test(`settings suppresses horizontal edge bounce but still scrolls vertically at ${width}px`, async ({ page }) => {
+    await setup(page, { width, height: 480 });
+    await openSettings(page);
+    const panel = settingsPanel(page);
+    await expect(panel).toHaveCSS('overscroll-behavior-x', 'none');
+    await expect(panel).toHaveCSS('overscroll-behavior-y', 'contain');
+    await expect(panel).toHaveCSS('overflow-y', 'auto');
+    expect(await panel.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+    const before = await panel.boundingBox();
+    await panel.hover();
+    await page.mouse.wheel(250, 0);
+    await expect.poll(() => panel.evaluate(element => element.scrollLeft)).toBe(0);
+    expect(await panel.boundingBox()).toEqual(before);
+    await page.getByRole('button', { name: 'Log out', exact: true }).scrollIntoViewIfNeeded();
+    await expect.poll(() => panel.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+  });
+}

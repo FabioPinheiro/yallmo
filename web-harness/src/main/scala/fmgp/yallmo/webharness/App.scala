@@ -141,6 +141,7 @@ object App {
       notifications.publish
     )
     val liveDictationStarts = new EventBus[Unit]
+    val dictationStarts = new EventBus[Unit]
     val connection = Var("Connecting…")
     val connecting = Var(false)
     val connected = Var(false)
@@ -422,6 +423,13 @@ object App {
             )
           ),
           liveControls.view(),
+          div(
+            cls := "debug-dictation",
+            hidden <-- UiSettings.DEBUG.signal.combineWith(route.signal).map { (debug, view) =>
+              !debug || view != ViewRoute.Chat
+            },
+            ChatView.voiceControls(chat, voice, () => dictationStarts.emit(()))
+          ),
           sectionTag(cls := "settings-section", h2("Playback"), speech.autoReadButton()),
           sectionTag(
             cls := "settings-section settings-actions",
@@ -545,6 +553,7 @@ object App {
                   voice,
                   liveVoice,
                   liveDictationStarts.events,
+                  dictationStarts.events,
                   getMessage
                 )
               case ViewRoute.Scalamode => ScalamodeView(scalamode, selectedAgent)

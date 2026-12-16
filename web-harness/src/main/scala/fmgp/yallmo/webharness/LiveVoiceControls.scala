@@ -67,25 +67,22 @@ private[webharness] final class LiveVoiceControls(
     hidden <-- available.map(!_),
     h2("Live dictation"),
     toggle("live-dictation-settings", compact = false),
-    label(
-      "Language",
-      select(
-        aria.label := "Live dictation language",
-        disabled <-- state.map(_.busy),
-        AudioLanguage.values.toSeq.map(language =>
-          option(
-            value := language.value,
-            language match {
-              case AudioLanguage.English            => "English"
-              case AudioLanguage.PortuguesePortugal => "Portuguese (Portugal)"
-              case AudioLanguage.Auto               => "Auto-detect"
-            }
-          )
-        ),
-        value <-- state.map(_.language.value),
-        onChange.mapToValue --> (value =>
-          AudioLanguage.from(value).foreach(language => voice.state.update(_.copy(language = language)))
+    select(
+      aria.label := "Live dictation language",
+      disabled <-- state.map(_.busy),
+      AudioLanguage.values.toSeq.map(language =>
+        option(
+          value := language.value,
+          language match {
+            case AudioLanguage.English            => "English"
+            case AudioLanguage.PortuguesePortugal => "Portuguese (Portugal)"
+            case AudioLanguage.Auto               => "Auto-detect"
+          }
         )
+      ),
+      value <-- state.map(_.language.value),
+      onChange.mapToValue --> (value =>
+        AudioLanguage.from(value).foreach(language => voice.state.update(_.copy(language = language)))
       )
     ),
     label(

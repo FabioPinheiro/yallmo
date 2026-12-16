@@ -342,7 +342,8 @@ summarization or transcription is implemented in the read-aloud flow.
 
 ## Dictation
 
-In Chat, **Dictation** appears beside **Send** only for an initialized Operator whose configured agent catalog contains the exact ID
+In Chat, batch **🎤 Dictation** appears in the right-hand settings panel immediately after Live dictation,
+only with **DEBUG** enabled and for an initialized Operator whose configured agent catalog contains the exact ID
 `Transcriber-Gemma4` and whose server advertises both `blobs.upload` and `agents.invoke`. No chat agent needs to be selected.
 This catalog check does not prove endpoint/model audio compatibility; normal server configuration/provider checks
 still apply. Configure an audio-capable `Transcriber-Gemma4` with transcription instructions; use explicit empty capability
@@ -425,7 +426,10 @@ On servers advertising `turn.generate`, eligible Chat messages have a **↻** bu
 
 These actions never resend the user prompt as a new message. A new agent run can still request tools and does not undo past side effects. See [manual generation](../server/PROTOCOL.md#manual-generation-from-saved-history).
 
-The transcript contains only real server-issued message IDs and timestamps. Send itself creates no bubble:
+Saved history contains only real server-issued message IDs and timestamps. A local grey `message message-fake` card
+at the end of the transcript shows waiting/recovery status until the pending turn resolves; it is never saved or counted
+in usage totals. The composer has a screen-reader-only Message label and a circular up-arrow Send button to the right
+of the text area, with no actions row. Send itself creates no prompt bubble:
 it captures the author, agent, parent and draft once, clears the composer, and leaves the next draft editable.
 Server observations appear immediately as **Pending publication**; canonical confirmations promote them
 by ID. Object-only storage confirmations keep those observations visible as provisional publication until canonical
@@ -486,7 +490,7 @@ the signed-in username. The compact language picker offers EN, PT-PT, and AUTO. 
 it again to stop/finalize; the pressed state indicates an active workflow while its label/width remain stable. Language
 changes are disabled during recording/finalization. Start can reject unsupported options on the actual engine. There
 is no capabilities preflight or multilingual vocabulary-hint input. The existing batch **Dictation** (WAV upload +
-Transcriber invocation) control stays beside the composer and its shortcuts are unchanged.
+Transcriber invocation) control lives beside Live dictation in settings, visible only in DEBUG mode; its stop/discard shortcuts are unchanged.
 
 Preview appears in a floating panel below the live button, right-aligned and extending left on desktop. It has a stable
 26 rem maximum width and 16 rem height (viewport-clamped), with scrolling instead of resizing as text changes. On mobile

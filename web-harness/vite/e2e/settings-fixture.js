@@ -2,7 +2,7 @@ import { expect } from '@playwright/test';
 import { mockVisualViewport } from './mobile-viewport.js';
 
 // Synthetic RPC and capture only: no microphone, real session or transcription provider is used.
-export async function setup(page, { width = 390, height = 640, live = true, multipleTranscribers = false, supported = true } = {}) {
+export async function setup(page, { width = 390, height = 640, live = true, multipleTranscribers = false, supported = true, batch = false } = {}) {
   const requests = [];
   await page.setViewportSize({ width, height });
   await mockVisualViewport(page);
@@ -15,6 +15,19 @@ export async function setup(page, { width = 390, height = 640, live = true, mult
         return {
           stop: () => { window.captureStops = (window.captureStops ?? 0) + 1; queueMicrotask(() => callbacks.onComplete()); },
           cancel: () => { window.captureCancels = (window.captureCancels ?? 0) + 1; }
+        };
+      }
+    };
+  ` }));
+  if (batch) await page.route('**/voice-bootstrap.js', route => route.fulfill({ contentType: 'text/javascript', body: `
+    globalThis.yallmoVoiceRecorder = {
+      available: () => true,
+      start: callbacks => {
+        window.batchStarts = (window.batchStarts ?? 0) + 1;
+        queueMicrotask(() => callbacks.onStarted());
+        return {
+          stop: () => {},
+          cancel: () => { window.batchCancels = (window.batchCancels ?? 0) + 1; }
         };
       }
     };
@@ -36,9 +49,10 @@ export async function setup(page, { width = 390, height = 640, live = true, mult
           serverInstanceId: 'mobile-toolbar-test',
           identity: { id: 'test', role: 'operator', agentIds: ['user-test', 'web-user-test'] },
           methods: ['turn.submit', 'events.subscribe', 'events.unsubscribe', 'sessions.list',
+            ...(batch ? ['blobs.upload', 'agents.invoke'] : []),
             ...(live ? ['audio.start', 'audio.append', 'audio.finish', 'audio.cancel'] : [])],
           notifications: ['events.update', 'audio.update'], maxBlobChunkBytes: 16384,
-          configuredAgentIds: ['assistant', 'alternate'],
+          configuredAgentIds: ['assistant', 'alternate', ...(batch ? ['Transcriber-Gemma4'] : [])],
           streamingTranscribers: live ? [
             { agentId: 'transcriber', language: 'en', persistAudio: false },
             ...(multipleTranscribers ? [{ agentId: 'other-transcriber', language: 'pt-PT', persistAudio: false }] : []),
@@ -67,7 +81,7 @@ export async function setup(page, { width = 390, height = 640, live = true, mult
     });
   });
   await page.goto('/#/chat');
-  await expect(page.locator('#configured-agent option')).toHaveCount(3);
+  await expect(page.locator('#configured-agent option')).toHaveCount(batch ? 4 : 3);
   if (live) await expect(page.locator('#live-dictation')).toBeVisible();
   await page.evaluate(() => {
     window.originalAgentPicker = document.querySelector('#configured-agent');

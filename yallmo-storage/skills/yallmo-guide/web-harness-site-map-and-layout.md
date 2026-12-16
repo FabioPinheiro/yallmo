@@ -46,6 +46,7 @@ Phone:   [ YALLMO ] [ Chat (<session name>) ] [ Microphone / Settings ]
   - A horizontal separator followed by **Controls & settings** introduces the existing controls below. Other pages show only **Controls & settings**, without an empty page section or separator.
   - **Agent:** chat-agent picker.
   - **Live dictation:** start/stop, language, transcription agent, preview, cancel; Chat only when available.
+  - **Batch dictation (DEBUG only):** record/stop, timer and discard immediately after Live dictation; Chat only when the batch transcriber is available.
   - **Playback:** read replies aloud.
   - **Shared action stack (no Connection, Development or Interface headings or internal separators):** connection status, Reconnect, optional Rebuild & restart, DEBUG and commands/keyboard shortcuts.
     - **Rebuild & restart (authenticated administrator plus detected Linux user-unit support only):** with native modal confirmation, one-shot RPC submission and bounded read-only readiness checks. All active work is interrupted; returning to the site requires sign-in. `initialize.identity.admin` and advertised `server.restart` are both required; admin alone does not establish host support. Users default to `admin: false`; configure `users.<name>.admin: true` in the private server config to grant authority. Manual/non-systemd/non-Linux hosts run normally with no control.
@@ -101,6 +102,8 @@ Phone:   [ YALLMO ] [ Chat (<session name>) ] [ Microphone / Settings ]
 ### Page #chat
 
 The transcript and composer fill the content area. A **Session:** heading, session name and single-row **Edit · Reload · Archive/Unarchive · Fork** actions are at the top of the right-hand panel, above a horizontal separator and the **Controls & settings** heading (the three-dot drawer on phones), not above the transcript. Closing and reopening the drawer preserves title drafts. The rename keyboard command opens the drawer when necessary. **Fork** opens a native **Create Session** dialog at the captured saved head. The default `fork-<headMessageId>` title is editable; **Cancel**/Escape do nothing, and **Create Session** creates a new session without changing the source or its draft. The new session joins the conversation list; it is not automatically opened.
+
+The composer has no visible “Message” label (the text area keeps a screen-reader label) and no actions row. A compact circular up-arrow Send button sits to the right of the text area. Waiting/recovery status appears as a local grey `message message-fake` card at the end of the transcript, never as a persisted message or usage entry. Agent-selection warnings and recovery notices remain visible near the input. Batch dictation lives beside Live dictation in the debug-only settings controls, not in the composer.
 
 ### Page `#/graph` — layout draft
 

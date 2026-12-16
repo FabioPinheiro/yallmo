@@ -26,8 +26,8 @@ import scala.scalajs.js
   * | Scrollable session list|------------------------------------| Preview (active/text/error only) |
   * |                        | Recovery notice (when needed)      | Playback                         |
   * |                        | Editable message composer          | Status / Reconnect               |
-  * |                        | Status / warning                   | Rebuild & restart (if available) |
-  * |                        | Dictation / Stop / Discard / Send  | DEBUG / Commands                 |
+  * |                        | Agent warning / usage              | Rebuild & restart (if available) |
+  * |                        | Send icon beside textarea          | DEBUG / Commands                 |
   * |                        |                                    | Account <username> / Log out     |
   * +------------------------+------------------------------------+----------------------------------+
   * }}}
@@ -44,9 +44,9 @@ import scala.scalajs.js
   * offscreen. Transient notifications overlay the content and remain separate from inline recovery guidance.
   *
   * All components observe the same application-root [[ChatModel]]. Sending clears the composer but leaves it editable
-  * for the next draft; only real server observations enter the transcript, before turn completion. History follows new
-  * content only while near the bottom. Mount-local state controls scrolling, not connection, draft or pending-turn
-  * ownership.
+  * for the next draft; only real server observations enter saved history, before turn completion. A local grey waiting
+  * card ends the transcript. History follows new content only while near the bottom. Mount-local state controls
+  * scrolling, not connection, draft or pending-turn ownership.
   */
 private[webharness] object ChatView {
 
@@ -216,14 +216,16 @@ private[webharness] object ChatView {
   ): Boolean =
     KeyboardControls.shouldSubmit(KeyInput(key, shift, ctrl, meta, alt, composing))
 
-  private def voiceControls(model: ChatModel, voice: VoiceModel, target: () => VoiceDraftTarget): HtmlElement = {
+  /** Debug-only batch dictation; the mounted Chat view captures the draft cursor when starting. */
+  def voiceControls(model: ChatModel, voice: VoiceModel, start: () => Unit): HtmlElement = {
     val state = voice.state.signal
     div(
       cls := "voice-controls",
       hidden <-- state.map(!_.available),
       button(
         typ := "button",
-        cls := "voice-record",
+        cls := "voice-record live-settings-toggle",
+        aria.pressed <-- state.map(_.busy.toString),
         aria.label <-- state.map(_.phase match {
           case VoicePhase.Idle         => "Start dictation"
           case VoicePhase.Preparing    => "Requesting microphone"
@@ -248,9 +250,7 @@ private[webharness] object ChatView {
         },
         // Prevent mouse focus from moving the textarea cursor before it is captured.
         onMouseDown.preventDefault --> (_ => ()),
-        onClick --> (_ =>
-          if voice.state.now().phase == VoicePhase.Recording then voice.stop() else voice.start(target())
-        )
+        onClick --> (_ => if voice.state.now().phase == VoicePhase.Recording then voice.stop() else start())
       ),
       span(
         cls <-- state.map(s =>
@@ -351,6 +351,7 @@ private[webharness] object ChatView {
       voice: VoiceModel,
       liveVoice: LiveVoiceModel,
       liveStarts: EventStream[Unit],
+      dictationStarts: EventStream[Unit],
       getMessage: fmgp.yallmo.model.MessageId => scala.concurrent.Future[
         fmgp.yallmo.server.protocol.YallmoProtocol.MessageSnapshot
       ]
@@ -358,6 +359,13 @@ private[webharness] object ChatView {
     val state = model.state.signal
     val current = state.map(_.current)
     val follow = Var(true)
+    // Presentation only: never add this placeholder to saved history or usage calculations.
+    val waiting = state.map { s =>
+      if s.currentPending.exists(_.recovering) then "Recovering the original turn; no prompt will be resent…"
+      else if s.currentPending.nonEmpty then "Waiting for the terminal result…"
+      else if s.pending.nonEmpty then "Waiting for another conversation…"
+      else ""
+    }.distinct
     val history =
       current.map(c => (c.snapshot.toList.flatMap(_.messages.toList) ++ c.serverPending).distinctBy(_.id)).distinct
     val actions = state
@@ -388,6 +396,7 @@ private[webharness] object ChatView {
     sectionTag(
       cls := "conversation-layout chat-main",
       liveStarts --> (_ => liveVoice.start(target())),
+      dictationStarts --> (_ => voice.start(target())),
       onMountCallback { _ =>
         dom.document.addEventListener("visibilitychange", visibility)
         model.enter(dom.document.visibilityState != "hidden")
@@ -423,7 +432,7 @@ private[webharness] object ChatView {
           follow.set(element.scrollHeight - element.scrollTop - element.clientHeight < 100)
         },
         onMountBind { context =>
-          history --> { _ =>
+          history.combineWith(waiting) --> { _ =>
             if follow.now() then {
               val _ = dom.window.requestAnimationFrame { _ =>
                 if follow.now() && context.thisNode.ref.isConnected then
@@ -464,6 +473,10 @@ private[webharness] object ChatView {
                   )
               }
             )
+          },
+          child <-- waiting.map {
+            case ""   => emptyNode
+            case text => div(cls := "message message-fake", text)
           }
         )
       ),
@@ -482,8 +495,10 @@ private[webharness] object ChatView {
           hidden <-- current.map(_.notice.isEmpty),
           child.text <-- current.map(_.notice)
         ),
-        label(
-          "Message",
+        form(
+          cls := "composer-input",
+          onSubmit.preventDefault --> (_ => model.send()),
+          label(cls := "sr-only", forId := "chat-composer", "Message"),
           textArea(
             idAttr := "chat-composer",
             rows := 3,
@@ -514,37 +529,21 @@ private[webharness] object ChatView {
                 model.send()
               }
             }
+          ),
+          button(
+            typ := "submit",
+            cls := "composer-send",
+            aria.label := "Send",
+            title := "Send message",
+            span(aria.hidden := true, "↑"),
+            disabled <-- state.map(!_.canSend)
           )
         ),
-        div(
-          cls := "composer-actions",
-          div(
-            cls := "composer-feedback",
-            hidden <-- state.map(s => s.pending.isEmpty && !s.needsAgent),
-            span(
-              cls := "muted",
-              role := "status",
-              aria.live := "polite",
-              hidden <-- state.map(s => s.pending.isEmpty),
-              child.text <-- state.map { s =>
-                if s.currentPending.exists(_.recovering) then "Recovering the original turn; no prompt will be resent…"
-                else if s.currentPending.nonEmpty then "Waiting for the terminal result…"
-                else if s.pending.nonEmpty then "Waiting for another conversation…"
-                else ""
-              }
-            ),
-            span(
-              cls := "agent-warning",
-              role := "status",
-              hidden <-- state.map(!_.needsAgent),
-              "Choose an agent to send."
-            )
-          ),
-          div(
-            cls := "composer-buttons",
-            voiceControls(model, voice, () => target()),
-            button(typ := "button", "Send", disabled <-- state.map(!_.canSend), onClick --> (_ => model.send()))
-          )
+        p(
+          cls := "agent-warning",
+          role := "status",
+          hidden <-- state.map(!_.needsAgent),
+          "Choose an agent to send."
         ),
         UsageFooter(
           history,

@@ -62,6 +62,8 @@ for (const terminal of ['succeeded', 'failed', 'unknown']) {
     await selectAgent(page, 'assistant');
     await page.locator('#chat-composer').fill('synthetic recovery prompt');
     await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await expect(page.locator('.messages > .message-fake')).toHaveText('Waiting for the terminal result…');
+    expect(await page.locator('.messages').evaluate(element => element.lastElementChild.classList.contains('message-fake'))).toBe(true);
     await page.locator('#chat-composer').fill('synthetic next draft');
     expect(submitted.recoveryId).toMatch(/^[a-f0-9-]{36}$/);
     closeRpc();
@@ -76,6 +78,7 @@ for (const terminal of ['succeeded', 'failed', 'unknown']) {
     await expect(page.locator('#chat-composer')).toHaveValue('synthetic next draft');
     await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
     completed = true;
+    await expect(page.locator('.message-fake')).toHaveCount(0);
     const assistant = page.locator('.message-assistant');
     const answerBody = assistant.getByText(answer.content, { exact: true });
     await expect(answerBody).toBeVisible();

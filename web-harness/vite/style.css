@@ -323,7 +323,8 @@ code { display: block; overflow-wrap: anywhere; margin-top: .5rem; }
 .live-quick-toggle { display: grid; place-items: center; width: 48px; height: 48px; padding: 0; border-radius: 50%; font-size: 1.4rem; }
 .live-quick-toggle[aria-pressed="true"], .live-settings-toggle[aria-pressed="true"] { color: var(--error-text); background: var(--surface-selected); border-color: var(--accent); }
 .settings-host { grid-column: 3; grid-row: 1; min-width: 0; min-height: 0; }
-.settings-drawer { height: 100%; width: 100%; margin: 0; padding: 1rem; border: 0; border-left: 1px solid var(--border); color: var(--text); background: var(--surface-sidebar); overflow-y: auto; overscroll-behavior: contain; }
+/* Suppress horizontal edge bounce; keep vertical scrolling and scroll containment. */
+.settings-drawer { height: 100%; width: 100%; margin: 0; padding: 1rem; border: 0; border-left: 1px solid var(--border); color: var(--text); background: var(--surface-sidebar); overflow-y: auto; overscroll-behavior: none contain; }
 .settings-drawer::backdrop { background: var(--backdrop); overflow: hidden; overscroll-behavior: contain; }
 .settings-heading { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: 1rem; }
 .settings-heading h1 { font-size: 1.15rem; overflow-wrap: anywhere; }
@@ -336,7 +337,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: .5rem; }
 .settings-section select { width: 100%; }
 .settings-section .username { width: auto; overflow-wrap: anywhere; }
 .settings-section .keyboard-help { width: 100%; white-space: normal; }
-.settings-section .live-settings-toggle { display: flex; align-items: center; justify-content: center; gap: .5rem; }
+.live-settings-toggle { display: flex; align-items: center; justify-content: center; gap: .5rem; min-height: 44px; min-width: 0; width: 100%; max-width: 100%; font-size: 1rem; }
 .live-voice-preview-panel { min-width: 0; padding: .8rem; border: 1px solid var(--border); border-radius: 8px; background: var(--background); }
 .live-preview-heading { font-size: .85rem; font-weight: 650; }
 .live-voice-preview { margin-top: .5rem; min-height: 4rem; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .95rem; line-height: 1.55; }
@@ -404,17 +405,20 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
 .usage-footer dt { font-weight: 600; }
 .usage-footer dd { margin: 0; min-inline-size: 0; }
 .composer > p:empty { display: none; }
-.composer textarea { display: block; width: 100%; resize: vertical; max-height: 200px; }
-.voice-controls { display: flex; align-items: center; gap: .4rem; min-width: 0; }
-.voice-controls button { padding: .35rem .6rem; font-size: .8rem; }
+.composer-input { display: flex; align-items: center; gap: .6rem; }
+.composer-send { display: grid; place-items: center; flex: none; min-inline-size: 36px; min-block-size: 36px; padding: 0; border-radius: 50%; font-size: 1.5rem; line-height: 1; color: var(--accent); }
+@media (any-pointer: coarse) {
+  .composer-send { min-inline-size: 48px; min-block-size: 48px; }
+}
+.chat-main .message-fake { color: var(--text-muted); background: var(--surface-hover); border-color: var(--control-border); font-size: .85rem; }
+.composer textarea { flex: 1; min-inline-size: 0; display: block; width: 100%; resize: vertical; max-height: 200px; }
+.voice-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; min-width: 0; }
+.voice-controls button { min-height: 44px; font-size: 1rem; }
 .voice-timer { font-variant-numeric: tabular-nums; font-size: .75rem; white-space: nowrap; }
 .voice-limit { color: var(--error-text); font-weight: 700; }
 .composer-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: .7rem; margin-top: .5rem; }
-.composer-feedback { flex: 1 1 auto; display: flex; flex-wrap: wrap; gap: .5rem; min-width: 0; }
-.composer-buttons { display: flex; align-items: center; gap: .5rem; max-width: 100%; }
-.composer-buttons > button, .voice-controls > button:not(.voice-record) { flex-shrink: 0; }
-.composer-buttons > button { padding: .35rem .6rem; font-size: .85rem; }
-.voice-record { min-width: 0; }
+.voice-controls > button:not(.voice-record) { flex-shrink: 0; }
+.voice-record { flex: 0 0 100%; min-width: 0; }
 .agent-warning { color: var(--warning-text); font-size: .8rem; }
 .chat-notice { padding: .5rem; border-left: 3px solid var(--accent); overflow-wrap: anywhere; font-size: .85rem; }
 .toasts { position: absolute; z-index: 5; top: .6rem; right: 1rem; width: min(360px, calc(100% - 2rem)); display: grid; gap: .5rem; pointer-events: none; }
@@ -433,7 +437,7 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
   .chat-toolbar-controls { grid-column: 3; grid-row: 1; width: 100%; padding: .4rem .5rem; border-bottom: 1px solid var(--border); background: var(--surface); }
   .toolbar-view { overflow-wrap: anywhere; }
   .settings-host { display: contents; }
-  .settings-drawer { display: none; position: fixed; top: var(--mobile-viewport-top, 0px); right: calc(100vw - var(--mobile-viewport-left, 0px) - var(--mobile-viewport-width, 100vw)); bottom: auto; left: auto; width: min(360px, calc(var(--mobile-viewport-width, 100vw) * .9)); height: var(--mobile-viewport-height, 100dvh); max-width: none; max-height: none; margin: 0; padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) 1rem; border: 0; border-left: 1px solid var(--border); color: var(--text); background: var(--surface-sidebar); overflow-y: auto; overscroll-behavior: contain; box-shadow: -8px 0 32px var(--modal-shadow); }
+  .settings-drawer { display: none; position: fixed; top: var(--mobile-viewport-top, 0px); right: calc(100vw - var(--mobile-viewport-left, 0px) - var(--mobile-viewport-width, 100vw)); bottom: auto; left: auto; width: min(360px, calc(var(--mobile-viewport-width, 100vw) * .9)); height: var(--mobile-viewport-height, 100dvh); max-width: none; max-height: none; margin: 0; padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) 1rem; border: 0; border-left: 1px solid var(--border); color: var(--text); background: var(--surface-sidebar); overflow-y: auto; overscroll-behavior: none contain; box-shadow: -8px 0 32px var(--modal-shadow); }
   .settings-drawer:popover-open { display: block; }
   .settings-close { display: block; }
   .app-sidebar { grid-column: 1; grid-row: 1; padding: 0; border-right: 0; border-bottom: 1px solid var(--border); background: var(--surface); }

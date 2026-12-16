@@ -363,6 +363,12 @@ object App {
       cls := "app",
       keyboard.view(),
       restartView.confirmation,
+      SessionCreateDialog(sessionCreations, () => settings.close()),
+      route.signal.distinct.changes --> (_ => sessionCreations.cancel()),
+      sessionCreations.created.events --> { snapshot =>
+        chat.acceptTitleInfo(snapshot)
+        notifications.publish(UiNotice("Session created. Open it from the conversation list."))
+      },
       sidebarOpen.signal.changes --> (expanded => if expanded then settings.close()),
       branchBusy --> (busy => { chat.setBranchBusy(busy); scalamode.setBranchBusy(busy) }),
       voice.state.signal
@@ -413,8 +419,7 @@ object App {
             label(
               "Chat agent",
               ChatView.agentSelect(chat, scalamode.state.signal.map(_.pending).combineWith(branchBusy).map(_ || _))
-            ),
-            p(cls := "muted", "Changing agent resets provider continuation, not history.")
+            )
           ),
           liveControls.view(),
           sectionTag(cls := "settings-section", h2("Playback"), speech.autoReadButton()),
@@ -472,7 +477,7 @@ object App {
         pageControls = div(
           cls := "settings-page-controls",
           child <-- route.signal.distinct.map {
-            case ViewRoute.Chat  => ChatView.controls(chat, titles, archives)
+            case ViewRoute.Chat  => ChatView.controls(chat, titles, archives, sessionCreations)
             case ViewRoute.Graph => graphControls
             case _               => emptyNode
           }

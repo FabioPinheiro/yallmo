@@ -39,6 +39,17 @@ final class YallmoProtocolSuite extends FunSuite {
   private val head = MessageId.unsafe("sha256:" + "a" * 64)
   private val blobId = BlobId.from("00000000-0000-0000-0000-000000000001").fold(fail(_), identity)
 
+  test("session creation keeps legacy requests and carries optional display titles") {
+    val legacy = s"""{"name":"s1","head":"${MessageId.value(head)}"}"""
+    assertEquals(legacy.fromJson[SessionsCreate.Params], Right(SessionsCreate.Params(sessionId, head)))
+    val titled = SessionsCreate.Params(sessionId, head, Some("Fork title"))
+    assertEquals(titled.toJson.fromJson[SessionsCreate.Params], Right(titled))
+    assert((legacy.dropRight(1) + ",\"untrusted\":true}").fromJson[SessionsCreate.Params].isLeft)
+    assertEquals(SessionsCreate.defaultTitle(head), s"fork-${MessageId.value(head)}")
+    assert(SessionsCreate.validTitle("x" * SessionsRename.MaxTitleLength))
+    assert(!SessionsCreate.validTitle("x" * (SessionsRename.MaxTitleLength + 1)))
+  }
+
   test("restart parameters are strictly empty and acknowledgment is not completion") {
     assertEquals(ServerRestart.Params().toJson, "{}")
     assertEquals("{}".fromJson[ServerRestart.Params], Right(ServerRestart.Params()))

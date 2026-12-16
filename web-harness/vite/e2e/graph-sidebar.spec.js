@@ -84,9 +84,9 @@ async function setup(page, deferredRead = null, initialMessages = [root, older, 
         return reply(session(target.id));
       }
       case 'sessions.create': {
-        const { name, head } = request.params;
+        const { name, head, title } = request.params;
         expect(sessions.has(name)).toBe(false);
-        sessions.set(name, { id: name, head, agentIds: ['web-user-test'], revision: 1 });
+        sessions.set(name, { id: name, head, agentIds: ['web-user-test'], info: { title: title ?? `fork-${head}` }, revision: 1 });
         publish(name);
         return reply(session(name));
       }
@@ -144,7 +144,7 @@ async function setup(page, deferredRead = null, initialMessages = [root, older, 
   }));
   await page.goto('/#/graph');
   await expect(page.locator('.graph-canvas')).toBeVisible();
-  await expect(page.getByRole('combobox', { name: 'Branches', exact: true })).toHaveValue('siblings');
+  await expect(page.locator('.graph-filters select').first()).toHaveValue('siblings');
   return requests;
 }
 
@@ -385,11 +385,16 @@ test('create a session from Message information without changing existing sessio
   expect(layout.centerDifference).toBeLessThan(2);
   await expect(sidebar.locator('.graph-relations-heading > :first-child')).toHaveText('Children & Sessions');
   await newSession.click();
+  const dialog = page.getByRole('dialog', { name: 'Create Session', exact: true });
+  await expect(dialog.getByRole('textbox', { name: 'Session title', exact: true })).toHaveValue(`fork-${older.id}`);
+  expect(requests.filter(r => r.method === 'sessions.create')).toHaveLength(0);
+  await dialog.getByRole('button', { name: 'Create Session', exact: true }).click();
   await expect.poll(() => requests.filter(r => r.method === 'sessions.create').length).toBe(1);
   const created = requests.find(r => r.method === 'sessions.create').params;
   expect(created.head).toBe(older.id);
-  await expect(sidebar.locator('.graph-message-sessions a')).toHaveText(['Main', created.name]);
-  await sidebar.locator('.graph-message-sessions').getByRole('link', { name: created.name, exact: true }).click();
+  await expect(sidebar.locator('.graph-message-sessions a')).toHaveCount(2);
+  expect(await sidebar.locator('.graph-message-sessions a').allTextContents()).toEqual(expect.arrayContaining(['Main', created.title]));
+  await sidebar.locator('.graph-message-sessions').getByRole('link', { name: created.title, exact: true }).click();
   await expect(sidebar.getByRole('heading', { name: 'Session information', exact: true })).toBeVisible();
   await expect(sidebar.locator('.graph-session-metadata dd').first()).toHaveText(created.name);
   await expect(sidebar.locator('.graph-session-metadata dd').nth(1)).toHaveText(older.id);
@@ -804,7 +809,7 @@ for (const width of [320, 640, 1280]) {
   });
 }
 
-for (const width of [390, 1280]) {
+for (const width of [390, 760, 1280]) {
   test(`Chat and Graph controls belong to the right panel at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });
     await setup(page);
@@ -820,17 +825,20 @@ for (const width of [390, 1280]) {
     await expect(panel.locator('#settings-title')).toHaveText('Session:');
     await expect(panel.locator('.settings-general-title')).toHaveText('Controls & settings');
     const row = panel.locator('.conversation-session-actions');
-    await expect(row.locator('button:visible')).toHaveText(['Edit', 'Reload', 'Archive']);
+    await expect(row.locator('button:visible')).toHaveText(['Edit', 'Reload', 'Archive', 'Fork']);
     const boxes = await row.locator('button:visible').evaluateAll(buttons => buttons.map(button => {
       const box = button.getBoundingClientRect();
-      return { top: box.top, right: box.right };
+      return { top: box.top, left: box.left, right: box.right };
     }));
     expect(new Set(boxes.map(box => box.top)).size).toBe(1);
+    const gaps = boxes.slice(1).map((box, index) => box.left - boxes[index].right);
+    for (const gap of gaps) expect(gap).toBeCloseTo(gaps[0], 1);
     expect(boxes.at(-1).right).toBeLessThanOrEqual((await row.boundingBox()).x + (await row.boundingBox()).width);
     const title = await panel.locator('.conversation-title-display h2').boundingBox();
+    expect(title.y + title.height).toBeLessThanOrEqual(boxes[0].top);
+    await expect(panel).not.toContainText('Changing agent resets provider continuation, not history.');
     const separator = await panel.locator('.settings-page-separator').boundingBox();
     const settings = await panel.locator('.settings-general-title').boundingBox();
-    expect(title.y + title.height).toBeLessThanOrEqual(boxes[0].top);
     expect(separator.y).toBeGreaterThan(boxes[0].top);
     expect(settings.y).toBeGreaterThan(separator.y);
     await expect(page.locator('.graph-toolbar')).toHaveCount(0);
@@ -861,4 +869,63 @@ for (const width of [390, 1280]) {
       await expect(page.locator('#open-settings')).toHaveAccessibleName('Open controls and settings');
     }
   });
+}
+
+for (const width of [390, 1280]) {
+  for (const entry of ['Chat', 'Graph']) {
+    test(`${entry} session creation confirms an editable title at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      const requests = await setup(page);
+      await search(page, 'Main');
+      if (entry === 'Chat') {
+        await page.evaluate(() => { location.hash = '#/chat'; });
+        await expect(page.locator('.chat-main')).toBeVisible();
+        await page.locator('#chat-composer').fill('keep source draft');
+        await openSettings(page);
+      } else {
+        await search(page, older.id);
+      }
+      const trigger = entry === 'Chat' ? page.locator('#fork-session')
+        : page.locator('.graph-message-sidebar').getByRole('button', { name: 'New Session', exact: true });
+      await expect(trigger).toBeEnabled();
+      const dialog = page.getByRole('dialog', { name: 'Create Session', exact: true });
+      for (const dismiss of ['Cancel', 'Escape']) {
+        if (entry === 'Chat') await openSettings(page);
+        await trigger.click();
+        await expect(dialog).toBeVisible();
+        expect(await dialog.evaluate(element => element.matches(':modal'))).toBe(true);
+        await expect(dialog.getByRole('textbox', { name: 'Session title', exact: true })).toBeFocused();
+        await expect(dialog.getByRole('button')).toHaveText(['Cancel', 'Create Session']);
+        if (dismiss === 'Cancel') await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+        else await page.keyboard.press('Escape');
+        await expect(dialog).toBeHidden();
+        expect(requests.filter(r => r.method === 'sessions.create')).toHaveLength(0);
+        if (entry === 'Chat' && width <= 700) await expect(page.locator('#open-settings')).toBeFocused();
+        else await expect(trigger).toBeFocused();
+      }
+      if (entry === 'Chat') await openSettings(page);
+      await trigger.click();
+      const title = dialog.getByRole('textbox', { name: 'Session title', exact: true });
+      await expect(title).toHaveValue(`fork-${older.id}`);
+      await title.fill('   ');
+      await expect(dialog.getByRole('button', { name: 'Create Session', exact: true })).toBeDisabled();
+      await title.fill(`  ${entry} fork  `);
+      await title.press('Enter');
+      await expect(dialog).toBeHidden();
+      await expect.poll(() => requests.filter(r => r.method === 'sessions.create').length).toBe(1);
+      const created = requests.find(r => r.method === 'sessions.create').params;
+      expect(created).toEqual({ name: expect.any(String), head: older.id, title: `${entry} fork` });
+      expect(created.name).not.toBe('main');
+      if (entry === 'Chat') {
+        if (await settingsPanel(page).isVisible()) await closeSettings(page);
+        await expect(page.locator('#chat-composer')).toHaveValue('keep source draft');
+        await expect(page.locator('.toolbar-context')).toHaveText('Chat (Main)');
+      } else {
+        await expect(page.locator('.graph-message-sessions')).toContainText('Graph fork');
+      }
+      if (width <= 700) await page.locator('.sidebar-bar').click();
+      await expect(page.locator('.conversation-list')).toContainText(`${entry} fork`);
+      expect(requests.filter(r => ['turn.submit', 'branches.submit', 'sessions.moveHead', 'sessions.rename'].includes(r.method))).toHaveLength(0);
+    });
+  }
 }

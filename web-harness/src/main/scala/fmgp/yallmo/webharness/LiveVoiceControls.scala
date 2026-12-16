@@ -139,7 +139,6 @@ private[webharness] final class LiveVoiceControls(
       hidden <-- state.map(_.error.isEmpty),
       child.text <-- state.map(_.error.getOrElse(""))
     ),
-    p(cls := "muted", "Nothing is sent automatically."),
     button(
       typ := "button",
       hidden <-- state.map(!_.busy),

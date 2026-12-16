@@ -98,4 +98,42 @@ final class GraphSessionCreateModelSuite extends FunSuite {
     assert(h.model.attempts.now()(head).reviewRequired)
     h.owner.killSubscriptions()
   }
+  test("confirmation captures its head, edits the default title and makes no request before confirm") {
+    val h = new Harness
+    h.model.begin(head)
+    assertEquals(h.model.draft.now(), Some(SessionCreationDraft(head, SessionsCreate.defaultTitle(head))))
+    assert(h.requests.isEmpty)
+    h.model.begin(other)
+    assertEquals(h.model.draft.now().map(_.head), Some(head))
+    h.model.changeTitle("  A new branch  ")
+    h.model.confirm(); h.model.confirm()
+    assertEquals(h.requests.size, 1)
+    assertEquals(h.requests.head._1.head, head)
+    assertEquals(h.requests.head._1.title, Some("A new branch"))
+    assert(h.model.draft.now().isEmpty)
+    h.owner.killSubscriptions()
+  }
+
+  test("cancel and disconnect discard unsubmitted creation; invalid titles or busy work cannot confirm") {
+    val h = new Harness
+    h.model.begin(head); h.model.cancel(); h.model.confirm()
+    assert(h.requests.isEmpty)
+    h.model.begin(head); h.model.disable(); h.model.confirm()
+    assert(h.model.draft.now().isEmpty)
+    assert(h.requests.isEmpty)
+    h.model.configure(info)
+    h.model.begin(head)
+    for value <- List("", "   ", "x" * (SessionsRename.MaxTitleLength + 1), "line\nbreak", "a\u2028b", "a\tb") do {
+      h.model.changeTitle(value); h.model.confirm()
+      assert(h.requests.isEmpty, value)
+      assert(h.model.draft.now().nonEmpty)
+    }
+    h.model.changeTitle("Valid title")
+    h.busy = true; h.model.confirm()
+    assert(h.requests.isEmpty)
+    h.busy = false; h.model.confirm()
+    assertEquals(h.requests.size, 1)
+    h.owner.killSubscriptions()
+  }
+
 }

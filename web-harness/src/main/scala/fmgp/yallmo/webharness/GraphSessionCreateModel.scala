@@ -15,6 +15,9 @@ private[webharness] final case class GraphSessionCreation(
     notice: String = ""
 )
 
+/** Captured source and editable title; opening or dismissing the dialog never publishes a session. */
+private[webharness] final case class SessionCreationDraft(head: MessageId, title: String)
+
 /** Each explicit creation captures a stable new ID and message. Unknown outcomes are never retried automatically. */
 private[webharness] final class GraphSessionCreateModel(
     create: SessionsCreate.Params => Future[SessionState],
@@ -22,6 +25,7 @@ private[webharness] final class GraphSessionCreateModel(
     otherBusy: () => Boolean
 )(using ExecutionContext) {
   val enabled = Var(false)
+  val draft = Var(Option.empty[SessionCreationDraft])
   val attempts = Var(Map.empty[MessageId, GraphSessionCreation])
   val created = new EventBus[SessionState]
   private var epoch = 0L
@@ -34,6 +38,7 @@ private[webharness] final class GraphSessionCreateModel(
   def disable(): Unit = {
     epoch += 1
     enabled.set(false)
+    cancel()
     attempts.update(_.map { case (head, attempt) =>
       head -> (if attempt.saving then uncertain(attempt) else attempt)
     })
@@ -53,15 +58,28 @@ private[webharness] final class GraphSessionCreateModel(
       .fold(values)(attempt => values.updated(head, attempt.copy(reviewRequired = false, notice = "")))
   }
 
-  def createAt(head: MessageId): Unit =
-    if enabled.now() && !otherBusy() && !attempts.now().values.exists(_.saving) &&
+  def canCreate(head: MessageId): Boolean =
+    enabled.now() && !otherBusy() && !attempts.now().values.exists(_.saving) &&
       !attempts.now().get(head).exists(_.reviewRequired)
-    then {
+
+  def begin(head: MessageId): Unit = if draft.now().isEmpty && canCreate(head) then
+    draft.set(Some(SessionCreationDraft(head, SessionsCreate.defaultTitle(head))))
+
+  def changeTitle(value: String): Unit = draft.update(_.map(_.copy(title = value)))
+  def cancel(): Unit = draft.set(None)
+
+  def confirm(): Unit = draft.now().filter(d => canCreate(d.head) && SessionsCreate.validTitle(d.title)).foreach { d =>
+    cancel()
+    createAt(d.head, Some(d.title.trim))
+  }
+
+  def createAt(head: MessageId, title: Option[String] = None): Unit =
+    if canCreate(head) && title.forall(SessionsCreate.validTitle) then {
       val attempt = GraphSessionCreation(SessionId.fresh())
       val current = epoch
       val connection = connectionVersion()
       attempts.update(_.updated(head, attempt))
-      create(SessionsCreate.Params(attempt.name, head)).onComplete { result =>
+      create(SessionsCreate.Params(attempt.name, head, title.map(_.trim))).onComplete { result =>
         if current == epoch then {
           if connection != connectionVersion() then disable()
           else

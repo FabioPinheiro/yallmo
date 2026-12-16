@@ -143,13 +143,14 @@ private[webharness] object GraphMessageInfoView {
           button(
             typ := "button",
             "New Session",
+            new HtmlAttr("aria-haspopup", StringAsIsCodec) := "dialog",
             disabled <-- creations.enabled.signal
               .combineWith(creations.attempts.signal, busy, confirmed)
               .map { (enabled, attempts, busy, confirmed) =>
                 !enabled || busy || !confirmed || attempts.values.exists(_.saving) ||
                 attempts.get(message.id).exists(_.reviewRequired)
               },
-            onClick --> (_ => creations.createAt(message.id))
+            onClick --> (_ => creations.begin(message.id))
           )
         )
       ),

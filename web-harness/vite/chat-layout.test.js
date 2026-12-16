@@ -114,7 +114,7 @@ test("session name sits above a single action row, followed by the settings sepa
   const dom = new JSDOM(`<!doctype html><style>${stylesheet}</style>
     <div class="settings-page-controls"><div class="conversation-title-display has-actions">
       <h2>Session name</h2><div class="conversation-session-actions">
-        <button>Edit</button><button>Reload</button><span class="conversation-archive"><button>Archive</button></span>
+        <button>Edit</button><button>Reload</button><span class="conversation-archive"><button>Archive</button></span><button>Fork</button>
       </div>
     </div></div><hr class="settings-page-separator"><h2 class="settings-general-title">Controls &amp; settings</h2>`);
   try {
@@ -123,6 +123,7 @@ test("session name sits above a single action row, followed by the settings sepa
     assert.equal(style(".conversation-session-actions").display, "flex");
     assert.equal(style(".conversation-session-actions").flexWrap, "nowrap");
     assert.equal(style(".conversation-session-actions").overflowX, "auto");
+    assert.equal(style(".conversation-archive").flexGrow, "0", "Archive must not push Fork away from the action group");
     assert.equal(style("button").whiteSpace, "nowrap");
     assert.equal(style("button").minBlockSize, "44px");
     assert.match(style(".settings-page-separator").borderBlockStart, /^1px solid /);
@@ -145,6 +146,23 @@ test("shared settings actions have no internal section borders and account keeps
     assert.equal(style(".server-restart > button").inlineSize, "100%");
     assert.equal(style(".username").textTransform, "none");
     assert.equal(style(".username").overflowWrap, "anywhere");
+  } finally {
+    dom.window.close();
+  }
+});
+
+test("session creation uses a bounded scrollable native modal and touch-sized actions", () => {
+  const dom = new JSDOM(`<!doctype html><style>${stylesheet}</style>
+    <dialog class="session-create-dialog"><form><label>Session title<input></label>
+      <div class="session-create-actions"><button>Cancel</button><button>Create Session</button></div></form></dialog>`);
+  try {
+    const style = selector => dom.window.getComputedStyle(dom.window.document.querySelector(selector));
+    assert.equal(style("dialog").display, "none", "closed native dialogs must not be forced visible");
+    assert.equal(style("dialog").overflow, "auto");
+    assert.equal(style("form").display, "grid");
+    assert.equal(style(".session-create-actions").display, "flex");
+    assert.equal(style("button").minBlockSize, "44px");
+    assert.equal(style("input").minBlockSize, "44px");
   } finally {
     dom.window.close();
   }

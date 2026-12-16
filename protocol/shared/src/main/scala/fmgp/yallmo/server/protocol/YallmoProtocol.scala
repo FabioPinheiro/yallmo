@@ -545,8 +545,16 @@ object YallmoProtocol {
   /** Creates a new named session at an existing message, without executing an agent or copying messages. */
   object SessionsCreate {
     val method = "sessions.create"
+
+    /** Optional title is set at creation; omission preserves the existing fork-from-message default. */
     @jsonNoExtraFields
-    final case class Params(name: SessionId, head: MessageId) derives JsonCodec
+    final case class Params(name: SessionId, head: MessageId, title: Option[String] = None) derives JsonCodec
+
+    def defaultTitle(head: MessageId): String = s"fork-${MessageId.value(head)}"
+
+    def validTitle(value: String): Boolean =
+      value.trim.nonEmpty && value.trim.length <= SessionsRename.MaxTitleLength &&
+        !value.exists(char => Character.isISOControl(char) || char == '\u2028' || char == '\u2029')
     type Result = SessionState
   }
 

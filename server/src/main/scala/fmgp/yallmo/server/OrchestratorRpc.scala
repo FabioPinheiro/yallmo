@@ -368,6 +368,10 @@ private[server] final class OrchestratorRpc(
             for {
               owner <- operator(state)
               request <- decode[SessionsCreate.Params](params)
+              _ <- ZIO
+                .fail(JsonRpc.Error.InvalidParams)
+                .when(request.title.exists(value => !SessionsCreate.validTitle(value)))
+              title = request.title.map(_.trim).getOrElse(SessionsCreate.defaultTitle(request.head))
               found <- domain(master.getMessage(request.head))
               _ <- ZIO.fromOption(found).orElseFail(JsonRpc.Error(ErrorCode.NotFound, "Message not found"))
               author = UserId.websiteAgent(owner)
@@ -376,7 +380,7 @@ private[server] final class OrchestratorRpc(
                 master.createSession(
                   request.name,
                   Chunk(author),
-                  Some(SessionInfo(title = Some(s"fork-${MessageId.value(request.head)}")))
+                  Some(SessionInfo(title = Some(title)))
                 )
               )
               session <- domain(master.moveSessionHead(request.name, None, request.head))

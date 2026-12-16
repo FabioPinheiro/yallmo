@@ -608,7 +608,7 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
 .settings-page-controls .conversation-session-actions { display: flex; align-items: flex-start; gap: .35rem; flex-wrap: nowrap; overflow-x: auto; }
 .settings-page-controls .conversation-session-actions > * { flex: 0 0 auto; }
 .settings-page-controls .conversation-session-actions button { padding-inline: .4rem; white-space: nowrap; }
-.settings-page-controls .conversation-session-actions .conversation-archive { flex: 1 1 auto; min-inline-size: 0; }
+.settings-page-controls .conversation-session-actions .conversation-archive { flex: 0 0 auto; min-inline-size: 0; }
 .settings-page-controls .conversation-session-actions .conversation-archive .error { white-space: normal; overflow-wrap: anywhere; }
 .settings-page-separator { margin: 0 0 1rem; border: 0; border-block-start: 1px solid var(--border); }
 .settings-general-title { margin: 0 0 .75rem; font-size: 1.15rem; overflow-wrap: anywhere; }
@@ -617,3 +617,14 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
 .settings-actions .server-restart { display: grid; gap: .8rem; min-inline-size: 0; }
 .settings-actions .server-restart > button { inline-size: 100%; }
 .settings-section h2 .username { text-transform: none; letter-spacing: normal; }
+
+.session-create-dialog { inline-size: min(30rem, calc(100% - 2rem)); max-block-size: calc(100dvh - 2rem); overflow: auto; padding: 1.2rem; border: 1px solid var(--control-border); border-radius: 12px; color: var(--text); background: var(--surface-sidebar); }
+.session-create-dialog:modal { overscroll-behavior: contain; }
+.session-create-dialog::backdrop { background: var(--backdrop); overflow: hidden; overscroll-behavior: contain; }
+.session-create-dialog form { display: grid; gap: .75rem; margin-block-start: 1rem; }
+.session-create-dialog input { inline-size: 100%; min-inline-size: 0; min-block-size: 44px; }
+.session-create-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .75rem; }
+.session-create-actions button { min-block-size: 44px; }
+/* Four session actions fit narrow settings columns without wrapping their labels. */
+.settings-page-controls .conversation-session-actions { gap: .25rem; }
+.settings-page-controls .conversation-session-actions button { padding-inline: .25rem; }

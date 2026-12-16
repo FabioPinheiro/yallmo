@@ -42,7 +42,7 @@ Phone:   [ YALLMO ] [ Chat (<session name>) ] [ Microphone / Settings ]
 - **Desktop:** always open beside the content; no opener, close button, backdrop, or blocked page.
 - **Phone:** closed by default; Settings three-dot button (`⋮`) opens a right overlay, up to 360px / 90% of the screen, above the keyboard.
 - **Sections, top to bottom:**
-  - **Session:** on Chat, the session name followed by a single **Edit · Reload · Archive/Unarchive** action row. On Graph the heading is **Graph**, followed by metadata search, Branches, Author, Reorganize and Live. These no longer occupy a row above the content. The graph information sidebar stays separate.
+  - **Session:** on Chat, the session name followed by a single **Edit · Reload · Archive/Unarchive · Fork** action row. On Graph the heading is **Graph**, followed by metadata search, Branches, Author, Reorganize and Live. These no longer occupy a row above the content. The graph information sidebar stays separate.
   - A horizontal separator followed by **Controls & settings** introduces the existing controls below. Other pages show only **Controls & settings**, without an empty page section or separator.
   - **Agent:** chat-agent picker.
   - **Live dictation:** start/stop, language, transcription agent, preview, cancel; Chat only when available.
@@ -78,7 +78,6 @@ Phone:   [ YALLMO ] [ Chat (<session name>) ] [ Microphone / Settings ]
 │ ┌──────────────────────────────┐ │
 │ │ Your words appear here…      │ │
 │ └──────────────────────────────┘ │
-│ Nothing is sent automatically.   │
 ├──────────────────────────────────┤
 │ PLAYBACK                         │
 │ [ Read replies aloud: Off      ] │
@@ -101,7 +100,7 @@ Phone:   [ YALLMO ] [ Chat (<session name>) ] [ Microphone / Settings ]
 
 ### Page #chat
 
-The transcript and composer fill the content area. A **Session:** heading, session name and single-row **Edit · Reload · Archive/Unarchive** actions are at the top of the right-hand panel, above a horizontal separator and the **Controls & settings** heading (the three-dot drawer on phones), not above the transcript. Closing and reopening the drawer preserves title drafts. The rename keyboard command opens the drawer when necessary.
+The transcript and composer fill the content area. A **Session:** heading, session name and single-row **Edit · Reload · Archive/Unarchive · Fork** actions are at the top of the right-hand panel, above a horizontal separator and the **Controls & settings** heading (the three-dot drawer on phones), not above the transcript. Closing and reopening the drawer preserves title drafts. The rename keyboard command opens the drawer when necessary. **Fork** opens a native **Create Session** dialog at the captured saved head. The default `fork-<headMessageId>` title is editable; **Cancel**/Escape do nothing, and **Create Session** creates a new session without changing the source or its draft. The new session joins the conversation list; it is not automatically opened.
 
 ### Page `#/graph` — layout draft
 
@@ -164,3 +163,6 @@ Graph ordering and stability:
 - **Vertical position follows ancestry**
 - **Horizontal tree order uses the root message's creation timestamp**
 - **Sibling branches use the first child's creation timestamp**
+### Session creation confirmation
+
+Chat **Fork** and Graph message **New Session** share one application-owned native modal. It captures the message before opening, focuses the title input and provides exactly **Cancel** and **Create Session** buttons. Confirmation validates a nonblank single-line title (up to 256 characters), generates one stable session ID, and submits `sessions.create` once with the captured head and title. Closing with Cancel/Escape or changing routes makes no request. Disconnection closes unsubmitted dialogs; uncertain submitted outcomes still require explicit review and are never automatically replayed. Graph acknowledgements update markers even while Live is paused. The title is persisted in the creation request, not by a later rename.

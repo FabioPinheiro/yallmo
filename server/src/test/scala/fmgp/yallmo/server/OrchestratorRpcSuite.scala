@@ -1150,61 +1150,83 @@ final class OrchestratorRpcSuite extends ZSuite {
     })
   }
 
-  testZ("creating a session at a stored message preserves its source and messages and never runs inference") {
-    ZIO.scoped(for {
-      configured <- backend
-      master = configured.application.master
-      source = SessionId.unsafe("source")
-      target = SessionId.unsafe("from-message")
-      _ <- master.createSession(source, Chunk(executable))
-      original <- master.append(
-        source,
-        executable,
-        Chunk(MessagePayload.Assistant("first"), MessagePayload.Assistant("second"))
-      )
-      head = original.messages.head.id
-      before <- master.listMessages
-      rpc = new OrchestratorRpc(configured)
-      operator <- rpc.openConnection
-      viewer <- rpc.openConnection
-      _ <- ZIO.addFinalizer(rpc.disconnect(operator) *> rpc.disconnect(viewer))
-      operatorInfo <- init(rpc, operator, Some(alice))
-      viewerInfo <- init(rpc, viewer, None)
-      wire = JsonRpc.Request(Json.Str("create"), SessionsCreate.method, SessionsCreate.Params(target, head)).toJson
-      denied <- rpc.handle(wire, viewer).map(_.get)
-      missing <- rpc
-        .handle(
-          JsonRpc
-            .Request(
-              Json.Str("missing"),
-              SessionsCreate.method,
-              SessionsCreate.Params(SessionId.unsafe("missing"), MessageId.sha256("missing"))
-            )
-            .toJson,
-          operator
+  for title <- List(None, Some("  Editable fork title  ")) do
+    testZ(s"creating a session at a stored message preserves its source and messages (title=$title)") {
+      ZIO.scoped(for {
+        configured <- backend
+        master = configured.application.master
+        source = SessionId.unsafe("source")
+        target = SessionId.unsafe("from-message")
+        _ <- master.createSession(source, Chunk(executable))
+        original <- master.append(
+          source,
+          executable,
+          Chunk(MessagePayload.Assistant("first"), MessagePayload.Assistant("second"))
         )
-        .map(_.get)
-      created <- rpc.handle(wire, operator).map(_.get)
-      duplicate <- rpc.handle(wire, operator).map(_.get)
-      saved <- master.loadSession(target)
-      retained <- master.loadSession(source)
-      after <- master.listMessages
-      summaries <- master.listSessions
-    } yield {
-      assert(success[Initialize.Result](operatorInfo).methods.contains(SessionsCreate.method))
-      assert(!success[Initialize.Result](viewerInfo).methods.contains(SessionsCreate.method))
-      assertEquals(error(denied).code, ErrorCode.Forbidden)
-      assertEquals(error(missing).code, ErrorCode.NotFound)
-      assertEquals(success[SessionState](created).head, Some(head))
-      assertEquals(success[SessionState](created).info.flatMap(_.title), Some(s"fork-${MessageId.value(head)}"))
-      assertEquals(saved.info.flatMap(_.title), Some(s"fork-${MessageId.value(head)}"))
-      assertEquals(error(duplicate).code, ErrorCode.Conflict)
-      assertEquals(saved.messages, original.messages.take(1))
-      assertEquals(retained, original)
-      assertEquals(after.toSet, before.toSet)
-      assert(!summaries.exists(_.id.value == "missing"))
-    })
-  }
+        head = original.messages.head.id
+        before <- master.listMessages
+        rpc = new OrchestratorRpc(configured)
+        operator <- rpc.openConnection
+        viewer <- rpc.openConnection
+        _ <- ZIO.addFinalizer(rpc.disconnect(operator) *> rpc.disconnect(viewer))
+        operatorInfo <- init(rpc, operator, Some(alice))
+        viewerInfo <- init(rpc, viewer, None)
+        wire = JsonRpc
+          .Request(Json.Str("create"), SessionsCreate.method, SessionsCreate.Params(target, head, title))
+          .toJson
+        denied <- rpc.handle(wire, viewer).map(_.get)
+        missing <- rpc
+          .handle(
+            JsonRpc
+              .Request(
+                Json.Str("missing"),
+                SessionsCreate.method,
+                SessionsCreate.Params(SessionId.unsafe("missing"), MessageId.sha256("missing"))
+              )
+              .toJson,
+            operator
+          )
+          .map(_.get)
+        invalid <- ZIO.foreach(List("", "  ", "x" * 257, "line\nbreak", "a\u2028b", "a\tb")) { value =>
+          rpc
+            .handle(
+              JsonRpc
+                .Request(
+                  Json.Str("invalid-title"),
+                  SessionsCreate.method,
+                  SessionsCreate.Params(SessionId.unsafe("invalid-title"), head, Some(value))
+                )
+                .toJson,
+              operator
+            )
+            .map(_.get)
+        }
+        created <- rpc.handle(wire, operator).map(_.get)
+        duplicate <- rpc.handle(wire, operator).map(_.get)
+        saved <- master.loadSession(target)
+        retained <- master.loadSession(source)
+        after <- master.listMessages
+        summaries <- master.listSessions
+      } yield {
+        assert(success[Initialize.Result](operatorInfo).methods.contains(SessionsCreate.method))
+        assert(!success[Initialize.Result](viewerInfo).methods.contains(SessionsCreate.method))
+        assertEquals(error(denied).code, ErrorCode.Forbidden)
+        assertEquals(error(missing).code, ErrorCode.NotFound)
+        invalid.foreach(reply => assertEquals(error(reply), JsonRpc.Error.InvalidParams))
+        assert(!summaries.exists(_.id.value == "invalid-title"))
+        assertEquals(success[SessionState](created).head, Some(head))
+        assertEquals(
+          success[SessionState](created).info.flatMap(_.title),
+          Some(title.fold(SessionsCreate.defaultTitle(head))(_.trim))
+        )
+        assertEquals(saved.info.flatMap(_.title), Some(title.fold(SessionsCreate.defaultTitle(head))(_.trim)))
+        assertEquals(error(duplicate).code, ErrorCode.Conflict)
+        assertEquals(saved.messages, original.messages.take(1))
+        assertEquals(retained, original)
+        assertEquals(after.toSet, before.toSet)
+        assert(!summaries.exists(_.id.value == "missing"))
+      })
+    }
 
   private val restartUsers = Map(
     UserId("alice") -> TestWebSession.users(UserId("alice")).copy(admin = true),

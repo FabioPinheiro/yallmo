@@ -12,28 +12,36 @@ import scala.scalajs.js
 
 /** Laminar chat components placed in the application shell by [[App]].
   *
-  * Desktop layout (App owns the shell, branding, navigation, identity controls and notifications):
+  * Desktop layout: [[App]] owns the three-column shell, top toolbar, settings panel and notifications.
   * {{{
-  * +-------------------------+--------------------------------------------------+
-  * | YALLMO                  | User | Log out | Mode     🌐 | Live | Auto-read   |
-  * | Navigation links        |                            Agent v | Reconnect    |
-  * |-------------------------+--------------------------------------------------+
-  * | sidebar(model, ...)     | apply(model, client)                             |
-  * |                         | Conversation title               Reload history |
-  * | New conversation        |--------------------------------------------------|
-  * |                         | Scrollable history                               |
-  * | Unsent draft (if any)   |   Persisted message/tool cards                   |
-  * | Conversations    Reload |   Server observations (pending publication)    |
-  * |                         |                                                  |
-  * | Scrollable session list |--------------------------------------------------|
-  * |                         | Recovery notice (only when needed)               |
-  * |                         | Editable message composer                        |
-  * |                         | Status / warning  Dictation / Stop  Discard Send |
-  * +-------------------------+--------------------------------------------------+
+  * +------------------------+------------------------------------+----------------------------------+
+  * | Application sidebar    | Chat (<session name>) / quick mic  | Session:                         |
+  * | YALLMO / view links    |------------------------------------| Session name                     |
+  * |                        | apply(...)                         | controls(...)                    |
+  * | sidebar(...)           | Scrollable history                 | [Edit] [Reload] [Archive] [Fork]  |
+  * | New conversation       |   Saved message/tool cards         |----------------------------------|
+  * | Unsent draft (if any)  |   Server-observed pending messages | Controls & settings              |
+  * | Conversations  Reload  |                                    | Agent picker                     |
+  * | Show archived          |                                    | Live dictation / language        |
+  * | Scrollable session list|------------------------------------| Preview (active/text/error only) |
+  * |                        | Recovery notice (when needed)      | Playback                         |
+  * |                        | Editable message composer          | Status / Reconnect               |
+  * |                        | Status / warning                   | Rebuild & restart (if available) |
+  * |                        | Dictation / Stop / Discard / Send  | DEBUG / Commands                 |
+  * |                        |                                    | Account <username> / Log out     |
+  * +------------------------+------------------------------------+----------------------------------+
   * }}}
   *
-  * On narrow screens the sidebar collapses behind App's Menu button. Transient notifications appear at the top-right
-  * below the toolbar; they are separate from inline recovery guidance.
+  * [[sidebar]] supplies conversation navigation, [[controls]] supplies the session title editor and action row, and
+  * [[apply]] supplies only the transcript and composer. The session controls are mounted at the top of App's right
+  * panel, not above the transcript. Fork opens the shared [[SessionCreateDialog]] to edit the default title and confirm
+  * creation at the saved head; the source session and its draft remain unchanged.
+  *
+  * On phones (700px or narrower), the top row contains the YALLMO navigation opener, centered Chat/session caption,
+  * quick microphone and three-dot settings opener. The left navigation and right settings panels become separate
+  * dismissible drawers; only one opens at a time. The same settings controls stay mounted when the drawer closes or the
+  * breakpoint changes. The navigation opener, microphone and settings opener float only while the normal top row is
+  * offscreen. Transient notifications overlay the content and remain separate from inline recovery guidance.
   *
   * All components observe the same application-root [[ChatModel]]. Sending clears the composer but leaves it editable
   * for the next draft; only real server observations enter the transcript, before turn completion. History follows new
@@ -116,7 +124,7 @@ private[webharness] object ChatView {
     )
   }
 
-  /** Shared-toolbar agent selection, populated from configured agent IDs. */
+  /** Agent selection in the shared right-hand settings panel, populated from configured agent IDs. */
   def agentSelect(model: ChatModel, busy: Signal[Boolean] = Val(false)): HtmlElement = {
     val state = model.state.signal
     val choices = state.map(s => (s.agents, s.current.agent.filter(s.agents.contains))).distinct
@@ -124,7 +132,6 @@ private[webharness] object ChatView {
       cls := "agent-select",
       idAttr := "configured-agent",
       aria.label := "Configured agent",
-      title := "Changing agent resets provider continuation, not history.",
       disabled <-- state.combineWith(busy).map { case (s, running) =>
         running || s.currentPending.nonEmpty
       },
@@ -269,8 +276,22 @@ private[webharness] object ChatView {
   }
 
   /** Page controls live in the shared right-hand panel, independently of the transcript. */
-  def controls(model: ChatModel, titles: ConversationTitleModel, archives: ConversationArchiveModel): HtmlElement = {
+  def controls(
+      model: ChatModel,
+      titles: ConversationTitleModel,
+      archives: ConversationArchiveModel,
+      creations: GraphSessionCreateModel
+  ): HtmlElement = {
     val state = model.state.signal
+    val head = state
+      .map(s =>
+        Option
+          .unless(s.current.creating || s.current.loading || s.current.failure.nonEmpty)(s.current.snapshot)
+          .flatten
+          .flatMap(_.messages.lastOption.map(_.id))
+      )
+      .distinct
+    val attempt = head.combineWith(creations.attempts.signal).map((head, attempts) => head.flatMap(attempts.get))
     div(
       cls := "conversation-header chat-heading",
       ConversationTitleEditor(
@@ -294,8 +315,30 @@ private[webharness] object ChatView {
             disabled <-- state.map(_.currentPending.nonEmpty),
             onClick --> (_ => model.reload())
           ),
-          ConversationArchiveControl(model, archives)
+          ConversationArchiveControl(model, archives),
+          button(
+            typ := "button",
+            "Fork",
+            idAttr := "fork-session",
+            new HtmlAttr("aria-haspopup", StringAsIsCodec) := "dialog",
+            disabled <-- head.combineWith(state, creations.enabled.signal, creations.attempts.signal).map {
+              case (head, state, _, _) =>
+                !state.enabled || state.pending.nonEmpty || state.voiceBusy || head.forall(h => !creations.canCreate(h))
+            },
+            onClick.compose(_.withCurrentValueOf(head).map(_._2)) --> (_.foreach(creations.begin))
+          )
         )
+      ),
+      p(
+        role := "status",
+        hidden <-- attempt.map(_.forall(a => !a.saving && a.notice.isEmpty)),
+        child.text <-- attempt.map(_.fold("")(a => if a.saving then "Creating session…" else a.notice))
+      ),
+      button(
+        typ := "button",
+        "I reviewed sessions; allow another creation",
+        hidden <-- attempt.map(_.forall(!_.reviewRequired)),
+        onClick.compose(_.withCurrentValueOf(head).map(_._2)) --> (_.foreach(creations.reviewed))
       )
     )
   }

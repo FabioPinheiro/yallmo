@@ -433,7 +433,9 @@ These actions never resend the user prompt as a new message. A new agent run can
 
 Saved history contains only real server-issued message IDs and timestamps. A local grey `message message-fake` card
 at the end of the transcript shows waiting/recovery status until the pending turn resolves; it is never saved or counted
-in usage totals. The composer has a screen-reader-only Message label and a circular up-arrow Send button to the right
+in usage totals. During recovery, this single status card shows the latest connection/recovery notice, including
+reconnection progress, instead of duplicating it near the input. Terminal errors remain near the input for review.
+The composer has a screen-reader-only Message label and a circular up-arrow Send button to the right
 of the text area, with no actions row. Send itself creates no prompt bubble:
 it captures the author, agent, parent and draft once, clears the composer, and leaves the next draft editable.
 Server observations appear immediately as **Pending publication**; canonical confirmations promote them

@@ -355,7 +355,10 @@ private[webharness] object ChatView {
     val follow = Var(true)
     // Presentation only: never add this placeholder to saved history or usage calculations.
     val waiting = state.map { s =>
-      if s.currentPending.exists(_.recovering) then "Recovering the original turn; no prompt will be resent…"
+      if s.currentPending.exists(_.recovering) then
+        Option
+          .when(s.current.notice.nonEmpty)(s.current.notice)
+          .getOrElse("Recovering the original turn; no prompt will be resent…")
       else if s.currentPending.nonEmpty then "Waiting for the terminal result…"
       else if s.pending.nonEmpty then "Waiting for another conversation…"
       else ""
@@ -497,7 +500,7 @@ private[webharness] object ChatView {
             },
           child <-- waiting.map {
             case ""   => emptyNode
-            case text => div(cls := "message message-fake", text)
+            case text => div(cls := "message message-fake", role := "status", text)
           }
         )
       ),
@@ -513,7 +516,7 @@ private[webharness] object ChatView {
           cls := "chat-notice",
           role := "status",
           aria.live := "polite",
-          hidden <-- current.map(_.notice.isEmpty),
+          hidden <-- state.map(s => s.current.notice.isEmpty || s.currentPending.exists(_.recovering)),
           child.text <-- current.map(_.notice)
         ),
         form(

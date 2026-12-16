@@ -67,9 +67,14 @@ for (const terminal of ['succeeded', 'failed', 'unknown']) {
     await page.locator('#chat-composer').fill('synthetic next draft');
     expect(submitted.recoveryId).toMatch(/^[a-f0-9-]{36}$/);
     closeRpc();
-    await expect(page.getByText(
-      'Reconnected. The original turn is still running; following saved progress. No prompt was resent.', { exact: true },
-    )).toBeVisible();
+    const recoveryStatus = page.locator('.messages > .message-fake');
+    await expect(recoveryStatus).toHaveCount(1);
+    await expect(recoveryStatus).toHaveText(
+      'Reconnected. The original turn is still running; following saved progress. No prompt was resent.',
+    );
+    await expect(recoveryStatus).toHaveAttribute('role', 'status');
+    await expect(page.locator('.chat-notice')).toBeHidden();
+    expect(await page.locator('.messages').evaluate(element => element.lastElementChild.classList.contains('message-fake'))).toBe(true);
     expect(sockets).toBe(2);
     await expect(page.locator('.toast').filter({ hasText: 'Reconnecting to server (attempt 1/5).' })).toBeVisible();
     await expect(page.locator('.toast').filter({ hasText: 'Reconnected to server on attempt 1/5.' })).toBeVisible();

@@ -7,7 +7,8 @@ import scala.scalajs.js.annotation.JSGlobal
 import scala.util.control.NonFatal
 
 /** Mount-owned interop in an otherwise empty host. Vite returns sanitized Markdown and asynchronously enhances Mermaid
-  * fences as inert images. Unmount cancels late updates. A missing bridge falls back to text, never unsanitized HTML.
+  * fences as isolated SVG documents. Unmount cancels late updates. A missing bridge falls back to text, never
+  * unsanitized HTML.
   */
 private[webharness] object MarkdownView {
   @js.native

@@ -146,3 +146,25 @@ test("Scala source files preserve empty content, trailing newlines and oversized
     if (source.length > 50000) assert.equal(body.querySelector(".hljs"), null);
   }
 });
+
+test("only explicitly closed Mermaid fences are eligible for diagram rendering", () => {
+  for (const fencedOnly of [false, true]) {
+    for (const source of [
+      '```mermaid\nflowchart LR\n A-->B',
+      '````mermaid\nflowchart LR\n A-->B\n```',
+      '~~~mermaid\nflowchart LR\n A-->B\n```',
+      '```mermaid\nflowchart LR\n A-->B\n``` not a closing fence',
+    ]) {
+      const body = render(source, { fencedOnly });
+      assert.equal(body.querySelector(".language-mermaid"), null);
+      assert.match(body.querySelector("code").textContent, /A-->B/);
+    }
+    for (const source of [
+      '~~~MERMAID\nflowchart LR\n A-->B\n~~~~  \n',
+      '````mermaid\nflowchart LR\n A-->B\n`````\n',
+      '```mermaid\nflowchart LR\n A-->B\n```\n',
+    ]) assert.ok(render(source, { fencedOnly }).querySelector(".language-mermaid"));
+  }
+  assert.ok(render('> ```mermaid\n> flowchart LR\n> A-->B\n> ```').querySelector('.language-mermaid'));
+  assert.ok(render('- item\n\n  ```mermaid\n  flowchart LR\n  A-->B\n  ```').querySelector('.language-mermaid'));
+});

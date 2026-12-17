@@ -777,19 +777,33 @@ object App {
           case (Some(inference), true) => MessageInferenceView(inference)
           case _                       => emptyNode
         },
-        child <-- message.combineWith(pending, loadError.signal, raw.signal).map { (value, provisional, error, raw) =>
-          if value.content.nonEmpty then
-            if raw then MessageBodyView.raw(value.content.getOrElse("")) else messageBody(value)
-          else if provisional || getMessage.isEmpty then
-            p(role := "status", "Content not delivered; pending publication.")
-          else
-            error.fold[HtmlElement](p(role := "status", "Loading message…"))(reason =>
-              div(
-                p(cls := "error", role := "alert", reason),
-                button(typ := "button", "Retry content", onClick --> (_ => load()))
-              )
+        child <-- message
+          .combineWith(pending, loadError.signal, raw.signal)
+          // A keyed card can still receive unchanged headers/pending flags on append.
+          // Keep its body (and asynchronous diagrams) mounted until rendered input changes.
+          .distinctBy { (value, provisional, error, raw) =>
+            (
+              value.role,
+              value.toolName,
+              value.content,
+              value.executionEnvironment,
+              raw,
+              Option.when(value.content.isEmpty)(provisional -> error)
             )
-        },
+          }
+          .map { (value, provisional, error, raw) =>
+            if value.content.nonEmpty then
+              if raw then MessageBodyView.raw(value.content.getOrElse("")) else messageBody(value)
+            else if provisional || getMessage.isEmpty then
+              p(role := "status", "Content not delivered; pending publication.")
+            else
+              error.fold[HtmlElement](p(role := "status", "Loading message…"))(reason =>
+                div(
+                  p(cls := "error", role := "alert", reason),
+                  button(typ := "button", "Retry content", onClick --> (_ => load()))
+                )
+              )
+          },
         div(
           cls := "attachments",
           children <-- message.map(_.blobIds.toList).split(identity) { (id, _, _) =>

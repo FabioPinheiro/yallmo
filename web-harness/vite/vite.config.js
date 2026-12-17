@@ -1,9 +1,11 @@
 import { fileURLToPath, URL } from "node:url";
 import { defineConfig } from "vite";
+import { mermaidRendererPlugin } from "./mermaid-renderer-plugin.js";
 
 // sbt owns Scala compilation; Vite only bundles already-linked JavaScript.
 // Fixed linker directories avoid parsing sbt output or recursively launching sbt.
 export default defineConfig(({ command }) => ({
+  plugins: [mermaidRendererPlugin()],
   cacheDir: fileURLToPath(new URL("../target/vite/cache", import.meta.url)),
   build: {
     outDir: fileURLToPath(new URL("./dist", import.meta.url)),

@@ -1,224 +1,178 @@
-import test from "node:test";
-import assert from "node:assert/strict";
-import { JSDOM } from "jsdom";
-import { createMarkdownRenderer } from "./markdown.js";
-import { createMermaidEnhancer } from "./mermaid.js";
+import test, { afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import { createMarkdownRenderer } from './markdown.js';
+import { DiagramFailure } from './mermaid-failure.js';
+import { createMermaidEnhancer } from './mermaid.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
-const diagram = "```mermaid\nflowchart LR\n A[User] --> B[Agent]\n```";
-const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><text x="0" y="20">User → Agent</text></svg>';
+const script = { source: '/* trusted test runtime */', hash: 'sha256-' + 'A'.repeat(43) + '=' };
+const diagram = '```mermaid\nflowchart LR\n A[User]-->B[Agent]\n```';
+const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><text>User → Agent</text></svg>';
+const cleanups = [];
+afterEach(() => { for (const cleanup of cleanups.splice(0)) cleanup(); });
 
-function fixture(source, overrides = {}) {
-  const dom = new JSDOM("<!doctype html><body></body>", { url: "https://example.test/#/sdlc" });
-  const host = dom.window.document.createElement("div");
-  host.appendChild(createMarkdownRenderer(dom.window)(source));
-  dom.window.document.body.appendChild(host);
-  const calls = [];
-  const mermaid = {
-    initialize: config => calls.push(["initialize", config]),
-    render: async (id, source) => { calls.push(["render", id, source]); return { svg }; },
-    ...overrides
+function fixture(source = diagram, render = async () => svg) {
+  const { window } = new JSDOM('<!doctype html><body></body>', { url: 'https://app.test/' });
+  // The trusted runtime normally responds over its transferred port.
+  window.MessageChannel = class {
+    constructor() {
+      this.port1 = { onmessage: null, start() {}, close() {}, postMessage() {} };
+      this.port2 = { close() {} };
+      queueMicrotask(() => {
+        this.port1.onmessage?.({ data: 'connected' });
+        this.port1.onmessage?.({ data: 'ready' });
+      });
+    }
   };
-  return { dom, host, calls, mermaid };
+  const host = window.document.createElement('div');
+  window.document.body.append(host);
+  host.append(createMarkdownRenderer(window)(source));
+  const calls = [];
+  const warnings = [];
+  window.console.warn = (...args) => warnings.push(args);
+  const load = async () => ({ displayScript: script, render: async (...args) => { calls.push(args); return render(...args); } });
+  const mount = (loader = load) => {
+    const dispose = createMermaidEnhancer(window, loader)(host);
+    cleanups.push(dispose);
+    return dispose;
+  };
+  return { window, host, calls, warnings, mount };
 }
 
-test("only Mermaid fences are marked; raw HTML cannot forge a diagram", () => {
-  const { host } = fixture('```scala\nval n = 1\n```\n\n' + diagram + '\n\n<pre><code class="language-mermaid">bad</code></pre>');
-  assert.equal(host.querySelectorAll("code.language-mermaid").length, 1);
-  assert.equal(host.querySelectorAll("pre").length, 2);
+test('closed Mermaid fences become selectable SVG documents, never images or app SVG', async () => {
+  const f = fixture(diagram + '\n\n' + diagram);
+  f.mount(); await tick();
+  assert.equal(f.host.querySelectorAll('figure iframe').length, 2);
+  assert.equal(f.host.querySelector('img, svg, button, pre, details'), null);
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.host.querySelector('iframe').getAttribute('sandbox'), 'allow-scripts');
+  assert.match(f.host.querySelector('iframe').srcdoc, /User → Agent/);
+  assert.equal(f.host.querySelectorAll('[role=button][aria-haspopup=dialog]').length, 2);
 });
 
-test("plain Markdown does not load Mermaid", async () => {
-  const { dom, host } = fixture("# Plain\n\n```json\n{}\n```");
-  createMermaidEnhancer(dom.window, () => { assert.fail("must not load"); })(host);
-  await tick();
-  assert.equal(host.querySelector("figure"), null);
-});
-
-test("multiple diagrams render as inert images with unique IDs and readable source", async () => {
-  const { dom, host, calls, mermaid } = fixture(diagram + "\n\n" + diagram);
-  let loads = 0;
-  createMermaidEnhancer(dom.window, async () => { loads++; return { default: mermaid }; })(host);
-  await tick();
-  assert.equal(loads, 1);
-  assert.equal(host.querySelectorAll("figure > img").length, 2);
-  assert.equal(host.querySelectorAll("details pre code").length, 2);
-  assert.match(host.querySelector("details code").textContent, /A\[User\] --> B\[Agent\]/);
-  assert.equal(host.querySelector("summary").textContent, "Diagram source");
-  assert.match(host.querySelector("img").src, /^data:image\/svg\+xml/);
-  assert.equal(host.querySelector("svg"), null);
-  const renders = calls.filter(([kind]) => kind === "render");
-  assert.notEqual(renders[0][1], renders[1][1]);
-  assert.equal(calls[0][1].securityLevel, "strict");
-  assert.equal(calls[0][1].htmlLabels, false);
-  assert.equal(dom.window.document.body.children.length, 1, "temporary render hosts removed");
-});
-
-test("SVG is sanitized, never injected, and Mermaid callbacks are never bound", async () => {
-  const { dom, host, mermaid } = fixture(diagram, {
-    render: async () => ({
-      svg: '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(1)</script><foreignObject><iframe src="https://evil.test"/></foreignObject><image href="https://evil.test/pixel"/><a href="https://evil.test"><text>Label</text></a></svg>',
-      bindFunctions: () => assert.fail("must never bind callbacks")
-    })
-  });
-  createMermaidEnhancer(dom.window, async () => ({ default: mermaid }))(host);
-  await tick();
-  const rendered = decodeURIComponent(host.querySelector("img").src.split(",")[1]);
-  assert.doesNotMatch(rendered, /script|onload|foreignObject|iframe|<image|<a\b/);
-  assert.equal(host.querySelector("svg, iframe, script, a"), null);
-});
-
-test("bad diagrams keep source, clean up scratch DOM, and do not block later diagrams", async () => {
-  let count = 0;
-  const { dom, host, mermaid } = fixture(diagram + "\n\n" + diagram, {
-    render: async (_id, _source, scratch) => {
-      scratch.textContent = "temporary error";
-      if (++count === 1) throw new Error("parse error");
-      return { svg };
-    }
-  });
-  createMermaidEnhancer(dom.window, async () => ({ default: mermaid }))(host);
-  await tick();
-  assert.match(host.querySelector("[role=status]").textContent, /Diagram unavailable/);
-  assert.equal(host.querySelectorAll("pre code").length, 2);
-  assert.equal(host.querySelectorAll("figure").length, 1);
-  assert.equal(dom.window.document.body.children.length, 1);
-});
-
-test("failed library import preserves source", async () => {
-  const { dom, host } = fixture(diagram);
-  createMermaidEnhancer(dom.window, async () => { throw new Error("offline"); })(host);
-  await tick();
-  assert.equal(host.querySelector("img"), null);
-  assert.ok(host.querySelector("pre code"));
-  assert.ok(host.querySelector("[role=status]"));
-});
-
-test("configuration directives, frontmatter and oversized diagrams remain text", async () => {
-  for (const source of ['%%{init: {"securityLevel":"loose"}}%%\nflowchart LR\n A-->B', '---\nconfig:\n  theme: dark\n---\nflowchart LR\n A-->B', "x".repeat(50001)]) {
-    const { dom, host } = fixture("```mermaid\n" + source + "\n```");
-    createMermaidEnhancer(dom.window, () => { assert.fail("configuration must not reach Mermaid"); })(host);
-    await tick();
-    assert.ok(host.querySelector("[role=status]"));
-    assert.equal(host.querySelector("img"), null);
+test('plain Markdown and incomplete fences never load the renderer', async () => {
+  for (const source of ['# Plain', '```mermaid\nflowchart LR\n A-->B']) {
+    const f = fixture(source);
+    f.mount(() => assert.fail('must not load')); await tick();
+    assert.equal(f.host.querySelector('iframe, [role=status]'), null);
   }
 });
 
-test("resource-bearing HTML, images and custom CSS never reach the live renderer", async () => {
+test('SVG is sanitized before constructing a document; callbacks and navigation are removed', async () => {
+  const f = fixture(diagram, async () => '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(1)</script><foreignObject><iframe src="https://evil.test"></iframe></foreignObject><image href="https://evil.test/pixel"/><a href="https://evil.test"><text>Label</text></a><animate attributeName="href" to="https://evil.test"/><set attributeName="onclick" to="alert(1)"/><text tabindex="1" autofocus="autofocus">Safe label</text></svg>');
+  f.mount(); await tick();
+  const doc = new JSDOM(f.host.querySelector('iframe').srcdoc).window.document;
+  assert.equal(doc.querySelector('svg script, foreignObject, image, a, animate, set, [onload], [tabindex], [autofocus]'), null);
+  assert.match(doc.querySelector('svg').textContent, /Safe label/);
+  assert.equal(doc.querySelectorAll('script').length, 1);
+  assert.equal(doc.querySelector('script').textContent, script.source);
+});
+
+test('safe line breaks and hex colors reach the isolated renderer', async () => {
+  const source = 'flowchart LR\n A["First<br />Second"]\n classDef change fill:#fff3cd,color:#222\n class A change';
+  const f = fixture('```mermaid\n' + source + '\n```');
+  f.mount(); await tick();
+  assert.match(f.calls[0][1], /First<br\/>Second/);
+  assert.match(f.calls[0][1], /classDef change fill:#fff3cd,color:#222/);
+});
+
+test('source configuration, resources and arbitrary CSS are rejected before loading', async () => {
   for (const source of [
-    'flowchart LR\n A@{ img: "https://tracker.test/pixel" }',
-    'flowchart LR\n A["<img src=https://tracker.test/pixel>"]',
-    'flowchart LR\n A-->B\n classDef external fill:url(https://tracker.test/pixel)',
-    'flowchart LR\n A-->B\n style A fill:red',
-    'flowchart LR\n A["\\\\75rl"]'
+    '%%{init: {"securityLevel":"loose"}}%%\nflowchart LR\n A-->B',
+    '---\nconfig:\n---\nflowchart LR', 'x'.repeat(50001),
+    'flowchart LR\n A@{img: "https://tracker.test/pixel"}',
+    'flowchart LR\n A["<br onclick=alert(1)>"]',
+    'flowchart LR\n A-->B\n classDef a fill:url(https://tracker.test)',
   ]) {
-    const { dom, host } = fixture("```mermaid\n" + source + "\n```");
-    createMermaidEnhancer(dom.window, () => { assert.fail("resources must not reach Mermaid"); })(host);
-    await tick();
-    assert.ok(host.querySelector("[role=status]"));
-    assert.equal(host.querySelector("img"), null);
+    const f = fixture('```mermaid\n' + source + '\n```');
+    f.mount(() => assert.fail('unsupported source reached renderer')); await tick();
+    assert.equal(f.host.querySelector('iframe'), null);
+    assert.ok(f.host.querySelector('pre code'));
+    assert.ok(f.host.querySelector('[role=status]'));
   }
 });
 
-test("unmount while importing prevents rendering and late DOM changes", async () => {
-  const { dom, host, calls, mermaid } = fixture(diagram);
+test('external CSS/resource references in SVG fall back to source', async () => {
+  for (const resource of [
+    '<style>@import "https://tracker.test/style.css";</style>',
+    '<style>text { fill:url(https://tracker.test/color) }</style>',
+    '<rect fill="url(https://tracker.test/color)"/>',
+    '<style>text { fill:u\\72l(https://tracker.test/color) }</style>',
+    '<style>text { background:image-set("https://tracker.test/image" 1x) }</style>',
+  ]) {
+    const f = fixture(diagram, async () => `<svg xmlns="http://www.w3.org/2000/svg">${resource}</svg>`);
+    f.mount(); await tick();
+    assert.equal(f.host.querySelector('iframe'), null);
+    assert.ok(f.host.querySelector('pre code'));
+  }
+});
+
+test('bad diagrams do not block later diagrams; renderer failures preserve original source', async () => {
+  let count = 0;
+  const f = fixture(diagram + '\n\n' + diagram, async () => { if (++count === 1) throw Error('parse failure'); return svg; });
+  f.mount(); await tick();
+  assert.equal(f.host.querySelectorAll('iframe').length, 1);
+  assert.equal(f.host.querySelectorAll('pre code').length, 1);
+  assert.match(f.host.querySelector('[role=status]').textContent, /Diagram unavailable/);
+});
+
+test('unmount aborts work, removes frames, and prevents late updates or reopening', async () => {
+  const f = fixture();
+  const dispose = f.mount(); await tick();
+  const preview = f.host.querySelector('[role=button]');
+  dispose(); dispose();
+  assert.equal(f.host.querySelector('iframe'), null);
+  preview.click();
+  assert.equal(f.window.document.querySelector('dialog'), null);
+  const pending = fixture();
   let resolve;
-  const pending = new Promise(done => { resolve = done; });
-  const cancel = createMermaidEnhancer(dom.window, () => pending)(host);
-  const before = host.innerHTML;
-  cancel();
-  host.remove();
-  resolve({ default: mermaid });
-  await tick();
-  assert.equal(host.innerHTML, before);
-  assert.equal(calls.filter(([kind]) => kind === "render").length, 0);
+  const before = pending.host.innerHTML;
+  const cancel = pending.mount(() => new Promise(done => { resolve = done; }));
+  cancel(); resolve({ render: () => assert.fail('cancelled') }); await tick();
+  assert.equal(pending.host.innerHTML, before);
 });
 
-test("unmount during rendering ignores output and skips remaining diagrams", async () => {
-  let resolve;
-  let renders = 0;
-  const pending = new Promise(done => { resolve = done; });
-  const { dom, host, mermaid } = fixture(diagram + "\n\n" + diagram, {
-    render: () => { renders++; return pending; }
-  });
-  const cancel = createMermaidEnhancer(dom.window, async () => ({ default: mermaid }))(host);
-  await tick();
-  cancel();
-  const before = host.innerHTML;
-  resolve({ svg });
-  await tick();
-  assert.equal(host.innerHTML, before);
-  assert.equal(renders, 1);
-  assert.equal(dom.window.document.body.children.length, 1);
+test('display failure falls back to original source without creating an image', async () => {
+  const f = fixture(); f.mount(); await tick();
+  f.host.querySelector('iframe').dispatchEvent(new f.window.Event('error'));
+  assert.equal(f.host.querySelector('iframe, img'), null);
+  assert.match(f.host.querySelector('pre').textContent, /A\[User\]/);
 });
 
-test("image load failure exposes the source", async () => {
-  const { dom, host, mermaid } = fixture(diagram);
-  createMermaidEnhancer(dom.window, async () => ({ default: mermaid }))(host);
-  await tick();
-  host.querySelector("img").dispatchEvent(new dom.window.Event("error"));
-  assert.equal(host.querySelector("img"), null);
-  assert.equal(host.querySelector("details").open, true);
-  assert.match(host.querySelector("summary").textContent, /unavailable/);
+test('aspect ratio and accessible metadata are preserved', async () => {
+  const f = fixture(diagram, async () => '<svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="-5 -10 180 720"><title>Request flow</title><desc>User sends a request.</desc><text>Flow</text></svg>');
+  f.mount(); await tick();
+  assert.equal(f.host.querySelector('iframe').title, 'Request flow — User sends a request.');
+  assert.equal(f.host.querySelector('[role=button]').style.aspectRatio, '180 / 720');
 });
 
-test("Mermaid resolves the application's dark palette into standalone SVG styling", async () => {
-  const { dom, host, calls, mermaid } = fixture(diagram);
-  const palette = dom.window.document.documentElement.style;
-  palette.setProperty("--background", "#111827");
-  palette.setProperty("--surface-selected", "#243d5e");
-  palette.setProperty("--text", "#f1f5f9");
-  palette.setProperty("--accent", "#78b3ff");
-  createMermaidEnhancer(dom.window, async () => ({ default: mermaid }))(host);
-  await tick();
-  const config = calls.find(([kind]) => kind === "initialize")[1];
-  assert.equal(config.theme, "base");
-  assert.equal(config.themeVariables.darkMode, true);
-  assert.equal(config.themeVariables.background, "#111827");
-  assert.equal(config.themeVariables.primaryColor, "#243d5e");
-  assert.equal(config.themeVariables.primaryTextColor, "#f1f5f9");
-  assert.equal(config.themeVariables.actorTextColor, "#f1f5f9");
-  assert.equal(config.themeVariables.signalTextColor, "#f1f5f9");
-  assert.equal(config.themeVariables.primaryBorderColor, "#78b3ff");
+
+test('diagnostics distinguish failure stages and never log private source, SVG or exception objects', async () => {
+  const secret = 'PRIVATE_SOURCE';
+  const cases = [
+    { source: `flowchart LR\n A["<br onclick=${secret}>"]`, expected: 'unsupported-source' },
+    { load: async () => { throw Error(secret); }, expected: 'runtime-load-failed' },
+    { render: async () => { throw Error(secret); }, expected: 'renderer-failed' },
+    { render: async () => { throw new DiagramFailure('render-timeout'); }, expected: 'render-timeout' },
+    { render: async () => `<svg><style>@import "${secret}";</style></svg>`, expected: 'svg-rejected' },
+    { load: async () => ({ render: async () => svg, displayScript: null }), expected: 'runtime-invalid' },
+  ];
+  for (const example of cases) {
+    const source = example.source || `flowchart LR\n A["${secret}"]-->B`;
+    const f = fixture('```mermaid\n' + source + '\n```', example.render);
+    f.mount(example.load); await tick();
+    assert.deepEqual(f.warnings, [[`[Mermaid] ${example.expected}`]]);
+    assert.doesNotMatch(JSON.stringify(f.warnings), /PRIVATE_SOURCE|<svg|Error:/);
+    assert.match(f.host.querySelector('[role=status]').textContent, /Diagram unavailable/);
+    assert.ok(f.host.querySelector('pre').textContent.includes(secret)); // Only the local fallback retains source.
+  }
 });
 
-test("percentage-sized Mermaid SVGs get intrinsic dimensions from their viewBox", async () => {
-  const { dom, host, mermaid } = fixture(diagram, {
-    render: async () => ({ svg: '<svg xmlns="http://www.w3.org/2000/svg" width="100%" style="max-width: 180px; width: 100%; height: auto; background: transparent" viewBox="-5 -10 180 720"><text>Vertical</text></svg>' })
-  });
-  createMermaidEnhancer(dom.window, async () => ({ default: mermaid }))(host);
-  await tick();
-  const source = decodeURIComponent(host.querySelector("img").src.split(",")[1]);
-  const root = new dom.window.DOMParser().parseFromString(source, "image/svg+xml").documentElement;
-  assert.equal(root.getAttribute("width"), "180");
-  assert.equal(root.getAttribute("height"), "720");
-  assert.equal(root.getAttribute("viewBox"), "-5 -10 180 720");
-  assert.equal(root.style.width, "");
-  assert.equal(root.style.maxWidth, "");
-  assert.equal(root.style.height, "");
-  assert.equal(root.style.background, "transparent");
-});
-
-test("diagram expansion toggles fit mode without changing its source or image boundary", async () => {
-  const { dom, host, mermaid } = fixture(diagram);
-  const cancel = createMermaidEnhancer(dom.window, async () => ({ default: mermaid }))(host);
-  await tick();
-  const figure = host.querySelector("figure");
-  const button = figure.querySelector("button");
-  const image = figure.querySelector("img");
-  const source = figure.querySelector("code").textContent;
-  assert.equal(button.getAttribute("aria-expanded"), "false");
-  button.click();
-  assert.equal(figure.classList.contains("is-expanded"), true);
-  assert.equal(button.textContent, "Fit diagram");
-  assert.equal(button.getAttribute("aria-expanded"), "true");
-  button.click();
-  assert.equal(figure.classList.contains("is-expanded"), false);
-  assert.equal(button.textContent, "Expand diagram");
-  assert.equal(figure.querySelector("code").textContent, source);
-  assert.equal(figure.querySelector("img"), image);
-  assert.equal(host.querySelector("svg"), null);
-  cancel();
-  button.click();
-  assert.equal(figure.classList.contains("is-expanded"), false, "cancelled hosts ignore late controls");
+test('display readiness diagnostics are safe and unmounts do not emit failure warnings', async () => {
+  const f = fixture(); f.mount(); await tick();
+  f.host.querySelector('iframe').dispatchEvent(new f.window.Event('error'));
+  assert.deepEqual(f.warnings, [['[Mermaid] display-load-failed']]);
+  const mounted = fixture(); const dispose = mounted.mount(); await tick(); dispose();
+  assert.deepEqual(mounted.warnings, []);
 });

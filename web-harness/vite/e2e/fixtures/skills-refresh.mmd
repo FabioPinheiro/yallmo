@@ -1,0 +1,40 @@
+flowchart TB
+    User["User clicks Refresh skills"]
+
+    subgraph FE["Frontend — CHANGE"]
+        View["SkillsView<br/>Explicit refresh action and result"]
+        Model["SkillsModel<br/>Separate reloadView from refreshSkills"]
+        Client["OrchestratorWSClient<br/>New refresh request and change notification"]
+        Inspections["Cached skill and agent inspections<br/>Invalidate old results"]
+    end
+
+    subgraph Transport["Protocol and dispatch — CHANGE"]
+        Protocol["YallmoProtocol<br/>skills.refresh + generation notification"]
+        RPC["OrchestratorRpc<br/>Permission checks and delegation"]
+    end
+
+    subgraph Application["Application composition — MAIN CHANGE"]
+        App["ServerApplication<br/>Own refresh workflow"]
+        Preparation["Reusable skill preparation<br/>Shared by startup and refresh"]
+        Inspection["SkillInspection<br/>Read current published generation"]
+    end
+
+    subgraph Core["Core — CHANGE"]
+        Loader["FileSkillService<br/>Load candidate and distinguish failures"]
+        Catalog["AgentCatalog<br/>Publish generation and invalidate selections"]
+        Bindings["ReadSkillTool / SkillSearchTool<br/>Rebuild bindings from candidate skills"]
+    end
+
+    User --> View --> Model --> Client
+    Client --> Protocol --> RPC --> App
+    App --> Loader
+    App --> Preparation
+    Preparation --> Bindings
+    App --> Catalog
+    Catalog --> Inspection
+    Client --> Inspections
+
+    classDef change fill:#fff3cd,stroke:#9a6700,color:#222
+    classDef main fill:#dbeafe,stroke:#2563eb,color:#222
+    class View,Model,Client,Inspections,Protocol,RPC,Inspection,Loader,Bindings change
+    class App,Preparation,Catalog main

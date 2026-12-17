@@ -10,15 +10,26 @@ const escapeHtml = text => text.replace(/[&<>"']/g, character => ({
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
 })[character]);
 
+// Marked accepts EOF as an implicit closing fence. Keep that source readable,
+// but don't render a partial diagram while an assistant response is arriving.
+// Inspect only the parser's code token (also works inside lists/quotes).
+function hasClosingFence(raw = "") {
+  const lines = raw.replace(/\n+$/, "").split("\n");
+  const opening = /^ {0,3}(`{3,}|~{3,})/.exec(lines[0]);
+  const closing = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(lines.at(-1));
+  return lines.length > 1 && opening && closing
+    && opening[1][0] === closing[1][0] && closing[1].length >= opening[1].length;
+}
+
 // The returned fragment is the only HTML boundary. Raw HTML remains literal,
 // embedded images never load, and sanitizer policy excludes controls, CSS, IDs,
 // scripts, SVG and other active content.
 export function createMarkdownRenderer(window, { fencedOnly = false, codeLanguage = null } = {}) {
   const purifier = createDOMPurify(window);
-  const renderCode = ({ text, lang }, trailingNewline = true) => {
+  const renderCode = ({ text, lang, raw }, trailingNewline = true) => {
     const language = lang?.trim().split(/\s+/)[0].toLowerCase();
     let content = escapeHtml(text);
-    let classes = language === "mermaid" ? "language-mermaid" : "";
+    let classes = language === "mermaid" && hasClosingFence(raw) ? "language-mermaid" : "";
     if (language === "scala" && text.length <= 50000) {
       try {
         content = hljs.highlight(text, { language: "scala", ignoreIllegals: true }).value;

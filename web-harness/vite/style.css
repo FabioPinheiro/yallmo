@@ -189,14 +189,17 @@ h2 { font-size: 1.1rem; overflow-wrap: anywhere; }
 .terminal-prompt { flex: 0 0 auto; color: var(--success); user-select: none; }
 .terminal-command-body pre { min-width: 0; margin: 0; padding: 0; overflow: auto; white-space: pre; color: var(--text); }
 .terminal-command-body code { margin: 0; padding: 0; background: none; font: inherit; }
-.sdlc-mermaid { margin: 1rem 0; padding: .75rem; border: 1px solid var(--border); border-radius: 8px; min-width: 0; background: var(--background); }
-/* Preserve the SVG's intrinsic scale; fit tall diagrams without cropping or stretching. */
-.sdlc-mermaid > img { display: block; width: auto; height: auto; max-width: 100%; max-height: min(24rem, 55vh); object-fit: contain; margin: 0 auto; background: transparent; }
-.sdlc-mermaid.is-expanded > img { max-height: none; }
-.sdlc-mermaid-expand { display: block; margin: .65rem auto 0; padding: .3rem .55rem; font-size: .75rem; color: var(--link); }
-.sdlc-mermaid details { margin-top: .65rem; }
-.sdlc-mermaid summary { cursor: pointer; color: var(--link); }
-.sdlc-mermaid-error { color: var(--text-muted); font-size: .85em; }
+.mermaid-diagram { margin: 1rem 0; padding: .75rem; border: 1px solid var(--border); border-radius: 8px; min-width: 0; background: transparent; }
+/* Text remains in an isolated SVG document; the preview has no visible controls. */
+.mermaid-diagram-preview { margin: 0 auto; cursor: zoom-in; }
+.mermaid-diagram-document { display: block; width: 100%; height: 100%; border: 0; background: transparent; }
+.mermaid-diagram-preview:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+.mermaid-diagram-viewer { box-sizing: border-box; position: fixed; inset: 0; margin: 0; width: 100%; height: 100%; height: 100dvh; max-width: none; max-height: none; border: 0; padding: 3.5rem .5rem .5rem; background: var(--background); color: var(--text); overflow: auto; }
+.mermaid-diagram-viewer[open] { display: block; }
+.mermaid-diagram-viewer > form { position: absolute; top: .5rem; right: .5rem; z-index: 1; }
+.mermaid-diagram-close { min-width: 44px; min-height: 44px; padding: 0; font-size: 1.25rem; }
+.mermaid-diagram-viewer::backdrop { background: rgb(0 0 0 / .8); }
+.mermaid-diagram-error { color: var(--text-muted); font-size: .85em; }
 .sdlc-steps ol { list-style: none; padding: 0; margin: 0; display: grid; gap: 1rem; }
 .sdlc-step { display: grid; grid-template-columns: 1.4rem minmax(0, 1fr); gap: .65rem; line-height: 1.5; }
 .sdlc-step-check { color: var(--text-muted); text-align: center; }

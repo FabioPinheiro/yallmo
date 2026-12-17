@@ -508,6 +508,15 @@ up. Other tab queries can interleave with chunk requests.
 - Host and Origin are unrestricted, including browser WebSocket upgrades. Network reachability is the trust boundary.
 - `local-viewer` / `viewer` is a local marker, not an authenticated OS principal.
 - Static responses use no-store, nosniff, no-referrer, frame denial and a restrictive CSP allowing the same-host WebSocket.
+  Diagrams use client-created opaque `srcdoc` documents and lazy JavaScript assets only: no image/HTML rendering endpoint,
+  image Blob permission, renderer route or framing exception. All server documents retain `X-Frame-Options: DENY` and
+  `frame-ancestors 'none'`. The build emits private `diagram-script-hashes.txt` metadata; the server reads it once to
+  authorize exactly the trusted renderer/display runtimes in CSP (no arbitrary inline scripts/eval). If metadata is
+  absent/unreadable/malformed, a warning is emitted once and neither runtime is authorized; the rest of the app stays
+  available. Validation requires exactly two distinct, well-formed hashes, with no silent filtering/truncation. Each child
+  document further restricts itself to its own runtime hash and no
+  external connections/images/fonts/objects/forms/nested frames. SVG is sanitized before entering the display sandbox.
+  Raw Markdown HTML/images are still escaped by the frontend renderer.
 - HTTP writes are rejected. Filesystem paths, agent objects and private provider continuations are not normal RPC values.
 - Eight nonwaiting connection workers keep reads responsive during execution; overload closes with 1013. Batches
   process sequentially within a worker; writes/control sends serialize. JSON messages are bounded to 1 MiB assembled, batches to 64 members. Oversized responses close with 1009. Large snapshots

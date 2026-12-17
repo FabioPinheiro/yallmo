@@ -99,7 +99,7 @@ final class OrchestratorWSServer(
                     case ChannelEvent.UserEventTriggered(ChannelEvent.UserEvent.HandshakeComplete) =>
                       connected.set(true) *> ZIO.logInfo(
                         s"WebSocket connected peer=${request.remoteAddress.fold("unknown")(_.getHostAddress)}"
-                      )
+                      ) *> OrchestratorWSServer.keepAlive(send, channel.shutdown).forkIn(workerScope).unit
                     case ChannelEvent.UserEventTriggered(ChannelEvent.UserEvent.HandshakeTimeout) =>
                       ZIO.logWarning("WebSocket handshake timed out") *> channel.shutdown
                     case ChannelEvent.Read(WebSocketFrame.Ping)         => send(WebSocketFrame.Pong)
@@ -172,4 +172,21 @@ final class OrchestratorWSServer(
 object OrchestratorWSServer {
   private[server] val MaxConnectionWorkers = 8
   private[server] val EventSendTimeout = 5.seconds
+  private[server] val KeepAliveInterval = 30.seconds
+  private[server] val KeepAliveSendTimeout = 5.seconds
+
+  /** Protocol-level traffic keeps idle forwarding paths alive without browser timers or JSON-RPC requests. Start only
+    * after the handshake and fork in the connection scope; share its serialized writer. The send deadline includes
+    * waiting for that writer, so a stalled connection cannot retain this fiber forever. This is a keepalive, not a Pong
+    * watchdog: browsers answer automatically, but no Pong deadline is enforced.
+    */
+  private[server] def keepAlive(send: WebSocketFrame => Task[Unit], shutdown: UIO[Unit]): UIO[Unit] =
+    (ZIO.sleep(KeepAliveInterval) *>
+      send(WebSocketFrame.Ping).timeoutFail(
+        new java.util.concurrent.TimeoutException("WebSocket keepalive send timed out")
+      )(
+        KeepAliveSendTimeout
+      )).forever.catchAll { error =>
+      ZIO.logWarningCause("WebSocket keepalive failed; closing connection", Cause.fail(error)) *> shutdown
+    }
 }

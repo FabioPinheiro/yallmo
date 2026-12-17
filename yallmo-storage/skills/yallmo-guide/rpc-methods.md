@@ -101,6 +101,13 @@ The remaining tables describe the web harness, not this small client.
 
 ### Shared application connection and lifecycle
 
+After the WebSocket handshake, the server sends a protocol-level Ping every 30 seconds to keep idle
+proxy/port-forwarding paths alive. Browsers automatically reply with Pong; this requires no frontend timer,
+JSON-RPC heartbeat method, or initialized event subscription. The connection-scoped sender shares the socket's
+serialized writer, stops on disconnect, and shuts down the connection if a Ping send fails or takes over five
+seconds (including writer contention). This is not a Pong watchdog and does not extend the eight-hour login
+session or change the client's bounded reconnect/no-request-replay policy.
+
 | Trigger / surface | Methods | Why |
 | --- | --- | --- |
 | Application mount or reconnect | `initialize` | Restore identity, owned acting agents, configured recipients, supported methods, audio settings, and transfer limits before allowing queries/actions. |

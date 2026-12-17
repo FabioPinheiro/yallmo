@@ -1,0 +1,10 @@
+{
+  "album_url": "REPLACE_WITH_APPROVED_SHARED_GOOGLE_PHOTOS_LINK",
+  "interval_seconds": 5,
+  "shuffle": true,
+  "download_width": 2048,
+  "download_height": 1152,
+  "cache_limit_mb": 2048,
+  "framebuffer": "/dev/fb0",
+  "tty": "/dev/tty7"
+}

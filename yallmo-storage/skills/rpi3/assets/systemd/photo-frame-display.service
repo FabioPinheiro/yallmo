@@ -1,0 +1,34 @@
+[Unit]
+Description=Google Photos slideshow on dedicated virtual console tty7
+After=systemd-user-sessions.service getty@tty1.service
+Conflicts=getty@tty7.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=fabio
+Group=fabio
+SupplementaryGroups=video
+WorkingDirectory=/home/fabio/photo-frame
+TTYPath=/dev/tty7
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+ExecStartPre=+/usr/bin/chvt 7
+ExecStart=/home/fabio/photo-frame/.venv/bin/python -u /home/fabio/photo-frame/frame.py display
+ExecStopPost=+/usr/bin/chvt 1
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=20
+TimeoutStopSec=15
+UMask=0077
+NoNewPrivileges=yes
+Nice=5
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+MemoryMax=220M
+
+[Install]
+WantedBy=multi-user.target

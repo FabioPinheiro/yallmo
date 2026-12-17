@@ -1,0 +1,11 @@
+[Unit]
+Description=Refresh slideshow album hourly
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=1h
+AccuracySec=30s
+Unit=photo-frame-sync.service
+
+[Install]
+WantedBy=timers.target

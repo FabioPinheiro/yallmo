@@ -1,0 +1,18 @@
+[Unit]
+Description=Cache shared Google Photos album for the slideshow
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/photo-frame
+ExecStart=%h/photo-frame/.venv/bin/python -u %h/photo-frame/frame.py sync
+Restart=on-failure
+RestartSec=5min
+TimeoutStartSec=2h
+TimeoutStopSec=60
+UMask=0077
+NoNewPrivileges=yes
+Nice=10
+CPUQuota=50%
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+MemoryMax=220M

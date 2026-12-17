@@ -142,8 +142,62 @@ selection changes, unmount and disconnect, with no implicit retries.
 SDLC descriptions/steps and all server message cards (Chat and Graph) share the
 sanitized Markdown renderer. Fenced `scala` blocks use highlight.js with only the Scala grammar bundled, in the shared
 dark palette. Language tags are case-insensitive; unknown/unlabeled languages and Scala blocks over 50,000 characters
-remain readable plain code. Inline code stays inline. Fenced `mermaid` blocks retain diagram rendering and source access
-on these routes too.
+remain readable plain code. Inline code stays inline.
+
+Explicitly closed `mermaid` fences render client-side as sanitized **SVG documents**, including Chat, Graph inspectors
+and SDLC. There is no diagram image, image fallback, Blob image URL, download or server-side rendering endpoint.
+Unclosed fences remain readable code (including responses still arriving). Click/tap the diagram to open a native
+full-viewport dialog; Enter/Space on its focusable preview does the same. The dialog contains only the diagram and a
+top-right **✕** close button. Escape works from both the diagram (forwarded over its private channel) and the dialog.
+Closing restores focus to the preview and removes the fullscreen frame; reopening starts fitted.
+
+On desktop, dragging **text** uses native selection/copy. Dragging **anything else** (background, boxes or edges) pans
+the SVG. Wheel zoom is bounded to 1–8× fit. Keyboard +/−, arrows and 0 provide zoom, pan and reset without a toolbar.
+The SVG document's viewBox changes; there is no image representation or Select/Pan mode. On touch/pen input, custom
+navigation does not capture pointers, cancel events, or set `touch-action:none`. Mobile pinch zoom, drag scrolling and
+long-press text selection belong to the browser. Ctrl/Meta wheel remains browser zoom as well. A short primary tap on
+the preview opens fullscreen without cancelling native touch gestures; selection drags/long presses do not open it.
+
+Mermaid is lazy-loaded; no source is sent to a remote renderer. It renders in a fresh offscreen opaque `srcdoc` iframe
+with `sandbox="allow-scripts"` and **no same-origin permission**. A separate opaque display iframe receives only
+sanitized/validated SVG and a small application-owned interaction runtime. Diagram-supplied scripts, callbacks, links,
+HTML/foreignObject, image resources, active SVG mutation and focus injection are stripped. SVG never enters the app DOM.
+Each sandbox CSP permits exactly its own trusted runtime's SHA-256 hash, inline styles, and no connections, images,
+fonts, frames, objects, base URLs or form submissions. The interaction runtime can only request open/close via a private
+MessageChannel; it cannot access application DOM/storage. Serialized `"null"` origins are never used as identities.
+
+Vite bundles the two runtimes into a lazy JavaScript module and emits `diagram-script-hashes.txt` as build metadata.
+The app HTML's CSP meta and packaged server CSP authorize those exact two hashes—not arbitrary inline scripts/eval.
+The server reads that packaged metadata once and accepts only exactly two distinct, well-formed hashes. Missing, unreadable
+or malformed metadata warns once and authorizes neither runtime; other app functionality remains available. The metadata
+is not an HTTP route. All server documents still deny
+framing; there is **no** renderer-HTML route or special framing exception. The client creates every sandbox document.
+
+A shared queue serializes rendering. Each task has a fresh document, a 15-second deadline and abort cleanup. Source
+is capped at 50,000 characters, edges at 500, and returned SVG at 5 million characters (JavaScript string length).
+This is not a hard CPU/memory quota. Displays have a 15-second readiness deadline. Failures show the original source
+and a local notice without blocking later diagrams. Developer-console diagnostics use fixed reason codes (unsupported
+source, runtime loading, render/display setup or timeout, renderer failure, rejected SVG), never diagram text, SVG, raw
+exception messages or stacks. Construction validates runtime metadata before owning ports/timers; subsequent setup or
+handshake failures release resources immediately. Unmount closes/removes frames/viewers/ports and cancels late work.
+Mermaid accessibility metadata names the frame and is retained in SVG. Preview aspect-ratio sizing reserves space.
+The card, iframe document and root SVG canvas are transparent; the child explicitly mirrors the embedding color scheme
+to avoid an opaque browser canvas on dark pages. Node/label colors remain unchanged.
+Unrelated message appends/metadata updates do not remount existing diagrams; Raw/processed switches deliberately do.
+
+Configuration remains application-owned with strict security and HTML labels disabled. Attribute-free `<br>`, `<br/>`
+and `<br />` are canonicalized as text line-break syntax. Standalone `classDef` accepts **only** `fill`, `stroke`, `color`
+with 3-/6-digit hex colors. Flowchart `class` assignments accept simple ASCII identifiers and comma-separated node names.
+Arbitrary HTML/CSS, named/function colors, `style`, `linkStyle`, backslash escapes, images/icons and configuration in source
+remain unsupported. Validation runs before rendering and inside the renderer, then output is sanitized/resource-checked
+while detached before display. Display CSS disables animations. Raw retains the original editable source.
+
+Run `npm --prefix web-harness/vite run test:diagrams` for diagram browser validation. Its dedicated Playwright config runs
+`npm run build` **before** starting the test server, including when invoked directly. It tests both the development
+renderer and a separate production-bundle spec against newly generated CSP hashes, rather than relying on stale `dist/`.
+Like the existing frontend build, it bundles already-linked Scala.js output: refresh `webHarness/fastLinkJS` and
+`webHarness/fullLinkJS` first when changing Scala code. `test:recovery` retains the development diagram cases without
+requiring a production bundle. The synthetic auth/RPC fixture is shared by both specs.
 
 Every Chat and Graph message card has a **Raw** toggle beside **Read**. Markdown is the default; Raw shows the exact
 original message content as selectable plain text, including Markdown markers, code fences, whitespace and unformatted
@@ -252,17 +306,9 @@ restricted to HTTP(S)/mailto (including relative HTTP(S) URLs), with `noopener n
 bridge falls back to plain text, never unsanitized HTML. The same bridge is used by message cards throughout the app.
 
 Fenced `scala` blocks in task/intent narratives and step descriptions receive syntax highlighting.
-Fenced `mermaid` blocks render as diagrams, as they do in shared message cards. Mermaid is bundled locally
-and lazy-loaded only when needed, with strict security and HTML labels disabled. Generated SVG is sanitized and shown
-as an inert data-URL image, never inserted as live SVG; callbacks and clickable diagram links are not enabled. Each
-diagram uses the shared dark palette and has a **Diagram source** disclosure; Copy Markdown/Raw JSON preserve the
-original editable source. SVG viewBox dimensions define the intrinsic size, so small/narrow diagrams never stretch to
-fill the card. Previews fit the available width and at most `min(24rem, 55vh)` in height, preserving aspect ratio.
-**Expand diagram** removes the preview height cap; **Fit diagram** restores it. These controls apply to message cards too.
-Invalid/unsupported diagrams or loading failures show a notice and the original code. Application-controlled rendering
-rejects Mermaid configuration directives/frontmatter, raw HTML, image/icon nodes, custom CSS (`classDef`, `style`,
-`linkStyle`), backslash escapes, and sources over 50,000 characters; the renderer also limits edges to 500. These
-resource-bearing features remain source-only so even temporary rendering cannot fetch user-specified images/fonts.
+Fenced `mermaid` blocks use the shared sandboxed renderer, safe formatting subset, selectable SVG-only display frames and native fullscreen viewer described above. No diagram source is sent to a remote renderer. Invalid/unsupported diagrams or
+loading failures show a notice and the original source. Unmount cancels queued/in-flight work and releases viewers/URLs.
+
 Raw HTML/SVG fences and other code languages remain escaped code, not executable previews. Unmount cancels late
 updates and removes temporary rendering containers when pending work finishes.
 

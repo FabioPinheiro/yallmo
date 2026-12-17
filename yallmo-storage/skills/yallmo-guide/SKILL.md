@@ -25,6 +25,10 @@ It's very important to update this documentation / skill when:
 - [Context Flow Patterns](context-flow-patterns.md): ways to control what reaches the model and when.
 - [Context optimization heuristics](context-optimization-heuristics.md) **(proposed, not implemented)**: limiting growth, compacting context, and deciding when changing the available skills is worth a prompt-cache miss.
 
+## Architecture decisions
+
+- [Remote tool architecture](remote-tool-architecture.md) **(agreed direction, not implemented)**: workspace-bound local/SSH operations, SSHJ connection ownership, exec/SFTP channels, target selection, output, and safe reconnection.
+
 ## Related implementation documentation
 
 - [How to run](how-to-run.md): server/frontend build, REPL, and SBX's no-Docker systemd setup (root bootstrap; native agent user-unit commands).

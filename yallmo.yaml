@@ -7,6 +7,15 @@ users:
   fabiopinheiro_portfolio: # this password is 'nopassword'
     defaultAgentId: portfolio
     secretHash: 'pbkdf2-sha256$600000$3d48d3c3d4336b6d2b31c26006944e6a$75896d63dc4985e68484762817b1b9fe9a77583fda99f5afc47c59a56718abb0'
+# Local development target. Start with docker/ssh-test-env/start.sh from this checkout.
+remotes:
+  docker-ssh:
+    host: 127.0.0.1
+    port: 2222
+    user: runner
+    privateKey: ./yallmo-storage/ssh/docker-sshd/identity
+    knownHosts: ./yallmo-storage/ssh/docker-sshd/known_hosts
+    directory: /workspace
 agents:
   portfolio:
     agentType: ChatGPTAgent

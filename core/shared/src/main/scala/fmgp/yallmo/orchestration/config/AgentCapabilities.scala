@@ -1,7 +1,7 @@
 package fmgp.yallmo.orchestration.config
 
 import fmgp.yallmo.model.{AgentId, YallmoError}
-import fmgp.yallmo.tool.{ToolDefinition, FunctionKey, ToolKey, SkillsToolDefinition}
+import fmgp.yallmo.tool.{ToolDefinition, FunctionKey, ToolKey, SkillsToolDefinition, RemoteToolDefinition}
 
 import fmgp.yallmo.model.llm.AgentTurnRequest
 import fmgp.yallmo.orchestration.{StaticContext}
@@ -22,7 +22,8 @@ final case class AgentCapabilities(
   def allowsTool(key: ToolKey): Boolean = tools.forall(_.contains(key))
 
   def allowsFunction(functionKey: FunctionKey, catalog: Chunk[ToolDefinition]): Boolean =
-    (!SkillsToolDefinition.isProtected(functionKey) || allowsTool(SkillsToolDefinition.name)) &&
+    (!RemoteToolDefinition.functions.exists(_.name == functionKey) || allowsTool(RemoteToolDefinition.name)) &&
+      (!SkillsToolDefinition.isProtected(functionKey) || allowsTool(SkillsToolDefinition.name)) &&
       functions.forall(_.contains(functionKey)) && tools.forall { allowed =>
         catalog.exists(tool => allowed.contains(tool.name) && tool.functions.exists(_.name == functionKey))
       }

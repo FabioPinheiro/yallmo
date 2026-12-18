@@ -10,7 +10,9 @@ object FilesystemToolDefinition extends ToolDefinition {
   val pathSchema: JsonSchema.ObjectSchema = JsonSchema.ObjectSchema(
     Map(
       "path" -> JsonSchema.StringSchema(
-        Some("Workspace-relative path; use . for the root. Absolute paths, .. and symlinks are forbidden")
+        Some(
+          "Path relative to the configured local filesystem root; . denotes that root. Empty paths, absolute paths, parent traversal (..) and symlinks are forbidden. Local workspace selection does not relocate this root; SSH file access is unavailable."
+        )
       )
     ),
     required = Set("path"),
@@ -20,14 +22,14 @@ object FilesystemToolDefinition extends ToolDefinition {
   val ReadFileDefinition: FunctionToolDefinition = FunctionToolDefinition(
     name = ReadFile,
     description =
-      "Read a UTF-8 file relative to the workspace; absolute paths, parent traversal and symlinks are forbidden.",
+      "Read a UTF-8 file relative to the configured local filesystem root. Absolute paths, parent traversal and symlinks are forbidden. Local workspace selection does not relocate the root. Unavailable when SSH is selected.",
     inputSchema = pathSchema
   )
 
   val ListFilesDefinition: FunctionToolDefinition = FunctionToolDefinition(
     name = ListFiles,
     description =
-      "List all sorted direct entries relative to the workspace; absolute paths, parent traversal and symlinks are forbidden.",
+      "List sorted direct entries relative to the configured local filesystem root; use . for that root. Absolute paths, parent traversal and symlinks are forbidden. Local workspace selection does not relocate the root. Unavailable when SSH is selected.",
     inputSchema = pathSchema
   )
 

@@ -10,7 +10,8 @@ import RunnerTestSupport.*
 final class AgentRunnerExecutionIdSuite extends ZSuite {
   private val id = AgentId("identity-probe")
   private val key = FunctionKey.unsafe("probe")
-  private def call(label: String) = FunctionCall(FunctionCallId.unsafe(label), key, "{}")
+  private def call(label: String) =
+    FunctionCall(FunctionCallId.unsafe(label), key, "{}", workspace = WorkspaceContext.Here)
 
   testZ("model turns, refreshed tools, continuations and final snapshot retain execution identity and cache key") {
     for {

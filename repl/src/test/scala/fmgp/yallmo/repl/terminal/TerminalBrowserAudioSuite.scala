@@ -1,5 +1,7 @@
 package fmgp.yallmo.repl.terminal
 
+import fmgp.yallmo.model.WorkspaceContext
+
 import fmgp.yallmo.tool.{FunctionCallId, FunctionGenericOutput, FunctionKey}
 import fmgp.yallmo.model.MessagePayload
 import fmgp.yallmo.orchestration.RunContext
@@ -131,7 +133,12 @@ final class TerminalBrowserAudioSuite extends FunSuite {
       MessagePayload.User("private user"),
       MessagePayload.Assistant("resumed reply"),
       MessagePayload.ToolOutput(
-        FunctionGenericOutput(FunctionCallId.unsafe("call-tool"), FunctionKey.unsafe("tool"), "private tool")
+        FunctionGenericOutput(
+          FunctionCallId.unsafe("call-tool"),
+          FunctionKey.unsafe("tool"),
+          "private tool",
+          workspace = WorkspaceContext.Here
+        )
       ),
       MessagePayload.Assistant("  ")
     ).copy(sessionId = Some("resumed"), continuationStart = 5)
@@ -143,7 +150,12 @@ final class TerminalBrowserAudioSuite extends FunSuite {
         state(
           MessagePayload.User("user"),
           MessagePayload.ToolOutput(
-            FunctionGenericOutput(FunctionCallId.unsafe("call-x"), FunctionKey.unsafe("x"), "tool")
+            FunctionGenericOutput(
+              FunctionCallId.unsafe("call-x"),
+              FunctionKey.unsafe("x"),
+              "tool",
+              workspace = WorkspaceContext.Here
+            )
           )
         )
       ),

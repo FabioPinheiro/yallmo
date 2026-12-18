@@ -112,7 +112,14 @@ final class ServerApplicationSuite extends FunSuite {
       author,
       None,
       java.time.Instant.EPOCH,
-      MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe("utpc-list"), UTPCToolDefinition.Execute, "{}"))
+      MessagePayload.ToolCall(
+        FunctionCall(
+          FunctionCallId.unsafe("utpc-list"),
+          UTPCToolDefinition.Execute,
+          "{}",
+          workspace = WorkspaceContext.Here
+        )
+      )
     )
   )
 
@@ -222,7 +229,8 @@ final class ServerApplicationSuite extends FunSuite {
                 FunctionCall(
                   FunctionCallId.unsafe("skill-section"),
                   SkillsToolDefinition.ReadSkill,
-                  """{"name":"grilling","section":"safety.md"}"""
+                  """{"name":"grilling","section":"safety.md"}""",
+                  workspace = WorkspaceContext.Here
                 )
               )
             )

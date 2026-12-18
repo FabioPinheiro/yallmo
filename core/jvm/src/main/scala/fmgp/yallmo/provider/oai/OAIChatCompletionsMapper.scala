@@ -16,7 +16,9 @@ private[oai] object OAIChatCompletionsMapper {
   def agentTurnResponse(response: OAIResponse): Either[String, AgentTurnResponse] =
     val text = response.content
     val calls =
-      response.functionCalls.map(call => FunctionCall(FunctionCallId.unsafe(call.callId), call.name, call.arguments))
+      response.functionCalls.map(call =>
+        FunctionCall(FunctionCallId.unsafe(call.callId), call.name, call.arguments, workspace = WorkspaceContext.Here)
+      )
     val output =
       Chunk.fromIterable(text.map(MessagePayload.Assistant(_))) ++ calls.map(
         MessagePayload.ToolCall.apply
@@ -75,7 +77,7 @@ private[oai] object OAIChatCompletionsMapper {
       case item: MessagePayload.RagResult =>
         messages :+ ujson.Obj("role" -> "user", "content" -> s"Context:\n${item.contentStr}")
       case MessagePayload.Assistant(text, _) => messages :+ ujson.Obj("role" -> "assistant", "content" -> text)
-      case MessagePayload.Reasoning(_, _)    => messages
+      case MessagePayload.Reasoning(_, _) | _: MessagePayload.WorkspaceChanged => messages
       case MessagePayload.Instructions(text) => messages :+ ujson.Obj("role" -> "system", "content" -> text)
       case MessagePayload.ToolCall(call)     =>
         val toolCall = ujson.Obj(

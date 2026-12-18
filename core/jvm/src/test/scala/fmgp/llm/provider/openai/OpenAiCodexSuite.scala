@@ -12,6 +12,12 @@ import java.nio.charset.StandardCharsets
 import java.util.Base64
 import scala.compiletime.testing.typeCheckErrors
 final class OpenAiCodexSuite extends FunSuite:
+  test("raw Responses mapping omits persisted workspace events") {
+    val visible = Seq(MessagePayload.User("task"), MessagePayload.Instructions("system"))
+    val hidden = MessagePayload.WorkspaceChanged(WorkspaceContext.Local("/private-selection"))
+    assertEquals(OpenAiCodexTurnMapper.input(visible.patch(1, Seq(hidden), 0)), OpenAiCodexTurnMapper.input(visible))
+  }
+
   test("assistant phase round-trips independently of status; unrecognized phases stay absent on replay") {
     val phases = List(
       Some(ujson.Str("commentary")) -> Some(AssistantPhase.Commentary),
@@ -171,7 +177,8 @@ final class OpenAiCodexSuite extends FunSuite:
         FunctionCallId.unsafe("call-1"),
         FunctionKey.unsafe("read"),
         "{\"path\":\"README.md\"}",
-        Some("fc-1")
+        Some("fc-1"),
+        workspace = WorkspaceContext.Here
       )
     val response = OpenAiCodexResponse(
       output = Vector(
@@ -205,7 +212,9 @@ final class OpenAiCodexSuite extends FunSuite:
       .input(
         Chunk(
           MessagePayload.ToolCall(call),
-          MessagePayload.ToolOutput(FunctionGenericOutput(call.id, call.name, "contents"))
+          MessagePayload.ToolOutput(
+            FunctionGenericOutput(call.id, call.name, "contents", workspace = WorkspaceContext.Here)
+          )
         )
       )
       .toOption
@@ -299,7 +308,13 @@ final class OpenAiCodexSuite extends FunSuite:
   }
 
   test("native request preserves tool calls, results and only same-provider encrypted reasoning") {
-    val call = FunctionCall(FunctionCallId.unsafe("call-1"), FunctionKey.unsafe("read"), "{}", Some("fc-1"))
+    val call = FunctionCall(
+      FunctionCallId.unsafe("call-1"),
+      FunctionKey.unsafe("read"),
+      "{}",
+      Some("fc-1"),
+      workspace = WorkspaceContext.Here
+    )
     val continuation = ProviderContinuation(OpenAiCodexTurnMapper.providerId, Some("rs-1"), "encrypted")
     val definition = FunctionToolDefinition(
       FunctionKey.unsafe("read"),
@@ -313,7 +328,9 @@ final class OpenAiCodexSuite extends FunSuite:
         MessagePayload.Reasoning(Some("summary"), continuation),
         MessagePayload.Reasoning(None, continuation.copy(provider = ProviderId.unsafe("other-provider"))),
         MessagePayload.ToolCall(call),
-        MessagePayload.ToolOutput(FunctionGenericOutput(call.id, call.name, "file contents")),
+        MessagePayload.ToolOutput(
+          FunctionGenericOutput(call.id, call.name, "file contents", workspace = WorkspaceContext.Here)
+        ),
         MessagePayload.Instructions("Use the tools")
       ),
       tools = Chunk(definition),
@@ -455,7 +472,13 @@ final class OpenAiCodexSuite extends FunSuite:
             .Reasoning(None, ProviderContinuation(OpenAiCodexTurnMapper.providerId, Some("rs-1"), "encrypted")),
           MessagePayload.Assistant("streamed text"),
           MessagePayload.ToolCall(
-            FunctionCall(FunctionCallId.unsafe("call-1"), FunctionKey.unsafe("read"), "{}", Some("fc-1"))
+            FunctionCall(
+              FunctionCallId.unsafe("call-1"),
+              FunctionKey.unsafe("read"),
+              "{}",
+              Some("fc-1"),
+              workspace = WorkspaceContext.Here
+            )
           )
         )
       )

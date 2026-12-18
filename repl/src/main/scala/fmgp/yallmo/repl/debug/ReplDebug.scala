@@ -66,7 +66,13 @@ object ReplDebug {
           "content" -> ujson.Arr(ujson.Obj("type" -> "text", "text" -> text)),
           "timestamp" -> ujson.Num(timestamp.toDouble)
         )
-      case MessagePayload.Instructions(text) => textMessage("system", text, timestamp)
+      case MessagePayload.Instructions(text)          => textMessage("system", text, timestamp)
+      case MessagePayload.WorkspaceChanged(workspace) =>
+        ujson.Obj(
+          "role" -> "workspace_changed",
+          "workspace" -> workspace.toString,
+          "timestamp" -> ujson.Num(timestamp.toDouble)
+        )
 
   private def textMessage(role: String, text: String, timestamp: Long): ujson.Obj =
     ujson.Obj(

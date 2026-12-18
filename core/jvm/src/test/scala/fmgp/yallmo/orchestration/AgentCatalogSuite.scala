@@ -1,5 +1,7 @@
 package fmgp.yallmo.orchestration
 
+import fmgp.yallmo.model.WorkspaceContext
+
 import fmgp.yallmo.skill.{ReadSkillTool, SkillSearchTool, SkillSearchResult, SkillRef}
 import fmgp.yallmo.tool.SkillsToolDefinition
 
@@ -138,7 +140,11 @@ final class AgentCatalogSuite extends FunSuite {
         resolved <- registry.resolve(id)
         result <- AgentRunner
           .invocation(resolved)
-          .invoke(MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe("probe-call"), key, "{}")))
+          .invoke(
+            MessagePayload.ToolCall(
+              FunctionCall(FunctionCallId.unsafe("probe-call"), key, "{}", workspace = WorkspaceContext.Here)
+            )
+          )
         count <- calls.get
       } yield {
         assertEquals(resolved.context.functions.to(Seq), Seq.empty)

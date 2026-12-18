@@ -153,7 +153,16 @@ final class CoachAgentSuite extends FunSuite {
       val invalid = makeCoach(delegate(_ => ZIO.dieMessage("Invalid request must not reach provider")), fs)
       assert(run(invalid.turn(request.copy(input = Chunk.empty)).either).isLeft)
       val toolResponse = AgentTurnResponse(
-        Chunk(MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe("call"), BashToolDefinition.Execute, "{}"))),
+        Chunk(
+          MessagePayload.ToolCall(
+            FunctionCall(
+              FunctionCallId.unsafe("call"),
+              BashToolDefinition.Execute,
+              "{}",
+              workspace = WorkspaceContext.Here
+            )
+          )
+        ),
         LlmStopReason.ToolUse
       )
       val agent = makeCoach(delegate(_ => ZIO.succeed(toolResponse)), fs)

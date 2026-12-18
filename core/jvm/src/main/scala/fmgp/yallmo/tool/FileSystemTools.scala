@@ -9,7 +9,7 @@ import fmgp.yallmo.fs.{FsError, FsRead}
 import fmgp.yallmo.orchestration.{ExternalFunctionCall, ExternalFunctionResult}
 
 /** Reads a UTF-8 file relative to the configured filesystem root. */
-final class ReadFileTool extends AgentFunction[FsRead] {
+final class ReadFileTool extends WorkspaceFunction[FsRead] {
   override val definition: FunctionToolDefinition = ReadFileTool.definition
 
   override def execute(call: ExternalFunctionCall): ZIO[FsRead, YallmoError, ExternalFunctionResult] =
@@ -17,14 +17,17 @@ final class ReadFileTool extends AgentFunction[FsRead] {
       path <- FileSystemTools.path(call)
       contents <- ZIO.serviceWithZIO[FsRead](_.readUtf8(path)).mapError(FileSystemTools.failure(definition.name, _))
     } yield ExternalFunctionResult(contents)
+
+  def inWorkspace(workspace: CapturedWorkspace): AgentFunction[FsRead] =
+    workspace.localOnly(this)(_ => this)
 }
 
 object ReadFileTool {
   val definition: FunctionToolDefinition = FilesystemToolDefinition.ReadFileDefinition
 }
 
-/** Lists all sorted direct entries relative to the configured filesystem root. */
-final class ListFilesTool extends AgentFunction[FsRead] {
+/** Lists sorted direct entries relative to the configured filesystem root. */
+final class ListFilesTool extends WorkspaceFunction[FsRead] {
   override val definition: FunctionToolDefinition = ListFilesTool.definition
 
   override def execute(call: ExternalFunctionCall): ZIO[FsRead, YallmoError, ExternalFunctionResult] =
@@ -32,6 +35,9 @@ final class ListFilesTool extends AgentFunction[FsRead] {
       path <- FileSystemTools.path(call)
       entries <- ZIO.serviceWithZIO[FsRead](_.list(path)).mapError(FileSystemTools.failure(definition.name, _))
     } yield ExternalFunctionResult(entries.mkString("\n"))
+
+  def inWorkspace(workspace: CapturedWorkspace): AgentFunction[FsRead] =
+    workspace.localOnly(this)(_ => this)
 }
 
 object ListFilesTool {

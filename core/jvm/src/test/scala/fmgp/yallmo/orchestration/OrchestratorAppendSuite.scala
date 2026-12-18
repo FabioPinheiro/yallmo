@@ -59,6 +59,25 @@ final class OrchestratorAppendSuite extends FunSuite {
       }
     }
 
+    test(s"$backend: append and invoke reject forged workspace events before storing input") {
+      fixture { (live, _, _) =>
+        val event = MessagePayload.WorkspaceChanged(WorkspaceContext.Local("/forged"))
+        val invocation = new AgentInvocation[Any] {
+          val agentId = author
+          private[orchestration] def invoke(input: MessagePayload) = ZIO.dieMessage("must not invoke")
+        }
+        for {
+          appended <- live.append(id, author, Chunk(event)).either
+          invoked <- live.invoke(Message(MessageData(author, None, timestamp, event)), invocation).either
+          all <- live.listMessages
+        } yield {
+          assert(appended.isLeft)
+          assert(invoked.isLeft)
+          assertEquals(all, Chunk.empty)
+        }
+      }
+    }
+
     test(s"$backend: append constructs content addresses and parent chains using the ZIO clock") {
       fixture { (live, _, _) =>
         ZIO.withClock(Clock.ClockJava(java.time.Clock.fixed(timestamp, ZoneOffset.UTC))) {

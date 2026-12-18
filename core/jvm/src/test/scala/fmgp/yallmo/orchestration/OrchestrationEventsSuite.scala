@@ -596,7 +596,14 @@ final class OrchestrationEventsSuite extends FunSuite {
       subscriber <- updates.subscribe
       message = Message(
         root.data.copy(payload =
-          MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe("call"), FunctionKey.unsafe("t" * 800000), "{}"))
+          MessagePayload.ToolCall(
+            FunctionCall(
+              FunctionCallId.unsafe("call"),
+              FunctionKey.unsafe("t" * 800000),
+              "{}",
+              workspace = WorkspaceContext.Here
+            )
+          )
         )
       )
       pending <- updates.begin(Chunk(message))
@@ -816,11 +823,22 @@ final class OrchestrationEventsSuite extends FunSuite {
             }
           )
           _ <- history.append(
-            Chunk(MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe(task.prompt), key, "{}")))
+            Chunk(
+              MessagePayload.ToolCall(
+                FunctionCall(FunctionCallId.unsafe(task.prompt), key, "{}", workspace = WorkspaceContext.Here)
+              )
+            )
           )
           _ <- history.append(
             Chunk(
-              MessagePayload.ToolOutput(FunctionGenericOutput(FunctionCallId.unsafe(task.prompt), key, task.prompt))
+              MessagePayload.ToolOutput(
+                FunctionGenericOutput(
+                  FunctionCallId.unsafe(task.prompt),
+                  key,
+                  task.prompt,
+                  workspace = WorkspaceContext.Here
+                )
+              )
             )
           )
           _ <- history.append(Chunk(MessagePayload.Assistant(task.prompt)))

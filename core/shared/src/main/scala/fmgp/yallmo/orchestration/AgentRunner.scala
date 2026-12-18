@@ -9,6 +9,7 @@ import fmgp.yallmo.tool.{
   FunctionGenericOutput,
   FunctionKey,
   FunctionToolDefinition,
+  RemoteToolDefinition,
   ScalaModeOutput,
   ScalaModeResult,
   SkillLoaded,
@@ -87,6 +88,9 @@ final class AgentRunner[R](
       override private[orchestration] def invoke(input: MessagePayload): ZIO[R, YallmoError, InvocationOutput] =
         (for {
           executionId <- ZIO.succeed(ExecutionId.fresh)
+          _ <- ZIO
+            .fail(YallmoError.InvalidMessage("Workspace changes are runner-owned"))
+            .when(input.isInstanceOf[MessagePayload.WorkspaceChanged])
           _ <- ZIO.fromEither(budget.validate)
           _ <- ZIO
             .fail(YallmoError.InvalidMessage("Backend-selected execution requires an explicit Scalamode ToolCall"))
@@ -107,7 +111,7 @@ final class AgentRunner[R](
                   RunContext(Chunk(input), executionId = Some(executionId)),
                   scalamodeExecutor
                 )
-              } yield InvocationOutput(result)
+              } yield InvocationOutput(result._1.head)
             case _: MessagePayload.Reasoning =>
               ZIO.fail(
                 YallmoError.InvalidMessage("Provider continuations are server-owned; submit a Context summary instead")
@@ -117,6 +121,9 @@ final class AgentRunner[R](
                 context <- if resolved then ZIO.succeed(staticContext) else agent.configuredContext(staticContext)
                 executable = ReadSkillTool.executableContext(context, functions.values)
                 turn <- agent.next(AgentTask(input.contentStr), executable, RunContext(Chunk(input), Some(executionId)))
+                _ <- ZIO
+                  .fromEither(turn.messagesWithCalls(Chunk.empty))
+                  .tapError(_ => InferenceMetadata.logUnstored(turn.inference))
                 result <- (turn.decision match {
                   case AgentDecision.FinalAnswer(text) if text.trim.nonEmpty =>
                     val answer = turn.output.reverseIterator
@@ -205,12 +212,18 @@ final class AgentRunner[R](
           history.rebase(base, head, onto)
         private[orchestration] def snapshot: UIO[Chunk[Message]] = history.snapshot
         private[orchestration] def append(payloads: Seq[MessagePayload]): IO[YallmoError, Unit] =
-          history.append(payloads)
+          ZIO
+            .fail(YallmoError.InvalidMessage("Workspace changes are runner-owned"))
+            .when(payloads.exists(_.isInstanceOf[MessagePayload.WorkspaceChanged])) *>
+            history.append(payloads)
         private[orchestration] def appendAt(
             payloads: Seq[MessagePayload],
             expectedParent: Option[MessageId]
         ): IO[YallmoError, Option[MessageId]] =
-          history.appendAt(payloads, expectedParent)
+          ZIO
+            .fail(YallmoError.InvalidMessage("Workspace changes are runner-owned"))
+            .when(payloads.exists(_.isInstanceOf[MessagePayload.WorkspaceChanged])) *>
+            history.appendAt(payloads, expectedParent)
       }
       _ <- checkHead(history, initialHead)
       agentTurn <- agent.nextManaged(task, staticContext, snapshot, view)
@@ -230,11 +243,12 @@ final class AgentRunner[R](
           if actions.isEmpty then ZIO.fail(YallmoError.EmptyActionBatch(agent.id))
           else
             for
-              preparedActions <- prepareActions(actions)
+              current <- history.snapshot
+              _ <- checkHead(history, fence)
+              preparedActions <- prepareActions(actions, WorkspaceContext.fromHistory(current.map(_.payload)))
               generated <- ZIO
                 .fromEither(agentTurn.messagesWithCalls(preparedActions))
                 .tapError(_ => InferenceMetadata.logUnstored(agentTurn.inference))
-              current <- history.snapshot
               _ <- ZIO
                 .fail(YallmoError.InvalidAgentDecision("Function call ID already exists in history"))
                 .when(current.exists(_.payload match {
@@ -272,13 +286,19 @@ final class AgentRunner[R](
             yield result
     yield result
 
-  private def prepareActions(actions: Chunk[LlmAction]): UIO[Chunk[FunctionCall]] =
+  private def prepareActions(
+      actions: Chunk[LlmAction],
+      current: WorkspaceContext
+  ): UIO[Chunk[FunctionCall]] =
     ZIO.foreach(actions) { case LlmAction.CallExternalFunction(call) =>
       val callId = call.callId match {
         case Some(id) => ZIO.succeed(id)
         case None     => Random.nextUUID.map(uuid => FunctionCallId.unsafe(s"call-$uuid"))
       }
-      callId.map(id => FunctionCall(id, call.functionKey, call.argumentsJson))
+      callId.map { id =>
+        val workspace = functions.get(call.functionKey).fold(WorkspaceContext.Here)(_.workspaceFor(current))
+        FunctionCall(id, call.functionKey, call.argumentsJson, workspace = workspace)
+      }
     }
 
   private def executeActions(
@@ -293,21 +313,33 @@ final class AgentRunner[R](
       cacheKey: Option[CacheKey]
   ): ZIO[R, YallmoError, Unit] =
     ZIO
-      .foldLeft(actions)(expectedHead) { (head, action) =>
+      .foldLeft(actions)((expectedHead, false)) { case ((head, workspaceChangeAttempted), action) =>
         for
           _ <- checkHead(history, head)
           count <- actionCount.updateAndGet(_ + 1)
-          _ <- ZIO.fail(YallmoError.ActionLimitExceeded(budget.maxActions)).when(count > budget.maxActions)
-          current <- history.snapshot
-          message <- executeAction(
-            agent,
-            action,
-            staticContext,
-            RunContext(current.map(_.payload), executionId = Some(executionId), cacheKey = cacheKey)
-          )
+          _ <- ZIO
+            .fail(YallmoError.ActionLimitExceeded(budget.maxActions))
+            .when(count > budget.maxActions && !workspaceChangeAttempted)
+          // Never guess a dependent destination. Every call after the first attempted change needs a fresh batch.
+          result <-
+            if workspaceChangeAttempted then {
+              val error =
+                YallmoError.InvalidAgentDecision(
+                  "Skipped after attempted workspace change; request a fresh tool batch using the recorded selection before retrying"
+                )
+              ZIO.succeed((Chunk(toolMessage(action, ExternalFunctionResult(toolErrorOutput(error)), None)), true))
+            } else
+              history.snapshot.flatMap { current =>
+                executeAction(
+                  agent,
+                  action,
+                  staticContext,
+                  RunContext(current.map(_.payload), executionId = Some(executionId), cacheKey = cacheKey)
+                )
+              }
           // Advance only from our own atomic append; stale completed work keeps its original parent.
-          next <- history.appendAt(Chunk(message), head)
-        yield next
+          next <- history.appendAt(result._1, head)
+        yield (next, result._2)
       }
       .unit
 
@@ -325,7 +357,7 @@ final class AgentRunner[R](
       staticContext: StaticContext[R],
       current: RunContext,
       scalamodeExecutor: Option[ScalaExecutor] = None
-  ): ZIO[R, YallmoError, MessagePayload] = {
+  ): ZIO[R, YallmoError, (Chunk[MessagePayload], Boolean)] = {
     val call = ExternalFunctionCall(functionCall.name, functionCall.argumentsJson, Some(functionCall.id))
     val execute =
       ZIO
@@ -348,11 +380,12 @@ final class AgentRunner[R](
             .flatMap { function =>
               scalamodeExecutor match {
                 case None =>
-                  function match {
-                    case reader: ReadSkillTool   => reader.narrow(staticContext.skills).execute(call)
-                    case search: SkillSearchTool => search.narrow(staticContext.skills).execute(call)
-                    case other                   => other.execute(call)
+                  val selected = function match {
+                    case reader: ReadSkillTool   => reader.narrow(staticContext.skills)
+                    case search: SkillSearchTool => search.narrow(staticContext.skills)
+                    case other                   => other
                   }
+                  selected.executeAt(call, functionCall.workspace)
                 case Some(executor) =>
                   ZIO
                     .fromOption(
@@ -367,7 +400,7 @@ final class AgentRunner[R](
                         new UnsupportedOperationException("executor rebinding unsupported")
                       )
                     )
-                    .flatMap(_.execute(call))
+                    .flatMap(_.executeAt(call, functionCall.workspace))
               }
             }
         )
@@ -386,9 +419,26 @@ final class AgentRunner[R](
           }
         case _ => ZIO.unit
       }
+      .flatMap {
+        case _: ExternalFunctionResult.WorkspaceChanged if !RemoteToolDefinition.changesWorkspace(call.functionKey) =>
+          ZIO.fail(YallmoError.InvalidAgentDecision("Only selection controls may change workspace"))
+        case output => ZIO.succeed(output)
+      }
       .fold(
-        error => toolMessage(functionCall, ExternalFunctionResult(toolErrorOutput(error)), selected),
-        output => toolMessage(functionCall, output, selected)
+        error =>
+          (
+            Chunk(toolMessage(functionCall, ExternalFunctionResult(toolErrorOutput(error)), selected)),
+            RemoteToolDefinition.changesWorkspace(call.functionKey)
+          ),
+        output => {
+          val result = Chunk(toolMessage(functionCall, output, selected))
+          val messages = output match {
+            case ExternalFunctionResult.WorkspaceChanged(_, workspace) =>
+              result :+ MessagePayload.WorkspaceChanged(workspace)
+            case _ => result
+          }
+          (messages, RemoteToolDefinition.changesWorkspace(call.functionKey))
+        }
       )
   }
 
@@ -415,7 +465,7 @@ final class AgentRunner[R](
         ScalaModeOutput(call.id, ScalaModeResult.Executed(other.text), exitCode = 1, executionEnvironment = selected)
       case (SkillsToolDefinition.ReadSkill, ExternalFunctionResult.SkillsLoaded(skills)) =>
         SkillLoaded(call.id, skills)
-      case (_, other) => FunctionGenericOutput(call.id, call.name, other.text)
+      case (_, other) => FunctionGenericOutput(call.id, call.name, other.text, workspace = call.workspace)
     }
     MessagePayload.ToolOutput(output)
   }
@@ -433,13 +483,26 @@ final class AgentRunner[R](
 
 object AgentRunner {
 
-  /** Configured execution consumes a single complete generation, never separately selected tools/context/program. */
+  /** Configured execution consumes a complete generation. bindAccepted is evaluated on each execution entry (including
+    * branches) from accepted ManagedHistory, for runtime binding and a fresh prompt snapshot. Per-call routing still
+    * resolves history again for each prepared batch, independently of this run-start snapshot.
+    */
   def execution(
       agent: ResolvedAgent,
-      requestProgram: AgentInstance[Any] => AgentInstance[Any] = identity
+      requestProgram: AgentInstance[Any] => AgentInstance[Any] = identity,
+      bindAccepted: (ResolvedAgent, WorkspaceContext) => UIO[ResolvedAgent] = (agent, _) => ZIO.succeed(agent)
   ): AgentExecution[Any] =
-    new AgentRunner[Any](agent.functions.map(tool => tool.definition.name -> tool).toMap)
-      .executionWithContext(requestProgram(agent.program), agent.context, agent.budget, resolved = true)
+    new AgentExecution[Any] {
+      val agentId: AgentId = agent.id
+      private[orchestration] def run(task: AgentTask, history: ManagedHistory, cacheKey: Option[CacheKey]) =
+        for {
+          accepted <- history.snapshot
+          bound <- bindAccepted(agent, WorkspaceContext.fromHistory(accepted.map(_.payload)))
+          result <- new AgentRunner[Any](bound.functions.map(tool => tool.definition.name -> tool).toMap)
+            .executionWithContext(requestProgram(bound.program), bound.context, bound.budget, resolved = true)
+            .run(task, history, cacheKey)
+        } yield result
+    }
 
   def invocation(agent: ResolvedAgent, scalamodeExecutor: Option[ScalaExecutor] = None): AgentInvocation[Any] =
     new AgentRunner[Any](agent.functions.map(tool => tool.definition.name -> tool).toMap)

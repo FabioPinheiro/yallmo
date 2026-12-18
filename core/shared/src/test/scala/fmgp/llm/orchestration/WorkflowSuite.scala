@@ -91,7 +91,12 @@ final class AgentRunnerSuite extends FunSuite:
       assertEquals(
         outputs,
         Chunk(
-          FunctionGenericOutput(requests.head.id, FunctionKey.unsafe("clock"), "2026-10-02T12:00:00Z")
+          FunctionGenericOutput(
+            requests.head.id,
+            FunctionKey.unsafe("clock"),
+            "2026-10-02T12:00:00Z",
+            workspace = WorkspaceContext.Here
+          )
         )
       )
       val transcript = result._1.runContext.messages
@@ -104,7 +109,8 @@ final class AgentRunnerSuite extends FunSuite:
   }
 
   test("runner propagates typed Scala results and metadata without rendering JSON") {
-    val call = FunctionCall(FunctionCallId.unsafe("scala-1"), FunctionKey.scalamode, "{}")
+    val call =
+      FunctionCall(FunctionCallId.unsafe("scala-1"), FunctionKey.scalamode, "{}", workspace = WorkspaceContext.Here)
     val results = List(
       ExternalFunctionResult.ScalaMode(ScalaModeResult.Executed("42\n"), Seq("info")),
       ExternalFunctionResult.ScalaMode(
@@ -168,7 +174,14 @@ final class AgentRunnerSuite extends FunSuite:
       .invocation(agent, StaticContext[Any]("Test", functions = Chunk(tool.definition)))
     runZIO(ZIO.foreach(List("{}", "not-json")) { arguments =>
       execution.invoke(
-        Message.ToolCall(FunctionCall(FunctionCallId.unsafe("scala-error"), FunctionKey.scalamode, arguments))
+        Message.ToolCall(
+          FunctionCall(
+            FunctionCallId.unsafe("scala-error"),
+            FunctionKey.scalamode,
+            arguments,
+            workspace = WorkspaceContext.Here
+          )
+        )
       )
     }) { outputs =>
       assert(outputs.forall(_.inference.isEmpty))

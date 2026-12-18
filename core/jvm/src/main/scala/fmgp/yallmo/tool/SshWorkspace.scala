@@ -1,0 +1,310 @@
+package fmgp.yallmo.tool
+
+import fmgp.yallmo.model.MachineId
+import fmgp.yallmo.orchestration.config.RemoteTargetConfig
+import zio.*
+
+import net.schmizz.sshj.{DefaultConfig, SSHClient}
+import net.schmizz.sshj.common.LoggerFactory
+import net.schmizz.sshj.transport.verification.{HostKeyVerifier, OpenSSHKnownHosts}
+import net.schmizz.keepalive.{KeepAliveProvider, KeepAliveRunner}
+import org.slf4j.helpers.NOPLogger
+import net.schmizz.sshj.userauth.UserAuthException
+
+import java.io.{ByteArrayOutputStream, File, InputStream}
+import java.nio.charset.StandardCharsets.UTF_8
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Application-scoped transport for one immutable configured machine. Invocation directories are never cached. Status
+  * never dials. Idle expiry releases the socket; only pending readiness may retry, never dispatched commands.
+  */
+final class SshWorkspace private (
+    target: RemoteTargetConfig,
+    state: Ref[SshWorkspace.State],
+    gate: Semaphore,
+    idleTimeout: Duration
+) extends BashExecutor.Workspace {
+  import SshWorkspace.*
+
+  val directory: String = target.directory
+
+  def status: UIO[TransportState] = state.get.map { current =>
+    if current.closed then TransportState.Closed
+    else if current.blocked.nonEmpty then TransportState.Unavailable
+    else if current.client.exists(healthy) then TransportState.Ready
+    else TransportState.Disconnected
+  }
+
+  def at(cwd: String): BashExecutor.Workspace = new BashExecutor.Workspace {
+    def execute(command: String, timeout: Duration, maxOutputBytes: Int) =
+      executeIn(cwd, command, timeout, maxOutputBytes)
+  }
+
+  def validate(cwd: String): IO[Failure, Unit] =
+    if !RemoteTargetConfig.validDirectory(cwd) then ZIO.fail(Failure.Directory)
+    else
+      ZIO
+        .acquireReleaseWith(beginCall)(_ => endCall) { _ =>
+          ready
+            .flatMap(client => run(client, validationCommand(cwd), 1024))
+            .flatMap(output => ZIO.fail(Failure.Directory).unless(output.exitCode == 0).unit)
+        }
+        .timeoutFail(Failure.Unavailable)(15.seconds)
+
+  override def execute(command: String, timeout: Duration, maxOutputBytes: Int): Task[CommandOutput] =
+    executeIn(directory, command, timeout, maxOutputBytes)
+
+  private def executeIn(
+      cwd: String,
+      command: String,
+      timeout: Duration,
+      maxOutputBytes: Int
+  ): IO[Failure, CommandOutput] =
+    if !RemoteTargetConfig.validDirectory(cwd) then ZIO.fail(Failure.Directory)
+    else if timeout <= Duration.Zero || timeout == Duration.Infinity || maxOutputBytes <= 0 || command.contains(
+        '\u0000'
+      )
+    then ZIO.fail(Failure.InvalidCommand)
+    else
+      ZIO
+        .acquireReleaseWith(beginCall)(_ => endCall) { _ =>
+          ready.flatMap { client =>
+            (for {
+              validation <- run(client, validationCommand(cwd), 1024)
+              _ <- ZIO.fail(Failure.Directory).unless(validation.exitCode == 0)
+              output <- run(client, wrap(cwd, command, timeout), maxOutputBytes)
+            } yield output).ensuring(ZIO.unless(healthy(client))(invalidate(client)))
+          }
+        }
+        .timeoutFail(Failure.ClientDeadline)(timeout + 15.seconds)
+
+  private def beginCall: IO[Failure, Unit] =
+    state.modify { current =>
+      if current.closed then (Left(Failure.Closed), current)
+      else (Right(()), current.copy(active = current.active + 1))
+    }.absolve
+
+  private def endCall: UIO[Unit] =
+    Clock.nanoTime.flatMap(now => state.update(s => s.copy(active = s.active - 1, lastUsed = now)))
+
+  private def ready: IO[Failure, SSHClient] = gate.withPermit {
+    for {
+      current <- state.get
+      _ <- ZIO.fail(Failure.Closed).when(current.closed)
+      _ <- ZIO.foreachDiscard(current.blocked)(ZIO.fail(_))
+      client <- current.client.filter(healthy) match {
+        case Some(client) => ZIO.succeed(client)
+        case None         =>
+          for {
+            _ <- ZIO.foreachDiscard(current.client)(close)
+            _ <- state.update(_.copy(client = None))
+            client <- connect
+              .retry(
+                (Schedule.exponential(100.millis).jittered && Schedule.recurs(2))
+                  .whileInput[Failure](_ == Failure.Unavailable)
+              )
+              .tapError { error =>
+                state.update(_.copy(blocked = Option.when(error != Failure.Unavailable)(error)))
+              }
+          } yield client
+      }
+    } yield client
+  }
+
+  private def invalidate(client: SSHClient): UIO[Unit] = gate.withPermit {
+    state.update(s => s.copy(client = s.client.filterNot(_ eq client))) *> close(client)
+  }
+
+  private def connect: IO[Failure, SSHClient] =
+    ZIO.scoped {
+      for {
+        client <- ZIO.acquireReleaseExit(
+          ZIO
+            .attemptBlocking {
+              val config = new DefaultConfig()
+              config.setLoggerFactory(silentLoggerFactory)
+              config.setKeepAliveProvider(KeepAliveProvider.KEEP_ALIVE)
+              new SSHClient(config)
+            }
+            .mapError(_ => Failure.Unavailable)
+        )((client, exit) => ZIO.when(exit.isFailure)(close(client)).unit)
+        rejected <- ZIO.succeed(new AtomicBoolean(false))
+        key <- ZIO
+          .attemptBlocking {
+            val verifier = new OpenSSHKnownHosts(new File(target.knownHosts), silentLoggerFactory)
+            client.addHostKeyVerifier(new HostKeyVerifier {
+              override def verify(hostname: String, port: Int, key: java.security.PublicKey): Boolean = {
+                val accepted = verifier.verify(hostname, port, key)
+                if !accepted then rejected.set(true)
+                accepted
+              }
+              override def findExistingAlgorithms(hostname: String, port: Int): java.util.List[String] =
+                verifier.findExistingAlgorithms(hostname, port)
+            })
+            client.loadKeys(target.privateKey, Array.emptyCharArray)
+          }
+          .mapError(_ => Failure.Credentials)
+        _ <- ZIO
+          .attemptBlockingCancelable {
+            client.setConnectTimeout(10000)
+            client.setTimeout(10000)
+            client.getTransport.setTimeoutMs(10000)
+            client.getConnection.setTimeoutMs(10000)
+            client.connect(target.host, target.port)
+            client.authPublickey(target.user, key)
+            // Bound handshakes, not quiet commands: liveness after authentication is owned by keepalives.
+            client.getSocket.setSoTimeout(0)
+            client.getConnection.getKeepAlive.setKeepAliveInterval(15)
+            client.getConnection.getKeepAlive.asInstanceOf[KeepAliveRunner].setMaxAliveCount(3)
+          }(close(client))
+          .mapError { error =>
+            if rejected.get() then Failure.HostKey
+            else if error.isInstanceOf[UserAuthException] then Failure.Authentication
+            else if !client.isConnected then Failure.Unavailable
+            else Failure.Credentials
+          }
+        validation <- run(client, validationCommand("/"), 1024)
+          .mapError(error => if !healthy(client) then Failure.Unavailable else error)
+          .timeoutFail(Failure.Unavailable)(15.seconds)
+        _ <- ZIO.fail(Failure.Directory).unless(validation.exitCode == 0)
+        _ <- state.update(_.copy(client = Some(client)))
+      } yield client
+    }
+
+  private def run(client: SSHClient, command: String, maxOutputBytes: Int): IO[Failure, CommandOutput] =
+    ZIO.scoped {
+      for {
+        session <- ZIO.acquireRelease(
+          ZIO.attemptBlocking(client.startSession()).mapError(_ => Failure.OutcomeUnknown)
+        )(session => ZIO.attemptBlocking(session.close()).ignore)
+        cancel = ZIO.attemptBlocking(session.close()).ignore
+        execution <- ZIO.attemptBlockingCancelable(session.exec(command))(cancel).mapError(_ => Failure.OutcomeUnknown)
+        buffer <- ZIO.succeed(new OutputBuffer(maxOutputBytes))
+        drain = (input: InputStream) =>
+          ZIO.attemptBlockingCancelable(buffer.drain(input))(cancel).mapError(_ => Failure.OutcomeUnknown)
+        _ <- drain(execution.getInputStream)
+          .zipPar(drain(execution.getErrorStream))
+          .zipPar(
+            ZIO.attemptBlockingCancelable(execution.join())(cancel).mapError(_ => Failure.OutcomeUnknown)
+          )
+        code <- ZIO.fromOption(Option(execution.getExitStatus)).orElseFail(Failure.MissingExitStatus)
+        _ <- ZIO.fail(Failure.OutcomeUnknown).unless(healthy(client))
+      } yield CommandOutput(code.intValue, code == 124 || code == 137, buffer.output, buffer.truncated)
+    }
+
+  private def idleDelay: UIO[Duration] =
+    for {
+      now <- Clock.nanoTime
+      current <- state.get
+    } yield {
+      if current.client.isEmpty then idleTimeout
+      else if current.active > 0 then idleTimeout.min(1.second)
+      else Duration.fromNanos(math.max(1L, idleTimeout.toNanos - (now - current.lastUsed)))
+    }
+
+  private def expireIdle: UIO[Unit] = gate.withPermit {
+    for {
+      now <- Clock.nanoTime
+      current <- state.get
+      _ <- ZIO.when(current.active == 0 && now - current.lastUsed >= idleTimeout.toNanos) {
+        state.update(_.copy(client = None)) *> ZIO.foreachDiscard(current.client)(close)
+      }
+    } yield ()
+  }
+
+  private def shutdown: UIO[Unit] = gate.withPermit {
+    state.modify(s => (s.client, s.copy(client = None, closed = true))).flatMap(ZIO.foreachDiscard(_)(close))
+  }
+}
+
+object SshWorkspace {
+  enum TransportState {
+    case Ready, Disconnected, Unavailable, Closed
+  }
+
+  /** Deliberately excludes underlying SSH exceptions, hosts, key paths and credential material. */
+  enum Failure(message: String) extends RuntimeException(message) {
+    case InvalidTarget extends Failure("Invalid SSH target configuration")
+    case InvalidCommand extends Failure("Invalid remote command limits or command")
+    case Unavailable extends Failure("SSH transport unavailable; command was not dispatched")
+    case HostKey extends Failure("SSH host key verification failed")
+    case Authentication extends Failure("SSH authentication rejected")
+    case Credentials extends Failure("Unable to load SSH credentials or known hosts")
+    case Directory extends Failure("Remote directory is unavailable or Bash/GNU timeout is missing")
+    case OutcomeUnknown extends Failure("SSH command failed; remote outcome may be unknown; command was not replayed")
+    case MissingExitStatus extends Failure("SSH command did not report an exit status; remote outcome may be unknown")
+    case ClientDeadline extends Failure("SSH client deadline exceeded; remote outcome may be unknown")
+    case Closed extends Failure("SSH workspace is closed")
+  }
+
+  private case class State(
+      client: Option[SSHClient] = None,
+      active: Int = 0,
+      lastUsed: Long,
+      blocked: Option[Failure] = None,
+      closed: Boolean = false
+  )
+
+  /** Bounded by configured machines, independent of sessions and history. Construction never loads keys or dials. */
+  def cache(targets: Map[MachineId, RemoteTargetConfig]): ZIO[Scope, Failure, Map[MachineId, SshWorkspace]] =
+    ZIO
+      .foreach(targets.toList) { case (machine, target) =>
+        make(target, 5.minutes).map(machine -> _)
+      }
+      .map(_.toMap)
+
+  def open(target: RemoteTargetConfig): ZIO[Scope, Failure, SshWorkspace] = open(target, 5.minutes)
+
+  private[tool] def open(target: RemoteTargetConfig, idleTimeout: Duration): ZIO[Scope, Failure, SshWorkspace] =
+    make(target, idleTimeout).tap(_.validate(target.directory))
+
+  private def make(target: RemoteTargetConfig, idleTimeout: Duration): ZIO[Scope, Failure, SshWorkspace] =
+    for {
+      _ <- ZIO.fail(Failure.InvalidTarget).unless(target.isValid)
+      now <- Clock.nanoTime
+      state <- Ref.make(State(lastUsed = now))
+      gate <- Semaphore.make(1)
+      workspace <- ZIO.acquireRelease(ZIO.succeed(new SshWorkspace(target, state, gate, idleTimeout)))(_.shutdown)
+      _ <- (workspace.idleDelay.flatMap(ZIO.sleep(_)) *> workspace.expireIdle).forever.forkScoped
+    } yield workspace
+
+  // SSHJ diagnostics may contain credential paths; expose only sanitized service failures.
+  private val silentLoggerFactory: LoggerFactory = new LoggerFactory {
+    override def getLogger(name: String): org.slf4j.Logger = NOPLogger.NOP_LOGGER
+    override def getLogger(clazz: Class[?]): org.slf4j.Logger = NOPLogger.NOP_LOGGER
+  }
+
+  private def healthy(client: SSHClient): Boolean = client.isConnected && client.isAuthenticated
+  private def close(client: SSHClient): UIO[Unit] = ZIO.attemptBlocking(client.close()).ignore
+
+  private[tool] def quote(value: String): String = "'" + value.replace("'", "'\"'\"'") + "'"
+
+  private[tool] def wrap(directory: String, command: String, timeout: Duration): String = {
+    val seconds = BigDecimal(timeout.toNanos) / BigDecimal(1000000000)
+    s"cd -- ${quote(directory)} && exec timeout --signal=TERM --kill-after=5s ${seconds.bigDecimal.toPlainString}s bash -c ${quote(command)}"
+  }
+
+  private def validationCommand(directory: String): String =
+    s"cd -- ${quote(directory)} && test -d . && command -v bash >/dev/null && timeout --version >/dev/null 2>&1"
+
+  private final class OutputBuffer(limit: Int) {
+    private val bytes = new ByteArrayOutputStream(math.min(limit, 8192))
+    private var discarded = false
+
+    def drain(input: InputStream): Unit = {
+      val chunk = new Array[Byte](8192)
+      var size = input.read(chunk)
+      while size != -1 do {
+        synchronized {
+          val retained = math.min(size, limit - bytes.size())
+          bytes.write(chunk, 0, retained)
+          if retained < size then discarded = true
+        }
+        size = input.read(chunk)
+      }
+    }
+
+    def output: String = synchronized(new String(bytes.toByteArray, UTF_8))
+    def truncated: Boolean = synchronized(discarded)
+  }
+}

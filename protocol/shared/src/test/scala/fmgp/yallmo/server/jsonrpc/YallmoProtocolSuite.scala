@@ -304,7 +304,12 @@ final class YallmoProtocolSuite extends FunSuite {
         Instant.EPOCH,
         Message.ToolCall(
           fmgp.yallmo.tool
-            .FunctionCall(fmgp.yallmo.tool.FunctionCallId.unsafe("manual"), FunctionKey.scalamode, """{"code":"42"}""")
+            .FunctionCall(
+              fmgp.yallmo.tool.FunctionCallId.unsafe("manual"),
+              FunctionKey.scalamode,
+              """{"code":"42"}""",
+              workspace = WorkspaceContext.Here
+            )
         )
       )
     )

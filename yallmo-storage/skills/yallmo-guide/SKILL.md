@@ -24,10 +24,14 @@ It's very important to update this documentation / skill when:
 
 - [Context Flow Patterns](context-flow-patterns.md): ways to control what reaches the model and when.
 - [Context optimization heuristics](context-optimization-heuristics.md) **(proposed, not implemented)**: limiting growth, compacting context, and deciding when changing the available skills is worth a prompt-cache miss.
+- [Lifetimes](lifetimes.md): application-owned resources, persisted accepted conversation ancestry, and recorded per-invocation destinations.
+
+
+
 
 ## Architecture decisions
 
-- [Remote tool architecture](remote-tool-architecture.md) **(agreed direction, not implemented)**: workspace-bound local/SSH operations, SSHJ connection ownership, exec/SFTP channels, target selection, output, and safe reconnection.
+- [Workspaces](workspaces.md) **(SSH Bash and conversation controls implemented; SFTP/file/Git adapters planned)**: portable workspace context and invocation seam, configured local filesystem roots (cwd relocation deferred to V2), inherited or restricted tool access, persisted accepted-ancestry selection, recorded-call routing, application-scoped lazy SSH machine cache, fail-closed remote file/Git functions, status snapshots and no command replay.
 
 ## Related implementation documentation
 

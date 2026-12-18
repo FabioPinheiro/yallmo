@@ -135,8 +135,8 @@ private[openai] object OpenAiCodexTurnMapper {
             )
           )
         )
-      case MessagePayload.Reasoning(_, _) => Right(Chunk.empty)
-      case MessagePayload.ToolCall(call)  =>
+      case MessagePayload.Reasoning(_, _) | _: MessagePayload.WorkspaceChanged => Right(Chunk.empty)
+      case MessagePayload.ToolCall(call)                                       =>
         Right(
           Chunk(
             ujson.Obj.from(
@@ -171,7 +171,9 @@ private[openai] object OpenAiCodexTurnMapper {
             arguments = item.get("arguments").flatMap(_.strOpt).getOrElse("{}")
             id <- FunctionCallId.from(callId)
           } yield Some(
-            MessagePayload.ToolCall(FunctionCall(id, name, arguments, item.get("id").flatMap(_.strOpt)))
+            MessagePayload.ToolCall(
+              FunctionCall(id, name, arguments, item.get("id").flatMap(_.strOpt), workspace = WorkspaceContext.Here)
+            )
           )
         case "reasoning" =>
           item.get("encrypted_content").flatMap(_.strOpt) match

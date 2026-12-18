@@ -1,5 +1,6 @@
 package fmgp.yallmo.model
 
+import fmgp.yallmo.skill.{SkillContent, SkillRef}
 import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 import fmgp.yallmo.tool.{
   BashToolDefinition,
@@ -9,7 +10,8 @@ import fmgp.yallmo.tool.{
   FunctionGenericOutput,
   FunctionKey,
   ScalaModeOutput,
-  ScalaModeResult
+  ScalaModeResult,
+  SkillLoaded
 }
 
 import fmgp.yallmo.model.llm.{ProviderContinuation, ProviderId}
@@ -28,22 +30,76 @@ final class MessagePayloadSuite extends FunSuite {
       """{"RagResult":{"retrieverKey":"docs","documents":[{"id":"id","source":"source","text":"text"}]}}""",
     MessagePayload.Reasoning(Some("summary"), ProviderContinuation(ProviderId.unsafe("provider"), None, "opaque")) ->
       """{"Reasoning":{"summary":"summary","continuation":{"provider":"provider","encryptedContent":"opaque"}}}""",
-    MessagePayload.ToolCall(FunctionCall(callId, FunctionKey.unsafe("tool"), "{}")) ->
+    MessagePayload.ToolCall(
+      FunctionCall(callId, FunctionKey.unsafe("tool"), "{}", workspace = WorkspaceContext.Here)
+    ) ->
       """{"ToolCall":{"call":{"id":"call-1","name":"tool","argumentsJson":"{}"}}}""",
-    MessagePayload.ToolOutput(FunctionGenericOutput(callId, FunctionKey.unsafe("tool"), "result")) ->
+    MessagePayload.ToolOutput(
+      FunctionGenericOutput(callId, FunctionKey.unsafe("tool"), "result", workspace = WorkspaceContext.Here)
+    ) ->
       """{"ToolOutput":{"output":{"callId":"call-1","name":"tool","output":"result"}}}""",
     MessagePayload.Instructions("system") -> """{"Instructions":{"text":"system"}}"""
   )
 
   test("tool message exports retain their roles and content projections") {
-    val call = FunctionCall(callId, FunctionKey.unsafe("tool"), "{}")
-    val output = FunctionGenericOutput(callId, FunctionKey.unsafe("tool"), "result")
+    val call = FunctionCall(callId, FunctionKey.unsafe("tool"), "{}", workspace = WorkspaceContext.Here)
+    val output = FunctionGenericOutput(callId, FunctionKey.unsafe("tool"), "result", workspace = WorkspaceContext.Here)
     assertEquals(Message.ToolCall(call), MessagePayload.ToolCall(call))
     assertEquals(Message.ToolOutput(output), MessagePayload.ToolOutput(output))
     assertEquals(Message.ToolCall(call).role, "tool_call")
     assertEquals(Message.ToolCall(call).contentStr, "{}")
     assertEquals(Message.ToolOutput(output).role, "tool_result")
     assertEquals(Message.ToolOutput(output).contentStr, "result")
+  }
+
+  test("calls and workspace-capable outputs preserve workspace metadata without changing provider text") {
+    for (workspace, encoded) <- List[(WorkspaceContext, String)](
+        WorkspaceContext.Local("/project") -> "CWD:/project",
+        WorkspaceContext.SSH(MachineId("buildbox"), "/srv/a:b") -> "SSH:buildbox:/srv/a:b"
+      )
+    do {
+      val call = FunctionCall(callId, BashToolDefinition.Execute, "{}", Some("item-1"), workspace)
+      val outputs = List[FunctionCallOutput](
+        FunctionGenericOutput(callId, call.name, "result", workspace),
+        ScalaModeOutput(callId, ScalaModeResult.Executed("42"), workspace = workspace)
+      )
+      assertEquals(call.toJson.fromJson[FunctionCall], Right(call))
+      assertEquals(MessagePayload.ToolCall(call).contentStr, "{}")
+      for output <- outputs do {
+        assertEquals(output.workspace, workspace)
+        assertEquals(output.toJson.fromJson[FunctionCallOutput], Right(output))
+        assertEquals(MessagePayload.ToolOutput(output).contentStr, output.output)
+      }
+      for payload <- MessagePayload.ToolCall(call) +: outputs.map(MessagePayload.ToolOutput.apply) do {
+        val json = (payload: MessagePayload).toJson
+        assert(json.contains(s""""workspace":"$encoded""""))
+        assertEquals(json.fromJson[MessagePayload], Right(payload))
+      }
+    }
+  }
+
+  test("loaded skills are always host-bound") {
+    val skill = SkillLoaded(callId, Map(SkillRef("guide") -> SkillContent("body")))
+    assertEquals(skill.workspace, WorkspaceContext.Here)
+    assert((skill.toJson.dropRight(1) + ""","workspace":"CWD:/project"}""").fromJson[FunctionCallOutput].isLeft)
+  }
+
+  test("legacy calls and outputs omit Here; explicit null is not a missing workspace") {
+    val call = FunctionCall(callId, BashToolDefinition.Execute, "{}", workspace = WorkspaceContext.Here)
+    assertEquals(call.toJson.fromJson[FunctionCall].map(_.workspace), Right(WorkspaceContext.Here))
+    assert(!call.toJson.contains("workspace"))
+    assert((call.toJson.dropRight(1) + ",\"workspace\":null}").fromJson[FunctionCall].isLeft)
+    for output <- List[FunctionCallOutput](
+        FunctionGenericOutput(callId, call.name, "result", workspace = WorkspaceContext.Here),
+        SkillLoaded(callId, Map(SkillRef("guide") -> SkillContent("body"))),
+        ScalaModeOutput(callId, ScalaModeResult.Executed("42"))
+      )
+    do {
+      val json = output.toJson
+      assert(!json.contains("workspace"))
+      assertEquals(json.fromJson[FunctionCallOutput].map(_.workspace), Right(WorkspaceContext.Here))
+      assert((json.dropRight(1) + ",\"workspace\":null}").fromJson[FunctionCallOutput].isLeft)
+    }
   }
 
   test("ScalaModeOutput round-trips flat JSON with a fixed key and no duplicated output") {
@@ -88,7 +144,7 @@ final class MessagePayloadSuite extends FunSuite {
   }
 
   test("name exclusively dispatches subtypes and malformed scalamode never falls back") {
-    val generic = FunctionGenericOutput(callId, BashToolDefinition.Execute, "42")
+    val generic = FunctionGenericOutput(callId, BashToolDefinition.Execute, "42", workspace = WorkspaceContext.Here)
     assertEquals(generic.toJson.fromJson[FunctionCallOutput], Right(generic))
     assert(!generic.toJson.contains("logs"))
     val reserved = """{"callId":"call-1","name":"scalamode","output":"42"}"""
@@ -150,7 +206,9 @@ final class MessagePayloadSuite extends FunSuite {
     assertEquals(Message.ToolOutput(output).contentStr, diagnostics)
     assertEquals(output.toJson.fromJson[FunctionCallOutput], Right(output))
     assert(output.validate.isRight)
-    assert(FunctionGenericOutput(callId, FunctionKey.unsafe(" "), "").validate.isLeft)
+    assert(
+      FunctionGenericOutput(callId, FunctionKey.unsafe(" "), "", workspace = WorkspaceContext.Here).validate.isLeft
+    )
   }
 
   test("removed ToolResult JSON is rejected rather than silently reinterpreted") {

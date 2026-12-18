@@ -171,7 +171,11 @@ final class ConfiguredProgramSuite extends ZSuite {
                 FilesystemToolDefinition.ReadFile -> """{"path":"notes.txt"}"""
               )
             ) { (key, arguments) =>
-              invoke(MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe("denied"), key, arguments)))
+              invoke(
+                MessagePayload.ToolCall(
+                  FunctionCall(FunctionCallId.unsafe("denied"), key, arguments, workspace = WorkspaceContext.Here)
+                )
+              )
                 .map {
                   case MessagePayload.ToolOutput(output) =>
                     assertEquals(output.name, key)

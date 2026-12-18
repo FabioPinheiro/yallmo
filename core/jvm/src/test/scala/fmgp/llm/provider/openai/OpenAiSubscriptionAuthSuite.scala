@@ -1,5 +1,7 @@
 package fmgp.yallmo.provider.openai
 
+import fmgp.yallmo.model.WorkspaceContext
+
 import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
 import fmgp.yallmo.orchestration.config.OAuthCredentialsConfig
 import fmgp.yallmo.model.{AgentId, CacheKey, MessagePayload, TurnId, YallmoError}
@@ -1100,7 +1102,9 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
           AgentTurnRequest(
             "account-model",
             Chunk(MessagePayload.User("Read README")) ++ first.output ++ Chunk(
-              MessagePayload.ToolOutput(FunctionGenericOutput(call.id, call.name, "README contents")),
+              MessagePayload.ToolOutput(
+                FunctionGenericOutput(call.id, call.name, "README contents", workspace = WorkspaceContext.Here)
+              ),
               MessagePayload.Instructions("Stay concise")
             )
           )

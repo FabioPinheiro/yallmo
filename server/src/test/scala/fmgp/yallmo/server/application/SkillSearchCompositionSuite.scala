@@ -47,7 +47,7 @@ final class SkillSearchCompositionSuite extends ZSuite {
       id,
       None,
       java.time.Instant.EPOCH,
-      MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe(callId), key, args))
+      MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe(callId), key, args, workspace = WorkspaceContext.Here))
     )
   )
 

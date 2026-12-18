@@ -6,7 +6,7 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path}
 import java.util.concurrent.TimeUnit
 
-/** Bounded result of a local process invocation. */
+/** Bounded result of a command invocation. */
 final case class CommandOutput(
     exitCode: Int,
     timedOut: Boolean,
@@ -22,6 +22,17 @@ trait BashExecutor {
 }
 
 object BashExecutor {
+
+  /** Captured workspace operations: remote directories never pass through a host-side Path. */
+  trait Workspace {
+    def execute(command: String, timeout: Duration, maxOutputBytes: Int): Task[CommandOutput]
+  }
+
+  def local(workspace: Path, executor: BashExecutor): Workspace = new Workspace {
+    override def execute(command: String, timeout: Duration, maxOutputBytes: Int): Task[CommandOutput] =
+      executor.execute(command, workspace, timeout, maxOutputBytes)
+  }
+
   def execute(
       command: String,
       workspace: Path,

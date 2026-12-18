@@ -21,8 +21,9 @@ final class OrchestratorGenerateSuite extends FunSuite {
   private val failure = YallmoError.InvalidAgentDecision("synthetic failure")
   private val context = StaticContext[Any]("Test")
   private val key = FunctionKey.unsafe("probe")
-  private val call = FunctionCall(FunctionCallId.unsafe("a"), key, "{}")
-  private val output = Message.ToolOutput(FunctionGenericOutput(call.id, key, "result"))
+  private val call = FunctionCall(FunctionCallId.unsafe("a"), key, "{}", workspace = WorkspaceContext.Here)
+  private val output =
+    Message.ToolOutput(FunctionGenericOutput(call.id, key, "result", workspace = WorkspaceContext.Here))
   private val reasoning = Message.Reasoning(None, ProviderContinuation(ProviderId.unsafe("fixture"), None, "opaque"))
   private val finalTurn = AgentTurn(Some(Message.Assistant("done")), AgentDecision.FinalAnswer("done"))
 
@@ -320,7 +321,9 @@ final class OrchestratorGenerateSuite extends FunSuite {
       history(
         prompt,
         request,
-        Message.ToolOutput(FunctionGenericOutput(call.id, FunctionKey.unsafe("other"), "bad")),
+        Message.ToolOutput(
+          FunctionGenericOutput(call.id, FunctionKey.unsafe("other"), "bad", workspace = WorkspaceContext.Here)
+        ),
         answer
       )
     ).foreach(session => assert(regenerate(session, session.messages.size - 1).isLeft))
@@ -334,7 +337,13 @@ final class OrchestratorGenerateSuite extends FunSuite {
       history(prompt, output),
       history(prompt, request, output, output),
       history(prompt, request, prompt, output),
-      history(prompt, request, Message.ToolOutput(FunctionGenericOutput(call.id, FunctionKey.unsafe("other"), "bad")))
+      history(
+        prompt,
+        request,
+        Message.ToolOutput(
+          FunctionGenericOutput(call.id, FunctionKey.unsafe("other"), "bad", workspace = WorkspaceContext.Here)
+        )
+      )
     )
       .foreach(session => assert(GenerationContext.continueFrom(session).isLeft))
   }

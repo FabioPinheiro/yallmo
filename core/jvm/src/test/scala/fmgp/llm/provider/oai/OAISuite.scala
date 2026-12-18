@@ -1,5 +1,7 @@
 package fmgp.yallmo.provider.oai
 
+import fmgp.yallmo.model.WorkspaceContext
+
 import fmgp.yallmo.tool.*
 
 import fmgp.yallmo.model.{AssistantPhase, AudioFormat, MessagePayload}
@@ -10,6 +12,17 @@ import munit.FunSuite
 import zio.Chunk
 
 final class OAISuite extends FunSuite:
+  test("raw Chat Completions mapping omits persisted workspace events") {
+    val visible = Seq(MessagePayload.User("task"), MessagePayload.Instructions("system"))
+    val hidden = MessagePayload.WorkspaceChanged(WorkspaceContext.Local("/private-selection"))
+    assertEquals(
+      OAIChatCompletionsMapper.messages(visible.patch(1, Seq(hidden), 0)),
+      OAIChatCompletionsMapper.messages(visible)
+    )
+    val request = AgentTurnRequest("test", visible.patch(1, Seq(hidden), 0))
+    assertEquals(request.modelInput, visible)
+  }
+
   test("Chat Completions neither sends nor invents assistant phase") {
     val messages =
       OAIChatCompletionsMapper.messages(Seq(MessagePayload.Assistant("prior", Some(AssistantPhase.FinalAnswer))))
@@ -134,8 +147,13 @@ final class OAISuite extends FunSuite:
 
   test("maps native calls, outputs, and schemas to chat completions") {
     val call =
-      FunctionCall(FunctionCallId.unsafe("call-1"), FunctionKey.unsafe("current_time"), "{\"timezone\":\"UTC\"}")
-    val output = FunctionGenericOutput(call.id, call.name, "12:00")
+      FunctionCall(
+        FunctionCallId.unsafe("call-1"),
+        FunctionKey.unsafe("current_time"),
+        "{\"timezone\":\"UTC\"}",
+        workspace = WorkspaceContext.Here
+      )
+    val output = FunctionGenericOutput(call.id, call.name, "12:00", workspace = WorkspaceContext.Here)
     val request = AgentTurnRequest(
       "test",
       Chunk(

@@ -13,7 +13,8 @@ final class SkillSearchRunnerSuite extends ZSuite {
   private val id = AgentId("search-runner")
   private val skill =
     Skill("guide", "Guide", SkillContent("MAIN"), sections = Map("refs/a.md" -> SkillContent("SECTION")))
-  private def call(key: FunctionKey, args: String, id: String) = FunctionCall(FunctionCallId.unsafe(id), key, args)
+  private def call(key: FunctionKey, args: String, id: String) =
+    FunctionCall(FunctionCallId.unsafe(id), key, args, workspace = WorkspaceContext.Here)
   private val search = call(SkillsToolDefinition.SearchSkills, """{"query":"find guidance"}""", "search")
   private val main = call(SkillsToolDefinition.ReadSkill, """{"name":"guide"}""", "main")
   private val section = call(SkillsToolDefinition.ReadSkill, """{"name":"guide","section":"refs/a.md"}""", "section")
@@ -68,7 +69,14 @@ final class SkillSearchRunnerSuite extends ZSuite {
       }
       assertEquals(
         direct.payload,
-        MessagePayload.ToolOutput(FunctionGenericOutput(search.id, search.name, """{"results":[],"truncated":false}"""))
+        MessagePayload.ToolOutput(
+          FunctionGenericOutput(
+            search.id,
+            search.name,
+            """{"results":[],"truncated":false}""",
+            workspace = WorkspaceContext.Here
+          )
+        )
       )
     }
   }

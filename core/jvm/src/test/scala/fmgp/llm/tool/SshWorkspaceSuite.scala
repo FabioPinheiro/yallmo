@@ -1,0 +1,463 @@
+package fmgp.yallmo.tool
+
+import fmgp.yallmo.orchestration.ExternalFunctionCall
+import fmgp.yallmo.orchestration.config.RemoteTargetConfig
+import munit.FunSuite
+import zio.*
+
+import org.apache.sshd.common.config.keys.PublicKeyEntry
+import org.apache.sshd.common.keyprovider.KeyPairProvider
+import org.apache.sshd.server.{Environment, ExitCallback, SshServer}
+import org.apache.sshd.server.channel.ChannelSession
+import org.apache.sshd.server.command.Command
+import org.apache.sshd.server.shell.ProcessShellFactory
+
+import java.io.{InputStream, OutputStream}
+import java.nio.file.{Files, Path}
+import java.nio.file.attribute.PosixFilePermissions
+import java.security.KeyPairGenerator
+import java.util.Base64
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicInteger
+import scala.jdk.CollectionConverters.*
+
+/** An in-process, loopback-only SSH server with disposable keys and directories; no host SSH config is read. */
+final class SshWorkspaceSuite extends FunSuite {
+  override val munitTimeout = scala.concurrent.duration.Duration(90, "seconds")
+
+  test("machine cache is lazy, shares transport across cwd and never poisons another invocation's directory") {
+    withServer { fixture =>
+      run(ZIO.scoped {
+        for {
+          cache <- SshWorkspace.cache(Map(fmgp.yallmo.model.MachineId("fixture") -> fixture.target))
+          workspace = cache.values.head
+          status <- workspace.status
+          before <- ZIO.succeed(fixture.connections.get())
+          invalid <- workspace.validate(fixture.directory.resolve("absent").toString).either
+          results <- ZIO.foreachPar(List(fixture.directory.toString, "/tmp"))(cwd =>
+            workspace.at(cwd).execute("pwd", 2.seconds, 1024).map(output => cwd -> output.output.trim)
+          )
+          again <- workspace.at(fixture.directory.toString).execute("pwd", 2.seconds, 1024)
+        } yield {
+          assertEquals(status, SshWorkspace.TransportState.Disconnected)
+          assertEquals(before, 0)
+          assertEquals(invalid, Left(SshWorkspace.Failure.Directory))
+          assert(results.forall((cwd, output) => cwd == output))
+          assertEquals(again.output.trim, fixture.directory.toString)
+          assertEquals(fixture.connections.get(), 1)
+        }
+      })
+    }
+  }
+
+  test("ordinary Bash binds to SSH, preserves quoting, cwd, exit status and fresh shells") {
+    withServer { fixture =>
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target)
+          result <- new BashTool()
+            .inWorkspace(workspace)
+            .execute(
+              ExternalFunctionCall(
+                BashToolDefinition.Execute,
+                ujson.Obj("command" -> "printf '%s' \"a'b\"; pwd; exit 7").render()
+              )
+            )
+          streams <- workspace.execute("printf stdout; printf stderr >&2", 2.seconds, 1024)
+          first <- workspace.execute("export YALLMO_SSH_TEST=changed; cd /", 2.seconds, 1024)
+          second <- workspace.execute("printf '%s' \"${YALLMO_SSH_TEST-unset}\"; pwd", 2.seconds, 1024)
+        } yield {
+          val json = ujson.read(result.text)
+          assertEquals(json("exitCode").num.toInt, 7)
+          assertEquals(json("timedOut").bool, false)
+          assertEquals(json("output").str, "a'b" + fixture.directory.toString + "\n")
+          assert(streams.output.contains("stdout"))
+          assert(streams.output.contains("stderr"))
+          assert(!streams.truncated)
+          assertEquals(first.exitCode, 0)
+          assertEquals(second.output, "unset" + fixture.directory.toString + "\n")
+        }
+      })
+    }
+  }
+
+  test("stdout and stderr drain concurrently beyond one shared retention limit") {
+    withServer { fixture =>
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target)
+          output <- workspace.execute(
+            "(head -c 262144 /dev/zero | tr '\\0' x) & (head -c 262144 /dev/zero | tr '\\0' y >&2) & wait",
+            5.seconds,
+            513
+          )
+        } yield {
+          assertEquals(output.exitCode, 0)
+          assertEquals(output.output.getBytes(java.nio.charset.StandardCharsets.UTF_8).length, 513)
+          assert(output.truncated)
+        }
+      })
+    }
+  }
+
+  test("remote timeout returns bounded command output and a timeout result") {
+    withServer { fixture =>
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target)
+          output <- workspace.execute("printf started; sleep 20", 100.millis, 1024)
+        } yield {
+          assertEquals(output.output, "started")
+          assert(output.timedOut)
+          assert(Set(124, 137).contains(output.exitCode))
+        }
+      })
+    }
+  }
+
+  test("remote timeout escalates when Bash ignores TERM") {
+    withServer { fixture =>
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target)
+          output <- workspace.execute("trap '' TERM; printf running; while :; do sleep 1; done", 100.millis, 1024)
+        } yield {
+          assertEquals(output.output, "running")
+          assert(output.timedOut)
+          assertEquals(output.exitCode, 137)
+        }
+      })
+    }
+  }
+
+  test("missing exit status and transport loss are failures, never success or operation replay") {
+    withServer { fixture =>
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target)
+          missing <- workspace.execute("fixture:missing-status", 2.seconds, 1024).either
+          dropped <- workspace.execute("fixture:drop", 2.seconds, 1024).either
+          next <- workspace.execute("printf recovered", 2.seconds, 1024)
+        } yield {
+          assertEquals(missing, Left(SshWorkspace.Failure.MissingExitStatus))
+          assert(dropped.isLeft)
+          assertEquals(next.output, "recovered")
+          assertEquals(fixture.commands.asScala.count(_.contains("fixture:drop")), 1)
+          assertEquals(fixture.commands.asScala.count(_.contains("fixture:missing-status")), 1)
+        }
+      })
+    }
+  }
+
+  test("client deadline bounds a stalled server and does not replay the command") {
+    withServer { fixture =>
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target)
+          result <- workspace.execute("fixture:stall", 1.millis, 1024).either
+          next <- workspace.execute("printf after-deadline", 2.seconds, 1024)
+        } yield {
+          assertEquals(result, Left(SshWorkspace.Failure.ClientDeadline))
+          assertEquals(next.output, "after-deadline")
+          assertEquals(fixture.commands.asScala.count(_.contains("fixture:stall")), 1)
+        }
+      })
+    }
+  }
+
+  test("concurrent calls reuse one connection and active commands prevent idle expiry") {
+    withServer { fixture =>
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target, 200.millis)
+          authenticated <- ZIO.succeed(fixture.authentications.get())
+          results <- ZIO.foreachPar(1 to 5)(_ => workspace.execute("sleep 0.4; printf ok", 2.seconds, 1024))
+          status <- workspace.status
+        } yield {
+          assert(results.forall(_.output == "ok"))
+          assertEquals(status, SshWorkspace.TransportState.Ready)
+          assertEquals(fixture.authentications.get(), authenticated)
+        }
+      })
+    }
+  }
+
+  test("interrupting one channel and channel-local failure leave concurrent commands and transport intact") {
+    withServer { fixture =>
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target)
+          authenticated <- ZIO.succeed(fixture.authentications.get())
+          stalled <- workspace.execute("fixture:stall", 20.seconds, 1024).fork
+          survivor <- workspace.execute("sleep 1; printf survivor-once", 5.seconds, 1024).fork
+          _ <- ZIO
+            .succeed(fixture.commands.asScala.count(_.contains("exec timeout")) == 2)
+            .repeat(Schedule.spaced(10.millis).whileInput[Boolean](!_))
+          _ <- stalled.interrupt
+          missing <- workspace.execute("fixture:missing-status", 2.seconds, 1024).either
+          output <- survivor.join
+          status <- workspace.status
+        } yield {
+          assertEquals(missing, Left(SshWorkspace.Failure.MissingExitStatus))
+          assertEquals(output.output, "survivor-once")
+          assertEquals(status, SshWorkspace.TransportState.Ready)
+          assertEquals(fixture.authentications.get(), authenticated)
+          assertEquals(fixture.commands.asScala.count(_.contains("printf survivor-once")), 1)
+        }
+      })
+    }
+  }
+
+  test("quiet commands longer than handshake timeout retain the authenticated transport") {
+    withServer { fixture =>
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target)
+          authenticated <- ZIO.succeed(fixture.authentications.get())
+          output <- workspace.execute("sleep 12; printf quiet", 20.seconds, 1024)
+          status <- workspace.status
+        } yield {
+          assertEquals(output.output, "quiet")
+          assertEquals(status, SshWorkspace.TransportState.Ready)
+          assertEquals(fixture.authentications.get(), authenticated)
+        }
+      })
+    }
+  }
+
+  test("authentication rejection followed by disconnect does not retry readiness") {
+    withServer { fixture =>
+      fixture.server.getProperties.put("max-auth-requests", Integer.valueOf(1))
+      val result = run(ZIO.scoped(SshWorkspace.open(fixture.target.copy(user = "rejected"))).either)
+      assertEquals(result, Left(SshWorkspace.Failure.Authentication))
+      assert(fixture.rejections.get() > 0)
+      assertEquals(fixture.connections.get(), 1)
+    }
+  }
+
+  test("idle closes transport only; status never dials; next calls coordinate reconnection") {
+    withServer { fixture =>
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target, 100.millis)
+          authenticated <- ZIO.succeed(fixture.authentications.get())
+          _ <- ZIO.sleep(250.millis)
+          status <- workspace.status
+          unchanged <- ZIO.succeed(fixture.authentications.get())
+          results <- ZIO.foreachPar(1 to 4)(_ => workspace.execute("printf reopened", 2.seconds, 1024))
+        } yield {
+          assertEquals(status, SshWorkspace.TransportState.Disconnected)
+          assertEquals(unchanged, authenticated)
+          assert(results.forall(_.output == "reopened"))
+          assertEquals(fixture.authentications.get(), authenticated * 2)
+        }
+      })
+    }
+  }
+
+  test("reconnection revalidates the saved directory and blocks instead of substituting home") {
+    withServer { fixture =>
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target, 100.millis)
+          _ <- ZIO.sleep(250.millis)
+          _ <- ZIO.attempt(Files.delete(fixture.directory))
+          result <- workspace.execute("printf must-not-run", 2.seconds, 1024).either
+          status <- workspace.status
+          authenticated <- ZIO.succeed(fixture.authentications.get())
+          again <- workspace.execute("printf must-not-run", 2.seconds, 1024).either
+        } yield {
+          assertEquals(result, Left(SshWorkspace.Failure.Directory))
+          assertEquals(again, result)
+          assertEquals(status, SshWorkspace.TransportState.Ready)
+          assertEquals(fixture.authentications.get(), authenticated)
+          assert(!fixture.commands.asScala.exists(_.contains("must-not-run")))
+        }
+      })
+    }
+  }
+
+  test("initial directory failure, rejected authentication, unknown and changed keys fail closed") {
+    withServer { fixture =>
+      val targets = List(
+        fixture.target
+          .copy(directory = fixture.directory.resolve("missing").toString) -> SshWorkspace.Failure.Directory,
+        fixture.target.copy(user = "rejected") -> SshWorkspace.Failure.Authentication,
+        fixture.target.copy(knownHosts = fixture.emptyKnownHosts.toString) -> SshWorkspace.Failure.HostKey,
+        fixture.target.copy(knownHosts = fixture.changedKnownHosts.toString) -> SshWorkspace.Failure.HostKey,
+        fixture.target.copy(privateKey =
+          fixture.root.resolve("missing-key").toString
+        ) -> SshWorkspace.Failure.Credentials
+      )
+      targets.foreach { case (target, expected) =>
+        val error = run(ZIO.scoped(SshWorkspace.open(target)).either).swap.toOption.get
+        assertEquals(error, expected)
+        assertEquals(error.getCause, null)
+        assert(!error.getMessage.contains(fixture.root.toString))
+      }
+    }
+  }
+
+  test("transient validation loss retries only readiness, not a user command") {
+    withServer { fixture =>
+      fixture.dropValidations.set(2)
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target)
+          result <- workspace.execute("printf once", 2.seconds, 1024)
+        } yield {
+          assertEquals(result.output, "once")
+          assertEquals(fixture.commands.asScala.count(_.contains("exec timeout")), 1)
+          assertEquals(fixture.commands.size(), 6)
+        }
+      })
+    }
+  }
+
+  test("scope shutdown closes transport and prevents further use") {
+    withServer { fixture =>
+      val workspace = run(ZIO.scoped(SshWorkspace.open(fixture.target)))
+      assertEquals(run(workspace.status), SshWorkspace.TransportState.Closed)
+      assertEquals(run(workspace.execute("printf closed", 1.second, 1024).either), Left(SshWorkspace.Failure.Closed))
+      run(
+        ZIO
+          .attempt(fixture.server.getActiveSessions.isEmpty)
+          .repeat(Schedule.spaced(10.millis).whileInput[Boolean](!_))
+          .timeoutFail(new RuntimeException("fixture transport not closed"))(2.seconds)
+      )
+    }
+  }
+
+  test("scope shutdown releases in-flight channels rather than waiting for command completion") {
+    withServer { fixture =>
+      run(
+        ZIO.acquireReleaseWith(Scope.make)(_.close(Exit.unit)) { scope =>
+          for {
+            workspace <- SshWorkspace.open(fixture.target).provideEnvironment(ZEnvironment(scope))
+            fiber <- workspace.execute("fixture:stall", 20.seconds, 1024).either.fork
+            _ <- ZIO
+              .succeed(fixture.commands.asScala.exists(_.contains("fixture:stall")))
+              .repeat(Schedule.spaced(10.millis).whileInput[Boolean](!_))
+            _ <- scope.close(Exit.unit)
+            result <- fiber.join.timeoutFail(new RuntimeException("in-flight channel not closed"))(2.seconds)
+            status <- workspace.status
+          } yield {
+            assert(result.isLeft)
+            assertEquals(status, SshWorkspace.TransportState.Closed)
+            assertEquals(fixture.commands.asScala.count(_.contains("fixture:stall")), 1)
+          }
+        }
+      )
+    }
+  }
+
+  test("interruption closes channels and rejects invalid commands without dispatch") {
+    withServer { fixture =>
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target)
+          fiber <- workspace.execute("fixture:stall", 20.seconds, 1024).fork
+          _ <- ZIO
+            .succeed(fixture.commands.asScala.exists(_.contains("fixture:stall")))
+            .repeat(Schedule.spaced(10.millis).whileInput[Boolean](!_))
+          _ <- fiber.interrupt
+          next <- workspace.execute("printf after-interruption", 2.seconds, 1024)
+          invalid <- workspace.execute("printf invalid", Duration.Zero, 1024).either
+        } yield {
+          assertEquals(next.output, "after-interruption")
+          assertEquals(invalid, Left(SshWorkspace.Failure.InvalidCommand))
+          assert(!fixture.commands.asScala.exists(_.contains("printf invalid")))
+        }
+      })
+    }
+  }
+
+  private def run[E, A](effect: ZIO[Any, E, A]): A =
+    Unsafe.unsafe { unsafe ?=> Runtime.default.unsafe.run(effect).getOrThrowFiberFailure() }
+
+  private def withServer(test: Fixture => Unit): Unit = {
+    val fixture = new Fixture
+    try test(fixture)
+    finally fixture.close()
+  }
+
+  private final class Fixture extends AutoCloseable {
+    val root: Path = Files.createTempDirectory("yallmo-ssh-fixture-")
+    val directory: Path = Files.createDirectory(root.resolve("project ' quoted"))
+    private val generator = KeyPairGenerator.getInstance("RSA")
+    generator.initialize(2048)
+    private val hostKey = generator.generateKeyPair()
+    private val clientKey = generator.generateKeyPair()
+    private val privateKey = root.resolve("identity")
+    Files.writeString(
+      privateKey,
+      "-----BEGIN PRIVATE KEY-----\n" + Base64
+        .getMimeEncoder(64, "\n".getBytes)
+        .encodeToString(clientKey.getPrivate.getEncoded) +
+        "\n-----END PRIVATE KEY-----\n"
+    )
+    Files.setPosixFilePermissions(privateKey, PosixFilePermissions.fromString("rw-------"))
+
+    val connections = new AtomicInteger(0)
+    val authentications = new AtomicInteger(0)
+    val rejections = new AtomicInteger(0)
+    val dropValidations = new AtomicInteger(0)
+    val commands = new ConcurrentLinkedQueue[String]()
+    val server: SshServer = SshServer.setUpDefaultServer()
+    server.addSessionListener(new org.apache.sshd.common.session.SessionListener {
+      override def sessionCreated(session: org.apache.sshd.common.session.Session): Unit = {
+        connections.incrementAndGet()
+        ()
+      }
+    })
+    server.setHost("127.0.0.1")
+    server.setPort(0)
+    server.setKeyPairProvider(KeyPairProvider.wrap(hostKey))
+    server.setPublickeyAuthenticator((user, key, _) => {
+      val accepted = user == "fixture" && key == clientKey.getPublic
+      if accepted then authentications.incrementAndGet()
+      else rejections.incrementAndGet()
+      accepted
+    })
+    server.setCommandFactory((channel, command) => {
+      commands.add(command)
+      val dropValidation = !command.contains("exec timeout") &&
+        dropValidations.getAndUpdate(value => math.max(0, value - 1)) > 0
+      if command.contains("fixture:") || dropValidation then
+        new Command {
+          override def setInputStream(input: InputStream): Unit = ()
+          override def setOutputStream(output: OutputStream): Unit = ()
+          override def setErrorStream(error: OutputStream): Unit = ()
+          override def setExitCallback(callback: ExitCallback): Unit = ()
+          override def start(session: ChannelSession, environment: Environment): Unit = {
+            if command.contains("fixture:missing-status") then { channel.close(false); () }
+            else if command.contains("fixture:drop") || dropValidation then { channel.getSession.close(true); () }
+          }
+          override def destroy(session: ChannelSession): Unit = ()
+        }
+      else new ProcessShellFactory("/bin/sh", "/bin/sh", "-c", command).createShell(channel)
+    })
+    server.start()
+    private val knownHosts = root.resolve("known_hosts")
+    private def hostLine(key: java.security.PublicKey): String =
+      s"[127.0.0.1]:${server.getPort} ${PublicKeyEntry.toString(key)}\n"
+    Files.writeString(knownHosts, hostLine(hostKey.getPublic))
+    val emptyKnownHosts: Path = Files.createFile(root.resolve("empty_known_hosts"))
+    val changedKnownHosts: Path = Files.writeString(root.resolve("changed_known_hosts"), hostLine(clientKey.getPublic))
+    val target: RemoteTargetConfig = RemoteTargetConfig(
+      "127.0.0.1",
+      "fixture",
+      privateKey.toString,
+      knownHosts.toString,
+      directory.toString,
+      server.getPort
+    )
+
+    override def close(): Unit = {
+      server.stop(true)
+      val paths = Files.walk(root)
+      try paths.iterator.asScala.toVector.reverse.foreach(Files.deleteIfExists(_))
+      finally paths.close()
+    }
+  }
+}

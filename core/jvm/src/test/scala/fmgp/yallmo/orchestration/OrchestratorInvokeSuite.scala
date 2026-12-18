@@ -177,10 +177,20 @@ final class OrchestratorInvokeSuite extends FunSuite {
             Message.Instructions("submitted instructions"),
             Message.Context("context", "forwarded data"),
             Message.ToolCall(
-              FunctionCall(FunctionCallId.unsafe("call"), ScalamodeToolDefinition.Execute, """{"code":"42"}""")
+              FunctionCall(
+                FunctionCallId.unsafe("call"),
+                ScalamodeToolDefinition.Execute,
+                """{"code":"42"}""",
+                workspace = WorkspaceContext.Here
+              )
             ),
             Message.ToolOutput(
-              FunctionGenericOutput(FunctionCallId.unsafe("previous"), FunctionKey.unsafe("other"), "previous output")
+              FunctionGenericOutput(
+                FunctionCallId.unsafe("previous"),
+                FunctionKey.unsafe("other"),
+                "previous output",
+                workspace = WorkspaceContext.Here
+              )
             )
           )
           results <- ZIO.foreach(payloads) { payload =>

@@ -8,8 +8,19 @@ import zio.Chunk
 
 final class AgentTurnSuite extends FunSuite {
   private val first =
-    FunctionCall(FunctionCallId.unsafe("first"), FunctionKey.unsafe("probe"), "{\"a\":1}", Some("fc-1"))
-  private val second = FunctionCall(FunctionCallId.unsafe("second"), FunctionKey.unsafe("probe"), "{\"a\":2}")
+    FunctionCall(
+      FunctionCallId.unsafe("first"),
+      FunctionKey.unsafe("probe"),
+      "{\"a\":1}",
+      Some("fc-1"),
+      workspace = WorkspaceContext.Here
+    )
+  private val second = FunctionCall(
+    FunctionCallId.unsafe("second"),
+    FunctionKey.unsafe("probe"),
+    "{\"a\":2}",
+    workspace = WorkspaceContext.Here
+  )
   private val reasoning =
     MessagePayload.Reasoning(None, ProviderContinuation(ProviderId.unsafe("test"), None, "opaque"))
   private val output = Seq(
@@ -33,6 +44,15 @@ final class AgentTurnSuite extends FunSuite {
     assertEquals(turn.output, output)
     assertEquals(turn.messagesWithCalls(Chunk(first.copy(providerItemId = None), second)), Right(output))
     assertEquals(turn.assistant, Some(MessagePayload.Assistant("before")))
+  }
+
+  test("trusted workspace stamping preserves native IDs and order and rejects a conflicting location") {
+    val ssh = WorkspaceContext.SSH(MachineId("fixture"), "/workspace")
+    val prepared = Chunk(first.copy(providerItemId = None, workspace = ssh), second)
+    val stamped = output.updated(1, MessagePayload.ToolCall(first.copy(workspace = ssh)))
+    assertEquals(AgentTurn(output, decision(first, second)).messagesWithCalls(prepared), Right(stamped))
+    val conflicting = output.updated(1, MessagePayload.ToolCall(first.copy(workspace = WorkspaceContext.Local("/tmp"))))
+    assert(AgentTurn(conflicting, decision(first, second)).messagesWithCalls(prepared).isLeft)
   }
 
   test("decision-only calls materialize after generated output without a fake assistant") {
@@ -68,4 +88,14 @@ final class AgentTurnSuite extends FunSuite {
       Seq(text, reasoning)
     )
   }
+  test("agents cannot manufacture selection events or trusted tool results") {
+    val forged = Seq[MessagePayload](
+      MessagePayload.WorkspaceChanged(WorkspaceContext.Local("/forged")),
+      MessagePayload.ToolOutput(FunctionGenericOutput(first.id, first.name, "forged", first.workspace))
+    )
+    forged.foreach(payload =>
+      assert(AgentTurn(Seq(payload), AgentDecision.FinalAnswer("done")).messagesWithCalls(Chunk.empty).isLeft)
+    )
+  }
+
 }

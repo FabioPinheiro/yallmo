@@ -3,7 +3,7 @@ package fmgp.yallmo.orchestration
 import fmgp.yallmo.skill.{ReadSkillTool, SkillSearchTool}
 import fmgp.yallmo.model.{AgentId, YallmoError}
 import fmgp.yallmo.orchestration.config.AgentCapabilities
-import fmgp.yallmo.tool.{FunctionToolDefinition, SkillsToolDefinition, ToolDefinition}
+import fmgp.yallmo.tool.{FunctionToolDefinition, SkillsToolDefinition, RemoteToolDefinition, ToolDefinition}
 import zio.*
 
 /** The resolution boundary, shared by the catalog and focused offline composition tests. */
@@ -18,12 +18,14 @@ private[orchestration] object ToolWiringResolver {
       policy: AgentCapabilities,
       declaredPolicies: Chunk[AgentCapabilities]
   ): IO[YallmoError, Result] = {
-    val skillPolicy = declaredPolicies.foldLeft(policy)((effective, declared) => effective.intersect(declared))
+    val protectedPolicy = declaredPolicies.foldLeft(policy)((effective, declared) => effective.intersect(declared))
 
-    // Trusted wiring additions remain unrestricted except for the protected skill operations' explicit authorization contract.
-    def restrictSkills(current: StaticContext[Any]): StaticContext[Any] = {
+    // Trusted wiring additions remain unrestricted except for protected skill and remote permissions.
+    def restrictProtected(current: StaticContext[Any]): StaticContext[Any] = {
       val permitted = current.functions.filter(function =>
-        !SkillsToolDefinition.isProtected(function.name) || skillPolicy.allowsFunction(function.name, current.tools)
+        (!SkillsToolDefinition.isProtected(function.name) &&
+          !RemoteToolDefinition.functions.exists(_.name == function.name)) ||
+          protectedPolicy.allowsFunction(function.name, current.tools)
       )
       current.copy(functions = permitted, tools = ToolDefinition.available(current.tools, permitted))
     }
@@ -36,14 +38,14 @@ private[orchestration] object ToolWiringResolver {
 
     for {
       _ <- ZIO.foreachDiscard(declaredPolicies :+ policy)(p => ZIO.fromEither(p.validateSkillSelection(id)))
-      _ <- ZIO.fromEither(skillPolicy.validateSkillSelection(id))
+      _ <- ZIO.fromEither(protectedPolicy.validateSkillSelection(id))
       _ <- ZIO.fromEither(validateCatalog(context.tools, functions.map(_.definition)))
       base = AgentTool.group(context.tools, functions)
       _ <- ZIO.fromEither(validateTools(base))
-      filtered = restrictSkills(policy.restrict(asContext(base)))
+      filtered = restrictProtected(policy.restrict(asContext(base)))
       selected = base.flatMap(_.functions).filter(f => filtered.functions.contains(f.definition)).map {
-        case reader: ReadSkillTool   => reader.narrow(skillPolicy.restrict(filtered).skills)
-        case search: SkillSearchTool => search.narrow(skillPolicy.restrict(filtered).skills)
+        case reader: ReadSkillTool   => reader.narrow(protectedPolicy.restrict(filtered).skills)
+        case search: SkillSearchTool => search.narrow(protectedPolicy.restrict(filtered).skills)
         case function                => function
       }
       readable = ReadSkillTool.executableContext(filtered, selected)
@@ -65,13 +67,13 @@ private[orchestration] object ToolWiringResolver {
         functions = (known.functions ++ available.functions).distinctBy(_.name)
       )
       _ <- ZIO.foreachDiscard(declaredPolicies :+ policy)(p => ZIO.fromEither(p.validateIds(id, accumulated)))
-      permitted = restrictSkills(available)
+      permitted = restrictProtected(available)
       bound = Chunk
         .fromIterable(output.flatMap(_.functions))
         .filter(f => permitted.functions.contains(f.definition))
         .map {
-          case reader: ReadSkillTool   => reader.narrow(skillPolicy.restrict(permitted).skills)
-          case search: SkillSearchTool => search.narrow(skillPolicy.restrict(permitted).skills)
+          case reader: ReadSkillTool   => reader.narrow(protectedPolicy.restrict(permitted).skills)
+          case search: SkillSearchTool => search.narrow(protectedPolicy.restrict(permitted).skills)
           case function                => function
         }
       executable = ReadSkillTool.executableContext(permitted, bound)

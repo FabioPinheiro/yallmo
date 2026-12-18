@@ -175,7 +175,8 @@ final class ServerCompositionSuite extends FunSuite {
                 FunctionCall(
                   FunctionCallId.unsafe("hello"),
                   bound.definition.name,
-                  """{"code":"hello.helloWorld"}"""
+                  """{"code":"hello.helloWorld"}""",
+                  workspace = WorkspaceContext.Here
                 )
               )
             )
@@ -364,7 +365,8 @@ final class ServerCompositionSuite extends FunSuite {
               FunctionCall(
                 FunctionCallId.unsafe("shared-plan-set"),
                 SdlcToolDefinition.SetTasks,
-                """{"tasksJson":[{"id":"","title":"Shared by both agents"}]}"""
+                """{"tasksJson":[{"id":"","title":"Shared by both agents"}]}""",
+                workspace = WorkspaceContext.Here
               )
             )
           )
@@ -379,7 +381,8 @@ final class ServerCompositionSuite extends FunSuite {
               FunctionCall(
                 FunctionCallId.unsafe("shared-plan-read"),
                 SdlcToolDefinition.ReadTask,
-                """{"taskIds":["T-1"]}"""
+                """{"taskIds":["T-1"]}""",
+                workspace = WorkspaceContext.Here
               )
             )
           )
@@ -392,7 +395,12 @@ final class ServerCompositionSuite extends FunSuite {
               None,
               java.time.Instant.EPOCH,
               MessagePayload.ToolCall(
-                FunctionCall(FunctionCallId.unsafe(s"direct-$expected-${key.value}"), key, arguments)
+                FunctionCall(
+                  FunctionCallId.unsafe(s"direct-$expected-${key.value}"),
+                  key,
+                  arguments,
+                  workspace = WorkspaceContext.Here
+                )
               )
             )
           )
@@ -500,7 +508,8 @@ final class ServerCompositionSuite extends FunSuite {
                   FunctionCall(
                     FunctionCallId.unsafe("other-notebook"),
                     fmgp.yallmo.agents.CoachApplicationTools.ListKey,
-                    "{}"
+                    "{}",
+                    workspace = WorkspaceContext.Here
                   )
                 )
               )
@@ -1214,7 +1223,8 @@ final class ServerCompositionSuite extends FunSuite {
               )
             } else
               Response.text(
-                """{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"read-call","type":"function","function":{"name":"readFile","arguments":"{\"path\":\"notes.txt\"}"}}]},"finish_reason":"tool_calls"}]}"""
+                raw"""{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"read-call-${java.util.UUID
+                    .randomUUID()}","type":"function","function":{"name":"readFile","arguments":"{\"path\":\"notes.txt\"}"}}]},"finish_reason":"tool_calls"}]}"""
               )
           }
         }

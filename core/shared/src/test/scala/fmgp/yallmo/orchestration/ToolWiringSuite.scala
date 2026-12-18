@@ -66,6 +66,26 @@ final class ToolWiringSuite extends FunSuite {
     }
   }
 
+  test("remote controls are inherited but trusted wiring cannot bypass an explicit restriction") {
+    run {
+      val control = new AgentFunction[Any] {
+        val definition = RemoteToolDefinition.functions.find(_.name == RemoteToolDefinition.Status).get
+        def execute(call: ExternalFunctionCall): IO[YallmoError, ExternalFunctionResult] =
+          ZIO.succeed(ExternalFunctionResult("status"))
+      }
+      val addition = AgentTool(ToolDefinition(RemoteToolDefinition.name, Set(control.definition)), Chunk(control))
+      for {
+        inherited <- resolve(Chunk(addition))
+        denied <- resolve(Chunk.empty, _ => ZIO.succeed(Seq(addition)), AgentCapabilities(tools = Some(Set.empty)))
+        enabled <- resolve(Chunk(addition), policy = AgentCapabilities(tools = Some(Set(RemoteToolDefinition.name))))
+      } yield {
+        assert(denied.context.tools.isEmpty && denied.functions.isEmpty)
+        assertEquals(inherited.functions.map(_.definition), Chunk(control.definition))
+        assertEquals(enabled.functions.map(_.definition), Chunk(control.definition))
+      }
+    }
+  }
+
   test("wiring failures are propagated without producing a resolved catalog") {
     run {
       val error = YallmoError.InvalidConfig("wiring failed")
@@ -90,7 +110,12 @@ final class ToolWiringSuite extends FunSuite {
                 AgentTurnResponse(
                   Chunk(
                     MessagePayload.ToolCall(
-                      FunctionCall(FunctionCallId.unsafe("loop-call"), FunctionKey.unsafe("probe"), "{}")
+                      FunctionCall(
+                        FunctionCallId.unsafe("loop-call"),
+                        FunctionKey.unsafe("probe"),
+                        "{}",
+                        workspace = WorkspaceContext.Here
+                      )
                     )
                   ),
                   LlmStopReason.ToolUse
@@ -104,7 +129,14 @@ final class ToolWiringSuite extends FunSuite {
         invocation = AgentRunner.invocation(resolved)
         reply <- invocation.invoke(MessagePayload.User("hello"))
         output <- invocation.invoke(
-          MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe("probe-call"), FunctionKey.unsafe("probe"), "{}"))
+          MessagePayload.ToolCall(
+            FunctionCall(
+              FunctionCallId.unsafe("probe-call"),
+              FunctionKey.unsafe("probe"),
+              "{}",
+              workspace = WorkspaceContext.Here
+            )
+          )
         )
         loop <- new AgentRunner[Any](wired.functions.map(f => f.definition.name -> f).toMap)
           .run(program, AgentTask("loop"), wired.context)

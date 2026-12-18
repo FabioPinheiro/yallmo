@@ -1,5 +1,7 @@
 package fmgp.yallmo.tool
 
+import fmgp.yallmo.model.WorkspaceContext
+
 import fmgp.yallmo.model.{AgentId, Message, MessageData, MessagePayload}
 import fmgp.yallmo.skill.{SkillContent, SkillRef}
 import java.time.Instant
@@ -50,7 +52,8 @@ final class SkillLoadedSuite extends FunSuite {
   test("legacy generic reads and read failures remain generic, not inferred skill loads") {
     Seq("""{"name":"guide","content":"MAIN","availableSections":[]}""", """{"error":{"kind":"UnknownSkill"}}""")
       .foreach { text =>
-        val legacy: FunctionCallOutput = FunctionGenericOutput(callId, SkillsToolDefinition.ReadSkill, text)
+        val legacy: FunctionCallOutput =
+          FunctionGenericOutput(callId, SkillsToolDefinition.ReadSkill, text, workspace = WorkspaceContext.Here)
         assertEquals(legacy.toJson.fromJson[FunctionCallOutput], Right(legacy))
       }
   }

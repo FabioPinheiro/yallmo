@@ -284,7 +284,8 @@ final class ServerExecutionService private[application] (
       _ <- continuations.update(_.updated(sessionId, (binding.id, excluded)))
     } yield AgentRunner.execution(
       binding,
-      program => AgentContinuations.withCurrentContinuations(program, 0, Some(excluded))
+      program => AgentContinuations.withCurrentContinuations(program, 0, Some(excluded)),
+      application.bindAccepted
     )
 
   /** Read-only owner-scoped status; never starts or replays work. */

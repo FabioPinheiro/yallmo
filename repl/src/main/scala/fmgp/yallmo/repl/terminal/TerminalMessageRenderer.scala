@@ -28,7 +28,9 @@ private[terminal] object TerminalMessageRenderer {
 
   /** Renders stored history using each message's original author. */
   def render(messages: Seq[Message]): Seq[String] =
-    messages.map(message => render(message.payload, Some(message.agentId)))
+    messages
+      .filter(message => !message.payload.isInstanceOf[MessagePayload.WorkspaceChanged])
+      .map(message => render(message.payload, Some(message.agentId)))
 
   /** Shared formatting for history and live output; unknown authors retain generic role labels. */
   def render(message: MessagePayload, author: Option[AgentId] = None): String =
@@ -45,5 +47,6 @@ private[terminal] object TerminalMessageRenderer {
       case MessagePayload.Reasoning(summary, _)     => s"reasoning> ${summary.getOrElse("<provider continuation>")}"
       case MessagePayload.Context(label, text)      => s"context[$label]> $text"
       case MessagePayload.Instructions(text)        => s"system> $text"
+      case _: MessagePayload.WorkspaceChanged       => ""
     }
 }

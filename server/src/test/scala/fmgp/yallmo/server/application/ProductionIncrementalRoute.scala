@@ -94,7 +94,8 @@ private[application] object ProductionIncrementalRoute {
             FunctionCall(
               FunctionCallId.unsafe(java.util.UUID.randomUUID().toString),
               FunctionKey.scalamode,
-              ujson.write(ujson.Obj("code" -> code))
+              ujson.write(ujson.Obj("code" -> code)),
+              workspace = WorkspaceContext.Here
             )
           )
         )

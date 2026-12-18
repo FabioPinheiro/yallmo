@@ -10,7 +10,7 @@ import fmgp.yallmo.orchestration.{ExternalFunctionCall, ExternalFunctionResult}
 
 /** Inspects a Git work tree without accepting arbitrary Git arguments or mutating repository state. */
 final class RepositoryChangesTool(workspace: Path = Path.of("").toAbsolutePath.normalize)
-    extends AgentFunction[GitClient] {
+    extends WorkspaceFunction[GitClient] {
   override val definition: FunctionToolDefinition = RepositoryChangesTool.definition
 
   override def execute(call: ExternalFunctionCall): ZIO[GitClient, YallmoError, ExternalFunctionResult] =
@@ -25,6 +25,9 @@ final class RepositoryChangesTool(workspace: Path = Path.of("").toAbsolutePath.n
         .map(RepositoryChangesTool.render(selectedView, _))
         .map(text => ExternalFunctionResult(text))
     }
+
+  def inWorkspace(captured: CapturedWorkspace): AgentFunction[GitClient] =
+    captured.localOnly(this)(cwd => new RepositoryChangesTool(Path.of(cwd)))
 
   private def view(call: ExternalFunctionCall): IO[YallmoError, RepositoryChangesTool.View] =
     ZIO

@@ -99,7 +99,12 @@ final class NativeFunctionAgentSuite extends FunSuite:
         for {
           turns <- Ref.make(0)
           executions <- Ref.make(0)
-          call = FunctionCall(FunctionCallId.unsafe("once"), FunctionKey.unsafe("probe"), "{}")
+          call = FunctionCall(
+            FunctionCallId.unsafe("once"),
+            FunctionKey.unsafe("probe"),
+            "{}",
+            workspace = WorkspaceContext.Here
+          )
           phase = if reason == LlmStopReason.Stop then AssistantPhase.Commentary else AssistantPhase.FinalAnswer
           output = Chunk[MessagePayload](Message.Assistant("partial", Some(phase))) ++ Option.when(withCall)(
             Message.ToolCall(call)
@@ -134,7 +139,12 @@ final class NativeFunctionAgentSuite extends FunSuite:
     runZIO {
       for {
         requests <- Ref.make(Chunk.empty[AgentTurnRequest])
-        call = FunctionCall(FunctionCallId.unsafe("call-clock"), FunctionKey.unsafe("clock"), "{}")
+        call = FunctionCall(
+          FunctionCallId.unsafe("call-clock"),
+          FunctionKey.unsafe("clock"),
+          "{}",
+          workspace = WorkspaceContext.Here
+        )
         continuation = ProviderContinuation(ProviderId.unsafe("openai-codex-responses"), Some("rs-1"), "encrypted")
         client = new Agent[Any] {
           override val id: AgentId = AgentId("test-client")
@@ -218,11 +228,36 @@ final class NativeFunctionAgentSuite extends FunSuite:
         invalidExecutions <- Ref.make(0)
         failingExecutions <- Ref.make(0)
         calls = Chunk(
-          FunctionCall(FunctionCallId.unsafe("unknown"), FunctionKey.unsafe("missing"), "{}"),
-          FunctionCall(FunctionCallId.unsafe("unadvertised"), FunctionKey.unsafe("hidden"), "{}"),
-          FunctionCall(FunctionCallId.unsafe("denied"), FunctionKey.unsafe("guarded"), "{}"),
-          FunctionCall(FunctionCallId.unsafe("invalid"), FunctionKey.unsafe("validated"), "{}"),
-          FunctionCall(FunctionCallId.unsafe("failing"), FunctionKey.unsafe("broken"), "{}")
+          FunctionCall(
+            FunctionCallId.unsafe("unknown"),
+            FunctionKey.unsafe("missing"),
+            "{}",
+            workspace = WorkspaceContext.Here
+          ),
+          FunctionCall(
+            FunctionCallId.unsafe("unadvertised"),
+            FunctionKey.unsafe("hidden"),
+            "{}",
+            workspace = WorkspaceContext.Here
+          ),
+          FunctionCall(
+            FunctionCallId.unsafe("denied"),
+            FunctionKey.unsafe("guarded"),
+            "{}",
+            workspace = WorkspaceContext.Here
+          ),
+          FunctionCall(
+            FunctionCallId.unsafe("invalid"),
+            FunctionKey.unsafe("validated"),
+            "{}",
+            workspace = WorkspaceContext.Here
+          ),
+          FunctionCall(
+            FunctionCallId.unsafe("failing"),
+            FunctionKey.unsafe("broken"),
+            "{}",
+            workspace = WorkspaceContext.Here
+          )
         )
         client = new Agent[Any] {
           override val id: AgentId = AgentId("test-client")
@@ -328,7 +363,12 @@ final class NativeFunctionAgentSuite extends FunSuite:
       runZIO {
         for {
           executions <- Ref.make(0)
-          first = FunctionCall(FunctionCallId.unsafe("first"), FunctionKey.unsafe("probe"), "{}")
+          first = FunctionCall(
+            FunctionCallId.unsafe("first"),
+            FunctionKey.unsafe("probe"),
+            "{}",
+            workspace = WorkspaceContext.Here
+          )
           second = first.copy(id = FunctionCallId.unsafe("second"))
           proposed = invalid match {
             case "missing action"    => Chunk(first)
@@ -375,7 +415,12 @@ final class NativeFunctionAgentSuite extends FunSuite:
       for {
         turns <- Ref.make(0)
         executions <- Ref.make(0)
-        call = FunctionCall(FunctionCallId.unsafe("once"), FunctionKey.unsafe("probe"), "{}")
+        call = FunctionCall(
+          FunctionCallId.unsafe("once"),
+          FunctionKey.unsafe("probe"),
+          "{}",
+          workspace = WorkspaceContext.Here
+        )
         client = new Agent[Any] {
           val id = NativeId
           def turn(request: AgentTurnRequest): IO[YallmoError, AgentTurnResponse] =

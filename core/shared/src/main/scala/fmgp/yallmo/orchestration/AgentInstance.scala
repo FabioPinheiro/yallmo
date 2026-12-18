@@ -118,7 +118,7 @@ object LlmDecisionAgent {
       runContext: RunContext
   ): UIO[String] =
     for {
-      history <- ZIO.foreach(runContext.messages) {
+      history <- ZIO.foreach(runContext.messages.filterNot(_.isInstanceOf[MessagePayload.WorkspaceChanged])) {
         case _: AudioAttachment =>
           val message = "SYSTEM ERROR: decision agents do not support audio input"
           ZIO.logError(message).as(message)
@@ -142,6 +142,7 @@ object LlmDecisionAgent {
           ZIO.succeed(s"Reasoning: ${summary.getOrElse("<provider continuation>")}")
         case MessagePayload.Context(label, text) => ZIO.succeed(s"$label:\n$text")
         case MessagePayload.Instructions(text)   => ZIO.succeed(s"Instructions: $text")
+        case _: MessagePayload.WorkspaceChanged  => ZIO.succeed("")
       }
       capabilities = Chunk(
         staticContext.functions

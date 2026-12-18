@@ -3,7 +3,7 @@ package fmgp.yallmo.server.application
 import fmgp.yallmo.skill.{SkillSearchImp, SkillSearchTool}
 import fmgp.yallmo.orchestration.RunContext
 
-import fmgp.yallmo.model.{Agent, AgentId, AudioAgent, Message, MessageId, User, UserId, YallmoError}
+import fmgp.yallmo.model.{Agent, AgentId, AudioAgent, Message, MessageId, WorkspaceContext, User, UserId, YallmoError}
 import fmgp.yallmo.tool.{ToolDefinition, SkillsToolDefinition}
 import fmgp.yallmo.tool.utpc.{UTPCTool, UTPCHttpProviderImp}
 
@@ -48,9 +48,13 @@ final class ServerApplication private (
     val availability: ToolAvailability,
     val manualJs: ScalaJsRuntime,
     val skillService: SkillService,
-    val liveAudio: LiveAudioService
+    val liveAudio: LiveAudioService,
+    private val workspaceBindings: Option[WorkspaceBindings]
 ) {
   import ServerApplication.*
+
+  private[application] def bindAccepted(agent: ResolvedAgent, workspace: WorkspaceContext): UIO[ResolvedAgent] =
+    workspaceBindings.fold[UIO[ResolvedAgent]](ZIO.succeed(agent))(_.bind(agent, workspace))
 
   def registerUser(id: AgentId): IO[YallmoError, Unit] = catalog.registerUser(id)
   def isUser(id: AgentId): UIO[Boolean] = catalog.isUser(id)
@@ -143,7 +147,11 @@ final class ServerApplication private (
       .when(manual.nonEmpty && !(input.payload match {
         case fmgp.yallmo.model.MessagePayload.ToolCall(call) => call.name == fmgp.yallmo.tool.FunctionKey.scalamode
         case _                                               => false
-      })) *> master.invoke(input, AgentRunner.invocation(selection, manual), manual))
+      })) *> master.invoke(
+      input,
+      AgentRunner.invocation(workspaceBindings.fold(selection)(_.direct(selection)), manual),
+      manual
+    ))
 
   def submitBranch(
       author: AgentId,
@@ -155,7 +163,11 @@ final class ServerApplication private (
       parent,
       author,
       AgentTask(prompt),
-      AgentRunner.execution(selection, program => AgentContinuations.withCurrentContinuations(program, Int.MaxValue))
+      AgentRunner.execution(
+        selection,
+        program => AgentContinuations.withCurrentContinuations(program, Int.MaxValue),
+        bindAccepted
+      )
     )
 }
 
@@ -299,7 +311,8 @@ object ServerApplication {
       ),
       manualJs,
       skills,
-      liveAudio
+      liveAudio,
+      None
     )
 
   /** Configuration file boundary for retained embedded callers; the captured client must outlive the application. */
@@ -336,8 +349,9 @@ object ServerApplication {
             skills <- FileSkillService.make(storageRoot)
             client <- ZIO.service[Client]
             utpc <- UTPCTool.load(storageRoot, new UTPCHttpProviderImp(client))
+            workspaces <- WorkspaceBindings.make(snapshot.remotes, workspace.toAbsolutePath.normalize.toString)
             startup <- ApplicationTools
-              .evaluate(workspace, storageRoot, sharedSdlc, skills, utpc)
+              .evaluate(workspace, storageRoot, sharedSdlc, skills, utpc, hasRemotes = snapshot.remotes.nonEmpty)
               .provideEnvironment(environment)
             tools: Chunk[AgentFunction[RunContext]] = startup.functions.map { tool =>
               tool match {
@@ -351,7 +365,8 @@ object ServerApplication {
               storageRoot,
               tools,
               startup.filesystem,
-              fs => ApplicationTools.selected(tools, fs),
+              // Startup already bound ordinary project reads. Only a distinct, explicit agent root overrides them.
+              fs => ApplicationTools.selected(tools, fs.filterNot(root => startup.filesystem.exists(_ eq root))),
               scalaCodeExecutor = environment.get[ScalaExecutor],
               workspaceFilesystemWrite = startup.filesystemWrite,
               manualJs = manualJs,
@@ -374,7 +389,8 @@ object ServerApplication {
             ),
             manualJs,
             application.skillService,
-            application.liveAudio
+            application.liveAudio,
+            Some(workspaces)
           )
         }.provideSomeEnvironment[Scope & Client](_.add[Scope](ownership)).onExit {
           case Exit.Success(_) => ZIO.unit

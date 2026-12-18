@@ -1,5 +1,6 @@
 package fmgp.yallmo.tool
 
+import fmgp.yallmo.model.WorkspaceContext
 import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 import fmgp.yallmo.skill.{SkillContent, SkillRef}
 
@@ -25,7 +26,8 @@ final case class FunctionCall(
     id: FunctionCallId,
     name: FunctionKey,
     argumentsJson: String,
-    providerItemId: Option[String] = None
+    providerItemId: Option[String] = None,
+    workspace: WorkspaceContext
 ) derives JsonCodec {
   def validate: Either[String, FunctionCall] =
     Either.cond(name.value.trim.nonEmpty, this, "function call name must not be blank")
@@ -36,18 +38,29 @@ sealed trait FunctionCallOutput {
   def callId: FunctionCallId
   def name: FunctionKey
   def output: String
+  def workspace: WorkspaceContext
 
   def validate: Either[String, FunctionCallOutput] =
     Either.cond(name.value.trim.nonEmpty, this, "function call output name must not be blank")
 }
 
-final case class FunctionGenericOutput(callId: FunctionCallId, name: FunctionKey, output: String)
-    extends FunctionCallOutput
+final case class FunctionGenericOutput(
+    callId: FunctionCallId,
+    name: FunctionKey,
+    output: String,
+    workspace: WorkspaceContext
+) extends FunctionCallOutput
 
 /** Successful full skill/section reads carried by this conversation message. Search excerpts and failures are not
   * loaded skills. The model-facing text is derived from these contents, never persisted a second time.
   */
-final case class SkillLoaded(callId: FunctionCallId, skills: Map[SkillRef, SkillContent]) extends FunctionCallOutput {
+final case class SkillLoaded(
+    callId: FunctionCallId,
+    skills: Map[SkillRef, SkillContent]
+) extends FunctionCallOutput {
+
+  /** The skill catalog is always host-bound, regardless of the project selection. */
+  override def workspace: WorkspaceContext = WorkspaceContext.Here
   def name: FunctionKey = SkillsToolDefinition.ReadSkill
   def renderForLlm: String = SkillLoaded.renderForLlm(skills)
   def output: String = renderForLlm
@@ -62,21 +75,26 @@ object SkillLoaded {
     sorted.toJson
   }
 
-  private case class Fields(callId: FunctionCallId, name: FunctionKey, skills: Map[SkillRef, SkillContent])
-      derives JsonCodec
+  private case class Fields(
+      callId: FunctionCallId,
+      name: FunctionKey,
+      skills: Map[SkillRef, SkillContent],
+      workspace: WorkspaceContext
+  ) derives JsonCodec
 
   given JsonCodec[SkillLoaded] = summon[JsonCodec[Fields]].transformOrFail(
     fields =>
       Either.cond(
-        fields.name == SkillsToolDefinition.ReadSkill,
+        fields.name == SkillsToolDefinition.ReadSkill && fields.workspace == WorkspaceContext.Here,
         SkillLoaded(fields.callId, fields.skills),
-        "SkillLoaded requires name=readSkill"
+        "SkillLoaded requires name=readSkill and no workspace override"
       ),
     loaded =>
       Fields(
         loaded.callId,
         loaded.name,
-        scala.collection.immutable.ListMap.from(loaded.skills.toSeq.sortBy(_._1.value))
+        scala.collection.immutable.ListMap.from(loaded.skills.toSeq.sortBy(_._1.value)),
+        loaded.workspace
       )
   )
 }
@@ -113,23 +131,25 @@ final case class ScalaModeOutput(
     executionTime: Long = 0L,
     totalTime: Long = 0L,
     executionSetupTime: Option[Long] = None,
-    executionEnvironment: Option[ScalaExecutionEnvironment] = None
+    executionEnvironment: Option[ScalaExecutionEnvironment] = None,
+    workspace: WorkspaceContext = WorkspaceContext.Here
 ) extends FunctionCallOutput {
   def name: FunctionKey = FunctionKey.scalamode
   def output: String = result.output
 }
 
 object FunctionGenericOutput {
-  private case class Fields(callId: FunctionCallId, name: FunctionKey, output: String) derives JsonCodec
+  private case class Fields(callId: FunctionCallId, name: FunctionKey, output: String, workspace: WorkspaceContext)
+      derives JsonCodec
 
   given JsonCodec[FunctionGenericOutput] = summon[JsonCodec[Fields]].transformOrFail(
     fields =>
       Either.cond(
         fields.name != FunctionKey.scalamode,
-        FunctionGenericOutput(fields.callId, fields.name, fields.output),
+        FunctionGenericOutput(fields.callId, fields.name, fields.output, fields.workspace),
         "scalamode requires ScalaModeOutput"
       ),
-    output => Fields(output.callId, output.name, output.output)
+    output => Fields(output.callId, output.name, output.output, output.workspace)
   )
 }
 
@@ -147,7 +167,8 @@ object ScalaModeOutput {
       executionTime: Long = 0L,
       totalTime: Long = 0L,
       executionSetupTime: Option[Long] = None,
-      executionEnvironment: Option[ScalaExecutionEnvironment] = None
+      executionEnvironment: Option[ScalaExecutionEnvironment] = None,
+      workspace: WorkspaceContext
   ) derives JsonCodec
 
   given JsonCodec[ScalaModeOutput] = summon[JsonCodec[Fields]].transformOrFail(
@@ -165,7 +186,8 @@ object ScalaModeOutput {
           fields.executionTime,
           fields.totalTime,
           fields.executionSetupTime,
-          fields.executionEnvironment
+          fields.executionEnvironment,
+          fields.workspace
         ),
         "ScalaModeOutput requires name=scalamode"
       ),
@@ -182,7 +204,8 @@ object ScalaModeOutput {
         output.executionTime,
         output.totalTime,
         output.executionSetupTime,
-        output.executionEnvironment
+        output.executionEnvironment,
+        output.workspace
       )
   )
 }

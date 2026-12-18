@@ -115,7 +115,8 @@ providers:
               fmgp.yallmo.tool.FunctionCall(
                 fmgp.yallmo.tool.FunctionCallId.unsafe("direct"),
                 key,
-                "{}"
+                "{}",
+                workspace = WorkspaceContext.Here
               )
             )
           )

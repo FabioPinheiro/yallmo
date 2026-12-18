@@ -130,6 +130,12 @@ object AudioFormat {
 
 object MessagePayload {
 
+  /** Trusted selection metadata. Persisted in ancestry, never sent to a model or accepted as external input. */
+  final case class WorkspaceChanged(workspace: WorkspaceContext) extends MessagePayload derives JsonCodec {
+    override def role: String = "workspace_changed"
+    override def contentStr: String = ""
+  }
+
   /** Audio content stored separately from the immutable message. */
   final case class AudioAttachment(
       blobId: BlobId,

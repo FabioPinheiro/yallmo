@@ -170,7 +170,8 @@ private[webharness] final class ScalamodeModel(
         val call = FunctionCall(
           FunctionCallId.unsafe(s"${FunctionKey.scalamode.value}-${UUID.randomUUID()}"),
           FunctionKey.scalamode,
-          Json.Obj("code" -> Json.Str(current.code)).toJson
+          Json.Obj("code" -> Json.Str(current.code)).toJson,
+          workspace = WorkspaceContext.Here
         )
         val input = Message(MessageData(identity.get, None, Instant.now(), MessagePayload.ToolCall(call)))
         version += 1

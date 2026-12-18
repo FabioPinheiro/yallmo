@@ -417,7 +417,12 @@ final class BrowserTerminalIntegrationSuite extends FunSuite {
             MessagePayload.Assistant("initial reply"),
             MessagePayload.User("private user"),
             MessagePayload.ToolOutput(
-              FunctionGenericOutput(FunctionCallId.unsafe("call-x"), FunctionKey.unsafe("x"), "private tool")
+              FunctionGenericOutput(
+                FunctionCallId.unsafe("call-x"),
+                FunctionKey.unsafe("x"),
+                "private tool",
+                workspace = WorkspaceContext.Here
+              )
             )
           ),
           executionId = None

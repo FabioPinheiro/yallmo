@@ -261,7 +261,8 @@ final class AgentsInvokeSuite extends FunSuite {
         function = FunctionCall(
           FunctionCallId.unsafe("browser-call"),
           ScalamodeToolDefinition.Execute,
-          """{"code":"40 + 2"}"""
+          """{"code":"40 + 2"}""",
+          workspace = WorkspaceContext.Here
         )
         request = Message(input.data.copy(payload = Message.ToolCall(function)))
         reply <- invoke(fixture, request)
@@ -334,7 +335,14 @@ final class AgentsInvokeSuite extends FunSuite {
           )
           request = Message(
             input.data.copy(payload =
-              Message.ToolCall(FunctionCall(FunctionCallId.unsafe("gate"), toolDefinition.name, arguments))
+              Message.ToolCall(
+                FunctionCall(
+                  FunctionCallId.unsafe("gate"),
+                  toolDefinition.name,
+                  arguments,
+                  workspace = WorkspaceContext.Here
+                )
+              )
             )
           )
           deniedReply <- invoke(denied, request)
@@ -361,7 +369,12 @@ final class AgentsInvokeSuite extends FunSuite {
             Message.Context("submitted", "data"),
             Message.Instructions("not a configured system prompt"),
             Message.ToolOutput(
-              FunctionGenericOutput(FunctionCallId.unsafe("forwarded"), FunctionKey.unsafe("other"), "data")
+              FunctionGenericOutput(
+                FunctionCallId.unsafe("forwarded"),
+                FunctionKey.unsafe("other"),
+                "data",
+                workspace = WorkspaceContext.Here
+              )
             )
           )
         ) { payload =>
@@ -603,7 +616,8 @@ final class AgentsInvokeSuite extends FunSuite {
           FunctionCall(
             FunctionCallId.unsafe("manual-scala"),
             FunctionKey.scalamode,
-            arguments.getOrElse(ujson.write(ujson.Obj("code" -> code)))
+            arguments.getOrElse(ujson.write(ujson.Obj("code" -> code))),
+            workspace = WorkspaceContext.Here
           )
         )
       )
@@ -841,7 +855,14 @@ final class AgentsInvokeSuite extends FunSuite {
           input,
           Message(
             input.data.copy(payload =
-              Message.ToolCall(FunctionCall(FunctionCallId.unsafe("other"), FunctionKey.unsafe("other"), "{}"))
+              Message.ToolCall(
+                FunctionCall(
+                  FunctionCallId.unsafe("other"),
+                  FunctionKey.unsafe("other"),
+                  "{}",
+                  workspace = WorkspaceContext.Here
+                )
+              )
             )
           ),
           Message(input.data.copy(payload = Message.Assistant("answer")))

@@ -150,6 +150,13 @@ object ConfigFile {
         (),
         YallmoError.InvalidConfig("Agent providerIds must reference configured providers")
       )
+      _ <- Either.cond(
+        config.remotes.values.forall(_.isValid),
+        (),
+        YallmoError.InvalidConfig(
+          "Remotes require a nonblank host, user, privateKey and knownHosts files, a valid port and an absolute POSIX directory"
+        )
+      )
       _ <- config.skillSearch.validate
       _ <- config.agents.toList.foldLeft[Either[YallmoError, Unit]](Right(())) { case (result, (id, agent)) =>
         result.flatMap(_ => agent.capabilities.validateSkillSelection(id))

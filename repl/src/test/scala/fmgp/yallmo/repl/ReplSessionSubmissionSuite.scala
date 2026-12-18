@@ -205,7 +205,9 @@ final class ReplSessionSubmissionSuite extends ZSuite {
                   Chunk(
                     reasoning(old(prompt), "changed summary"),
                     reasoning(fresh(prompt), "fresh"),
-                    MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe(s"call-$prompt"), key, "{}"))
+                    MessagePayload.ToolCall(
+                      FunctionCall(FunctionCallId.unsafe(s"call-$prompt"), key, "{}", workspace = WorkspaceContext.Here)
+                    )
                   ),
                   fmgp.yallmo.model.llm.LlmStopReason.ToolUse
                 )
@@ -305,9 +307,18 @@ final class ReplSessionSubmissionSuite extends ZSuite {
     } yield {
       assertEquals(count, 3)
       for (prompt, turn) <- List("A" -> first, "B" -> second, "C" -> third) do {
-        val call = MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe(s"call-$prompt"), key, "{}"))
+        val call = MessagePayload.ToolCall(
+          FunctionCall(FunctionCallId.unsafe(s"call-$prompt"), key, "{}", workspace = WorkspaceContext.Here)
+        )
         val output =
-          MessagePayload.ToolOutput(FunctionGenericOutput(FunctionCallId.unsafe(s"call-$prompt"), key, "tool-result"))
+          MessagePayload.ToolOutput(
+            FunctionGenericOutput(
+              FunctionCallId.unsafe(s"call-$prompt"),
+              key,
+              "tool-result",
+              workspace = WorkspaceContext.Here
+            )
+          )
         val initialRequest = Chunk(MessagePayload.User(prompt), MessagePayload.Instructions(context.systemPrompt))
         assertEquals(seen(prompt).size, 2)
         assertEquals(seen(prompt)(0).input, initialRequest)

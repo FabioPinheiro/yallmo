@@ -32,7 +32,8 @@ final class ReadSkillActivationSuite extends ZSuite {
   private def call(name: String, section: Boolean = false) = FunctionCall(
     FunctionCallId.unsafe(if section then "section-call" else "main-call"),
     SkillsToolDefinition.ReadSkill,
-    if section then s"""{"name":"$name","section":"refs/a.md"}""" else s"""{"name":"$name"}"""
+    if section then s"""{"name":"$name","section":"refs/a.md"}""" else s"""{"name":"$name"}""",
+    workspace = WorkspaceContext.Here
   )
   private val codec = new AgentDecisionCodec {
     val instructions = "decide"

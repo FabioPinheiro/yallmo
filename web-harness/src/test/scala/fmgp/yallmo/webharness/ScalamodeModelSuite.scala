@@ -372,7 +372,8 @@ final class ScalamodeModelSuite extends FunSuite {
               FunctionGenericOutput(
                 message.payload.asInstanceOf[MessagePayload.ToolOutput].output.callId,
                 FunctionKey.unsafe("wrong"),
-                "12"
+                "12",
+                workspace = WorkspaceContext.Here
               )
             )
           )

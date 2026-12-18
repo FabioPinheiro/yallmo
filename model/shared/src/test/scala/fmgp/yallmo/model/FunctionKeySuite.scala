@@ -74,8 +74,8 @@ final class FunctionKeySuite extends FunSuite {
 
   test("tool calls and outputs retain their existing JSON shape") {
     val id = FunctionCallId.unsafe("call-1")
-    val call = FunctionCall(id, FunctionKey.scalamode, "{}")
-    val output = FunctionGenericOutput(id, BashToolDefinition.Execute, "42")
+    val call = FunctionCall(id, FunctionKey.scalamode, "{}", workspace = WorkspaceContext.Here)
+    val output = FunctionGenericOutput(id, BashToolDefinition.Execute, "42", workspace = WorkspaceContext.Here)
     assertEquals(call.toJson, """{"id":"call-1","name":"scalamode","argumentsJson":"{}"}""")
     assertEquals(output.toJson, """{"callId":"call-1","name":"bash","output":"42"}""")
     assertEquals(call.toJson.fromJson[FunctionCall], Right(call))

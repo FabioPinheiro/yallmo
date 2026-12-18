@@ -25,8 +25,12 @@ final class OrchestratorRebaseSuite extends FunSuite {
       Some("summary"),
       ProviderContinuation(ProviderId.unsafe("private"), Some("provider-item"), "opaque-ciphertext")
     ),
-    MessagePayload.ToolCall(FunctionCall(callId, tool, "{ \"x\" : 1 }", Some("tool-item"))),
-    MessagePayload.ToolOutput(FunctionGenericOutput(callId, tool, "original result")),
+    MessagePayload.ToolCall(
+      FunctionCall(callId, tool, "{ \"x\" : 1 }", Some("tool-item"), workspace = WorkspaceContext.Here)
+    ),
+    MessagePayload.ToolOutput(
+      FunctionGenericOutput(callId, tool, "original result", workspace = WorkspaceContext.Here)
+    ),
     MessagePayload.AudioAttachment(blob.id, AudioFormat.Wav, Some("unchanged bytes")),
     MessagePayload.Assistant("done", Some(AssistantPhase.FinalAnswer))
   )

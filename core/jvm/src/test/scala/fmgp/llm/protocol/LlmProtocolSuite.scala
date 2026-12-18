@@ -12,7 +12,12 @@ final class LlmProtocolSuite extends FunSuite:
   }
 
   test("turn response preserves ordered function calls in output") {
-    val call = FunctionCall(FunctionCallId.unsafe("call-42"), FunctionKey.unsafe("read"), "{\"path\":\"README.md\"}")
+    val call = FunctionCall(
+      FunctionCallId.unsafe("call-42"),
+      FunctionKey.unsafe("read"),
+      "{\"path\":\"README.md\"}",
+      workspace = WorkspaceContext.Here
+    )
     val response = AgentTurnResponse(
       output = Chunk(MessagePayload.Assistant("I will inspect the file."), MessagePayload.ToolCall(call)),
       stopReason = LlmStopReason.ToolUse

@@ -94,7 +94,8 @@ final class OrchestratorRpcSuite extends ZSuite {
         .map(_.get)
       invalid <- rpc.handle(wire(request.copy(recoveryId = Some("bad"))), operator).map(_.get)
       key = fmgp.yallmo.tool.FunctionKey.unsafe("probe")
-      call = fmgp.yallmo.tool.FunctionCall(fmgp.yallmo.tool.FunctionCallId.unsafe("a"), key, "{}")
+      call = fmgp.yallmo.tool
+        .FunctionCall(fmgp.yallmo.tool.FunctionCallId.unsafe("a"), key, "{}", workspace = WorkspaceContext.Here)
       partial <- master.append(
         id,
         executable,
@@ -102,7 +103,9 @@ final class OrchestratorRpcSuite extends ZSuite {
           MessagePayload.User("task"),
           MessagePayload.ToolCall(call),
           MessagePayload.ToolCall(call.copy(id = fmgp.yallmo.tool.FunctionCallId.unsafe("b"))),
-          MessagePayload.ToolOutput(fmgp.yallmo.tool.FunctionGenericOutput(call.id, key, "result"))
+          MessagePayload.ToolOutput(
+            fmgp.yallmo.tool.FunctionGenericOutput(call.id, key, "result", workspace = WorkspaceContext.Here)
+          )
         )
       )
       incomplete <- rpc
@@ -629,9 +632,21 @@ final class OrchestratorRpcSuite extends ZSuite {
         id,
         executable,
         Chunk(
-          MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe("fits"), FunctionKey.unsafe(smallName), "{}")),
           MessagePayload.ToolCall(
-            FunctionCall(FunctionCallId.unsafe("too-large"), FunctionKey.unsafe(smallName + "x" * 8192), "{}")
+            FunctionCall(
+              FunctionCallId.unsafe("fits"),
+              FunctionKey.unsafe(smallName),
+              "{}",
+              workspace = WorkspaceContext.Here
+            )
+          ),
+          MessagePayload.ToolCall(
+            FunctionCall(
+              FunctionCallId.unsafe("too-large"),
+              FunctionKey.unsafe(smallName + "x" * 8192),
+              "{}",
+              workspace = WorkspaceContext.Here
+            )
           )
         )
       )

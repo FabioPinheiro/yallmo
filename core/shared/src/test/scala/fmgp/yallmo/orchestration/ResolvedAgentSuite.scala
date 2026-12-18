@@ -54,12 +54,22 @@ final class ResolvedAgentSuite extends ZSuite {
         )
         invocation = AgentRunner.invocation(resolved)
         answer <- invocation.invoke(MessagePayload.User("hello"))
-        invalid <- invocation.invoke(MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe("invalid"), key, "{}")))
+        invalid <- invocation.invoke(
+          MessagePayload.ToolCall(
+            FunctionCall(FunctionCallId.unsafe("invalid"), key, "{}", workspace = WorkspaceContext.Here)
+          )
+        )
         denied <- AgentRunner
           .invocation(resolved.copy(context = resolved.context.copy(functions = Chunk.empty)))
-          .invoke(MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe("denied"), key, """{"value":"x"}""")))
+          .invoke(
+            MessagePayload.ToolCall(
+              FunctionCall(FunctionCallId.unsafe("denied"), key, """{"value":"x"}""", workspace = WorkspaceContext.Here)
+            )
+          )
         valid <- invocation.invoke(
-          MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe("valid"), key, """{"value":"x"}"""))
+          MessagePayload.ToolCall(
+            FunctionCall(FunctionCallId.unsafe("valid"), key, """{"value":"x"}""", workspace = WorkspaceContext.Here)
+          )
         )
         count <- calls.get
       } yield {

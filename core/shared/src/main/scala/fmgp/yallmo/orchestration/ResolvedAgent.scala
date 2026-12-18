@@ -18,6 +18,16 @@ final case class ResolvedAgent private[orchestration] (
     settings: Option[ConfiguredAgentSettings],
     budget: AgentBudget = AgentBudget.default
 ) {
+
+  /** Bind runtime-owned conversation operations without changing the configured policy or widening its functions. */
+  def bindFunctions(
+      transform: AgentFunction[RunContext] => AgentFunction[RunContext],
+      promptSnapshot: Option[String] = None
+  ): ResolvedAgent = copy(
+    context = promptSnapshot.fold(context)(text => context.copy(systemPrompt = systemPrompt + "\n\n" + text)),
+    functions = functions.map(transform)
+  )
+
   def tools: Chunk[AgentTool[RunContext]] = AgentTool.group(context.tools, functions)
   def id: AgentId = program.id
   def systemPrompt: String = context.systemPrompt
@@ -36,7 +46,11 @@ object ProviderFreeAgentProgram {
       for {
         response <- adapter.turn(
           fmgp.yallmo.model.llm
-            .AgentTurnRequest(model = "", input = current.messages, readBlob = readBlob)
+            .AgentTurnRequest(
+              model = "",
+              input = current.messages.filterNot(_.isInstanceOf[MessagePayload.WorkspaceChanged]),
+              readBlob = readBlob
+            )
         )
         text = response.output.collect { case MessagePayload.Assistant(value, _) => value }.mkString
         _ <- ZIO

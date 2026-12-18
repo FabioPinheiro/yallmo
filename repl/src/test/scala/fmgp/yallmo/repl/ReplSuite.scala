@@ -426,13 +426,33 @@ final class ReplSuite extends FunSuite {
     )
   }
 
+  test("debug renderer accepts persisted workspace metadata without treating it as model text") {
+    val json =
+      ujson.read(ReplDebug.renderJsonLines(Seq(MessagePayload.WorkspaceChanged(WorkspaceContext.Local("/saved"))), 42L))
+    assertEquals(json("role").str, "workspace_changed")
+    assertEquals(json("workspace").str, WorkspaceContext.Local("/saved").toString)
+    assert(!json.obj.contains("content"))
+  }
+
   test("debug renderer emits newline-terminated Pi-style JSON objects") {
     val rendered = ReplDebug.renderJsonLines(
       Chunk(
         Message.User("hello"),
-        Message.ToolCall(FunctionCall(FunctionCallId.unsafe("call-clock"), FunctionKey.unsafe("clock"), "{}")),
+        Message.ToolCall(
+          FunctionCall(
+            FunctionCallId.unsafe("call-clock"),
+            FunctionKey.unsafe("clock"),
+            "{}",
+            workspace = WorkspaceContext.Here
+          )
+        ),
         Message.ToolOutput(
-          FunctionGenericOutput(FunctionCallId.unsafe("call-clock"), FunctionKey.unsafe("clock"), "12:00")
+          FunctionGenericOutput(
+            FunctionCallId.unsafe("call-clock"),
+            FunctionKey.unsafe("clock"),
+            "12:00",
+            workspace = WorkspaceContext.Here
+          )
         ),
         Message.Context("request-metadata", "request-id=42")
       ),

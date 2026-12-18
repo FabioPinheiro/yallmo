@@ -33,7 +33,7 @@ private[webharness] object MessageUsageFixtures {
       ProviderContinuation(ProviderId.unsafe("dialect"), None, "PRIVATE_CONTINUATION_RAW_PROMPT_CREDENTIAL")
     ),
     Message.Assistant("answer"),
-    Message.ToolCall(FunctionCall(callId, FunctionKey.scalamode, "{}")),
+    Message.ToolCall(FunctionCall(callId, FunctionKey.scalamode, "{}", workspace = WorkspaceContext.Here)),
     Message.ToolOutput(SkillLoaded(callId, Map.empty)),
     Message.Assistant("partial measurement")
   )

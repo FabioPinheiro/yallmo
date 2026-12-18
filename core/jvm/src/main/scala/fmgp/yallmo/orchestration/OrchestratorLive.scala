@@ -34,7 +34,14 @@ final class OrchestratorLive[-R] private[orchestration] (
 
   @deprecated("Use submit for session-aware agent execution and persistence.", "2.0.0")
   override def turn(id: AgentId, request: AgentTurnRequest): ZIO[R, YallmoError, AgentTurnResponse] =
-    getAgent(id).flatMap(_.turn(request.copy(readBlob = id => readBlob(id))))
+    getAgent(id).flatMap(
+      _.turn(
+        request.copy(
+          input = request.input.filterNot(_.isInstanceOf[MessagePayload.WorkspaceChanged]),
+          readBlob = id => readBlob(id)
+        )
+      )
+    )
 
   override def submit[R1](
       id: SessionId,
@@ -506,11 +513,17 @@ final class OrchestratorLive[-R] private[orchestration] (
       _ <- ZIO
         .fail(YallmoError.InvalidMessage("Message id does not match data"))
         .unless(input.id == MessageId.from(input.data))
+      _ <- ZIO
+        .fail(YallmoError.InvalidMessage("Workspace changes are runner-owned"))
+        .when(input.payload.isInstanceOf[MessagePayload.WorkspaceChanged])
       _ <- catalog.getAgent(execution.agentId, scalamodeOverride)
       // Incoming content is not authority to manufacture an inference record. Storage replay keeps trusted originals.
       accepted <- persistMessage(input.copy(inference = None))
       _ <- ZIO.foreachDiscard(accepted.payload.blobIds.distinct)(id => readBlob(id, BlobUploadLimits.AwaitTimeout))
       output <- execution.invoke(accepted.payload)
+      _ <- ZIO
+        .fail(YallmoError.InvalidMessage("Workspace changes are runner-owned"))
+        .when(output.payload.isInstanceOf[MessagePayload.WorkspaceChanged])
       timestamp <- Clock.instant
       response <- persistMessage(
         Message(
@@ -563,7 +576,10 @@ final class OrchestratorLive[-R] private[orchestration] (
       agentId: AgentId,
       messages: Seq[MessagePayload]
   ): IO[YallmoError, Session] =
-    catalog.validateAuthor(agentId) *>
+    ZIO
+      .fail(YallmoError.InvalidMessage("Workspace changes are runner-owned"))
+      .when(messages.exists(_.isInstanceOf[MessagePayload.WorkspaceChanged])) *>
+      catalog.validateAuthor(agentId) *>
       (if messages.isEmpty then ZIO.fail(YallmoError.EmptyAppend(id))
        else appendToLatestSession(id, agentId, messages)).mapError(YallmoError.StorageFailed.apply)
 

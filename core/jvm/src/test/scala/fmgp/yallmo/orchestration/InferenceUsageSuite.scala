@@ -188,7 +188,9 @@ final class InferenceUsageSuite extends FunSuite {
                 user,
                 None,
                 Instant.EPOCH,
-                MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe("manual"), probeKey, "{}"))
+                MessagePayload.ToolCall(
+                  FunctionCall(FunctionCallId.unsafe("manual"), probeKey, "{}", workspace = WorkspaceContext.Here)
+                )
               )
             )
             manual <- orchestrator.invoke(input, AgentRunner.invocation(resolved))
@@ -585,8 +587,20 @@ final class InferenceUsageSuite extends FunSuite {
       "opaque-order"
     )
   )
-  private val orderingCall1 = FunctionCall(FunctionCallId.unsafe("order-1"), probeKey, "{}", Some("fc-order-1"))
-  private val orderingCall2 = FunctionCall(FunctionCallId.unsafe("order-2"), probeKey, "{ }", Some("fc-order-2"))
+  private val orderingCall1 = FunctionCall(
+    FunctionCallId.unsafe("order-1"),
+    probeKey,
+    "{}",
+    Some("fc-order-1"),
+    workspace = WorkspaceContext.Here
+  )
+  private val orderingCall2 = FunctionCall(
+    FunctionCallId.unsafe("order-2"),
+    probeKey,
+    "{ }",
+    Some("fc-order-2"),
+    workspace = WorkspaceContext.Here
+  )
   private val orderingFinal = Seq(orderingReasoning, MessagePayload.Assistant("finished"))
 
   for (label, output) <- List(
@@ -645,7 +659,11 @@ final class InferenceUsageSuite extends FunSuite {
           } yield {
             val calls = output.collect { case MessagePayload.ToolCall(call) => call }
             val results =
-              calls.map(call => MessagePayload.ToolOutput(FunctionGenericOutput(call.id, call.name, "tool result")))
+              calls.map(call =>
+                MessagePayload.ToolOutput(
+                  FunctionGenericOutput(call.id, call.name, "tool result", workspace = WorkspaceContext.Here)
+                )
+              )
             val firstPayloads = Seq(MessagePayload.User("first")) ++ output ++ results ++
               (if calls.nonEmpty then orderingFinal else Seq.empty)
             val allPayloads = firstPayloads ++ Seq(MessagePayload.User("second")) ++ orderingFinal
@@ -741,14 +759,20 @@ final class InferenceUsageSuite extends FunSuite {
               FunctionCallId.unsafe(item("call_id").str),
               FunctionKey.unsafe(item("name").str),
               item("arguments").str,
-              Some(item("id").str)
+              Some(item("id").str),
+              workspace = WorkspaceContext.Here
             )
           )
         )
       case "function_call_output" =>
         Some(
           MessagePayload.ToolOutput(
-            FunctionGenericOutput(FunctionCallId.unsafe(item("call_id").str), probeKey, item("output").str)
+            FunctionGenericOutput(
+              FunctionCallId.unsafe(item("call_id").str),
+              probeKey,
+              item("output").str,
+              workspace = WorkspaceContext.Here
+            )
           )
         )
       case other => throw new IllegalArgumentException(other)

@@ -1,6 +1,6 @@
 package fmgp.yallmo.tool
 
-import fmgp.yallmo.model.YallmoError
+import fmgp.yallmo.model.{WorkspaceContext, YallmoError}
 
 import fmgp.yallmo.orchestration.*
 import zio.*
@@ -18,16 +18,49 @@ final class BashTool(
     workspace: Path = Path.of("").toAbsolutePath.normalize,
     timeout: Duration = 30.seconds,
     maxOutputBytes: Int = BashTool.DefaultMaxOutputBytes
-) extends AgentFunction[BashExecutor] {
+) extends WorkspaceFunction[BashExecutor] {
   require(timeout > Duration.Zero, "timeout must be positive")
   require(maxOutputBytes > 0, "maxOutputBytes must be positive")
 
   override val definition: FunctionToolDefinition = BashTool.definition
 
+  /** Bind the ordinary Bash function to a captured workspace; parsing and rendering remain identical. */
+  def inWorkspace(operations: BashExecutor.Workspace): AgentFunction[Any] = new AgentFunction[Any] {
+    override val definition: FunctionToolDefinition = BashTool.definition
+    override def execute(call: ExternalFunctionCall): IO[YallmoError, ExternalFunctionResult] =
+      executeWith(call)(value => operations.execute(value, timeout, maxOutputBytes))
+  }
+
+  override def inWorkspace(captured: CapturedWorkspace): AgentFunction[BashExecutor] =
+    captured.context match {
+      case WorkspaceContext.Here       => this
+      case WorkspaceContext.Local(cwd) => new BashTool(Path.of(cwd), timeout, maxOutputBytes)
+      case WorkspaceContext.SSH(_, _)  =>
+        captured.bash match {
+          case Some(operations) => inWorkspace(operations)
+          case None             =>
+            new AgentFunction[Any] {
+              val definition = BashTool.definition
+              def execute(call: ExternalFunctionCall) =
+                ZIO.fail(
+                  YallmoError.ToolExecutionFailed(
+                    call.functionKey,
+                    "SSH Bash is unavailable",
+                    new IllegalStateException("No captured SSH executor")
+                  )
+                )
+            }
+        }
+    }
+
   override def execute(call: ExternalFunctionCall): ZIO[BashExecutor, YallmoError, ExternalFunctionResult] =
+    executeWith(call)(value => BashExecutor.execute(value, workspace, timeout, maxOutputBytes))
+
+  private def executeWith[R](call: ExternalFunctionCall)(
+      run: String => ZIO[R, Throwable, CommandOutput]
+  ): ZIO[R, YallmoError, ExternalFunctionResult] =
     command(call).flatMap { value =>
-      BashExecutor
-        .execute(value, workspace, timeout, maxOutputBytes)
+      run(value)
         .mapError(error => YallmoError.ToolExecutionFailed(definition.name, error.getMessage, error))
         .map(BashTool.render)
         .map(text => ExternalFunctionResult(text))

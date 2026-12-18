@@ -47,6 +47,26 @@ final class AgentCapabilitiesSuite extends FunSuite {
     parallelToolCalls = true
   )
 
+  test("remote inherits normally in context and fully assembled requests; Bash remains separate") {
+    val remote = fmgp.yallmo.tool.RemoteToolDefinition
+    val bash = fmgp.yallmo.tool.BashToolDefinition
+    val functions = Chunk.fromIterable(remote.functions) :+ bash.ExecuteDefinition
+    val context = StaticContext[Any]("system", functions = functions, tools = Chunk(remote, bash))
+    val native = request.copy(tools = functions, toolGroups = context.tools)
+    assertEquals(AgentCapabilities().restrict(context).functions, functions)
+    assertEquals(AgentCapabilities().filterRequest(native), native)
+    val narrowed = AgentCapabilities(functions = Some(Set(remote.Status)))
+    assertEquals(narrowed.filterRequest(native).tools.map(_.name), Chunk(remote.Status))
+    for policy <- List(AgentCapabilities(tools = Some(Set.empty)), AgentCapabilities(tools = Some(Set(bash.name)))) do {
+      assert(!policy.restrict(context).functions.exists(f => remote.functions.contains(f)))
+      assert(!policy.filterRequest(native).tools.exists(f => remote.functions.contains(f)))
+    }
+    val enabled = AgentCapabilities(tools = Some(Set(remote.name)))
+    assertEquals(enabled.restrict(context).functions.toSet, remote.functions)
+    assertEquals(enabled.filterRequest(native).tools.toSet, remote.functions)
+    assert(!enabled.allowsFunction(bash.Execute, context.tools))
+  }
+
   test("agent Scalamode environment is trusted typed configuration with a checked JVM default") {
     val default = """{"agentType":"OAIAgent"}""".fromJson[AgentConfig].toOption.get
     assertEquals(default.scalamodeExecution, ScalaExecutionEnvironment.Jvm)
@@ -149,7 +169,14 @@ final class AgentCapabilitiesSuite extends FunSuite {
                 AgentTurnResponse(
                   Chunk(
                     MessagePayload
-                      .ToolCall(FunctionCall(FunctionCallId.unsafe("call"), FunctionKey.unsafe("shell"), "{}"))
+                      .ToolCall(
+                        FunctionCall(
+                          FunctionCallId.unsafe("call"),
+                          FunctionKey.unsafe("shell"),
+                          "{}",
+                          workspace = WorkspaceContext.Here
+                        )
+                      )
                   ),
                   LlmStopReason.ToolUse
                 )
@@ -318,7 +345,14 @@ final class AgentCapabilitiesSuite extends FunSuite {
   test("configured nonempty tool allowlist preserves allowed calls and rejects unadvertised allowed IDs") {
     val policy = AgentCapabilities(functions = Some(Set(FunctionKey.unsafe("clock"))))
     val call =
-      MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe("allowed-call"), FunctionKey.unsafe("clock"), "{}"))
+      MessagePayload.ToolCall(
+        FunctionCall(
+          FunctionCallId.unsafe("allowed-call"),
+          FunctionKey.unsafe("clock"),
+          "{}",
+          workspace = WorkspaceContext.Here
+        )
+      )
     val delegate = new Agent[Any] {
       val id = AgentCapabilitiesSuite.this.id
       def turn(r: AgentTurnRequest): IO[YallmoError, AgentTurnResponse] = {

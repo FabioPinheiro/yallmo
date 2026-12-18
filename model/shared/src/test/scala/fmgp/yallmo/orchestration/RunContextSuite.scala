@@ -1,5 +1,7 @@
 package fmgp.yallmo.orchestration
 
+import fmgp.yallmo.model.WorkspaceContext
+
 import fmgp.yallmo.model.{ExecutionId, MessagePayload}
 import fmgp.yallmo.skill.{SkillContent, SkillRef}
 import fmgp.yallmo.tool.{FunctionCall, FunctionCallId, FunctionGenericOutput, SkillLoaded, SkillsToolDefinition}
@@ -52,9 +54,21 @@ final class RunContextSuite extends FunSuite {
         MessagePayload.User("guide/references/nested/a.md"),
         MessagePayload.Assistant("I loaded guide"),
         MessagePayload.Context("available skills", "guide"),
-        MessagePayload.ToolCall(FunctionCall(callId, SkillsToolDefinition.ReadSkill, """{"name":"guide"}""")),
+        MessagePayload.ToolCall(
+          FunctionCall(
+            callId,
+            SkillsToolDefinition.ReadSkill,
+            """{"name":"guide"}""",
+            workspace = WorkspaceContext.Here
+          )
+        ),
         MessagePayload.ToolOutput(
-          FunctionGenericOutput(callId, SkillsToolDefinition.ReadSkill, """{"error":"failed"}""")
+          FunctionGenericOutput(
+            callId,
+            SkillsToolDefinition.ReadSkill,
+            """{"error":"failed"}""",
+            workspace = WorkspaceContext.Here
+          )
         )
       ),
       executionId = None

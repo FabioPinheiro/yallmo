@@ -47,10 +47,11 @@ final case class AgentTurnRequest(
   /** Pure final-input projection. Raw input stays catalog-free, so filtering/validation never duplicates guidance. */
   def modelInput: Seq[MessagePayload] = {
     val catalog = SkillsToolDefinition.renderCatalog(skills, tools)
-    input.lastOption match {
+    val visible = input.filterNot(_.isInstanceOf[MessagePayload.WorkspaceChanged])
+    visible.lastOption match {
       case Some(MessagePayload.Instructions(text)) if catalog.nonEmpty =>
-        input.dropRight(1) :+ MessagePayload.Instructions(s"$text\n\n$catalog")
-      case _ => input
+        visible.dropRight(1) :+ MessagePayload.Instructions(s"$text\n\n$catalog")
+      case _ => visible
     }
   }
 

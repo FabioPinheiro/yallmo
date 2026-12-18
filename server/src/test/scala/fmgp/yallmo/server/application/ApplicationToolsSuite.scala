@@ -1,11 +1,12 @@
 package fmgp.yallmo.server.application
 
+import fmgp.yallmo.model.{MachineId, WorkspaceContext}
 import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
 import fmgp.yallmo.tool.scalamode.{ScalamodeTool, ScalamodeToolDefinition}
 
 import fmgp.yallmo.tool.*
 
-import fmgp.yallmo.orchestration.{ExternalFunctionCall, ExternalFunctionResult}
+import fmgp.yallmo.orchestration.{AgentFunction, ExternalFunctionCall, ExternalFunctionResult, RunContext}
 import java.nio.file.{Files, Path}
 import java.util.Comparator
 import munit.FunSuite
@@ -50,7 +51,10 @@ final class ApplicationToolsSuite extends FunSuite {
         SdlcToolDefinition.List
       )
       assertEquals(tools.functions.map(_.definition.name), expected)
-      assertEquals(tools.tools.map(_.name), Chunk(ToolKey.Filesystem, ToolKey.Bash, ToolKey.Scalamode, ToolKey.Sdlc))
+      assertEquals(
+        tools.tools.map(_.name),
+        Chunk(ToolKey.Filesystem, ToolKey.Bash, ToolKey.Scalamode, ToolKey.Sdlc)
+      )
       assertEquals(tools.tools.find(_.name == ToolKey.Sdlc).get.functions.size, 5)
       assertEquals(
         tools.availability.availableTools.find(_._1 == ToolKey.Filesystem).get._2,
@@ -225,6 +229,97 @@ final class ApplicationToolsSuite extends FunSuite {
       }
     }
   }
+
+  test("startup reads and listings retain configured and private roots for Here and explicit Local contexts") {
+    withWorkspace { parent =>
+      val project = Files.createDirectory(parent.resolve("project"))
+      Files.writeString(project.resolve("inside.txt"), "inside")
+      val docs = Files.createDirectory(project.resolve("docs"))
+      Files.writeString(docs.resolve("project.txt"), "project")
+      val privateDirectory = Files.createDirectory(parent.resolve("private"))
+      Files.writeString(privateDirectory.resolve("inside.txt"), "private")
+      val privateDocs = Files.createDirectory(privateDirectory.resolve("docs"))
+      Files.writeString(privateDocs.resolve("private.txt"), "private")
+      val sibling = Files.writeString(parent.resolve("outside.txt"), "outside")
+      Files.createSymbolicLink(project.resolve("link"), parent)
+      val results = run(
+        ZIO
+          .scoped {
+            for {
+              services <- probes()
+              environment <- services.layer.build
+              startup <- ApplicationTools.evaluate(project, None).provideEnvironment(environment)
+              functions = startup.functions.map(AgentFunction.provideEnvironment(_, environment))
+              privateRoot <- fmgp.yallmo.fs.FileSystem.open(privateDirectory.toString)
+              results <- ZIO.foreach(Chunk(None, Some(privateRoot))) { root =>
+                val selected = ApplicationTools.selected(functions, root)
+                ZIO.foreach(Chunk(WorkspaceContext.Here, WorkspaceContext.Local(parent.toString))) { context =>
+                  val workspace = CapturedWorkspace(context)
+                  def execute(call: ExternalFunctionCall) = selected
+                    .find(_.definition.name == call.functionKey)
+                    .get
+                    .asInstanceOf[WorkspaceFunction[RunContext]]
+                    .inWorkspace(workspace)
+                    .execute(call)
+                  for {
+                    read <- execute(readCall("inside.txt"))
+                    listing <- execute(listCall("docs"))
+                    rejected <- ZIO.foreach(
+                      Chunk(
+                        "../outside.txt",
+                        sibling.toString,
+                        parent.toString,
+                        "docs/../inside.txt",
+                        "link/../inside.txt",
+                        ""
+                      )
+                    ) { path =>
+                      for {
+                        read <- execute(readCall(path)).either
+                        list <- execute(listCall(path)).either
+                      } yield read.isLeft && list.isLeft
+                    }
+                  } yield (read.text, listing.text, rejected)
+                }
+              }
+              scalamodeRoot <- startup.filesystem.get.readUtf8("../outside.txt").either
+            } yield (results, scalamodeRoot)
+          }
+          .provideEnvironment(ZEnvironment(RunContext(Chunk.empty, executionId = None)))
+      )
+      assertEquals(results._1(0).map(result => (result._1, result._2)), Chunk.fill(2)(("inside", "project.txt")))
+      assertEquals(results._1(1).map(result => (result._1, result._2)), Chunk.fill(2)(("private", "private.txt")))
+      assert(results._1.flatten.forall(_._3.forall(identity)))
+      assert(results._2.isLeft, "Startup FsRead remains rooted for host Scalamode too")
+
+      val custom = new AgentFunction[Any] {
+        val definition = ReadFileTool.definition
+        def execute(call: ExternalFunctionCall) = ZIO.succeed(ExternalFunctionResult("custom permission"))
+      }
+      val fs = run(fmgp.yallmo.fs.FileSystem.open(project.toString))
+      val retained = ApplicationTools.selected(Chunk(custom), Some(fs)).head
+      assertEquals(
+        run(
+          retained
+            .execute(readCall("anything"))
+            .provideEnvironment(ZEnvironment(RunContext(Chunk.empty, executionId = None)))
+        ).text,
+        "custom permission"
+      )
+      val remote = CapturedWorkspace(WorkspaceContext.SSH(MachineId("fixture"), "/project"))
+      assert(
+        run(
+          retained.asInstanceOf[WorkspaceFunction[Any]].inWorkspace(remote).execute(readCall("anything")).either
+        ).isLeft
+      )
+    }
+  }
+
+  private def readCall(path: String): ExternalFunctionCall =
+    ExternalFunctionCall(FilesystemToolDefinition.ReadFile, ujson.Obj("path" -> path).render())
+
+  private def listCall(path: String): ExternalFunctionCall =
+    ExternalFunctionCall(FilesystemToolDefinition.ListFiles, ujson.Obj("path" -> path).render())
 
   test("startup registers and executes restricted Scala") {
     withWorkspace { workspace =>

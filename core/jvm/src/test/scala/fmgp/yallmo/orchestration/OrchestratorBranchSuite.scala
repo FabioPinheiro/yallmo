@@ -173,7 +173,9 @@ final class OrchestratorBranchSuite extends FunSuite {
               assistant,
               Some(rootMessage.id),
               Instant.EPOCH,
-              MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe("unfinished"), key, "{}"))
+              MessagePayload.ToolCall(
+                FunctionCall(FunctionCallId.unsafe("unfinished"), key, "{}", workspace = WorkspaceContext.Here)
+              )
             )
           )
           _ <- base.putMessage(incomplete)

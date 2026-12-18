@@ -1,6 +1,45 @@
-# Remote tool architecture
+# Goal: add filesystem operations without a second workspace router
 
-**Status:** Agreed architectural direction; not implemented by this document. Interface sketches and function names below illustrate the design, not existing callable contracts.
+**V2 design review — proposed.** See the [roadmap and acceptance criteria](remote-tool.md). Current behavior is documented in [Workspaces](../yallmo-storage/skills/yallmo-guide/workspaces.md) and [Lifetimes](../yallmo-storage/skills/yallmo-guide/lifetimes.md).
+
+## Existing execution path to keep
+
+| Question | Authority |
+| --- | --- |
+| Where should the next workspace-aware call run? | Latest trusted `WorkspaceChanged` in accepted message ancestry, subject to agent policy. Legacy `Here` uses the configured local binding. |
+| Where does this call run? | `FunctionCall.workspace`, fixed before dispatch and mirrored by its generic output, including errors and skips. |
+| Is an SSH connection open? | Application-scoped `SshWorkspace` cache keyed by configured machine. The cwd belongs to the invocation, not the socket. |
+
+`WorkspaceBindings` binds authorized implementations, not mutable selection. Do not reintroduce a `SessionId` map or predict later calls after a workspace change. A successful control appends its output and hidden event together. Later calls in that batch are skipped and require a fresh batch. An unavailable selected SSH target stays unavailable; it never becomes a local file operation.
+
+V1 read/list tools currently pass relative paths through their configured local `FsRead`; explicit `Local(cwd)` does not relocate them, and SSH is blocked. They reject absolute paths, `..` and symlinks. Local cwd relocation and unrestricted navigation are V2 proposals, not implemented behavior.
+
+## V2.1 decision: project paths versus rooted capabilities
+
+Review [FileSystemTools.scala](../core/jvm/src/main/scala/fmgp/yallmo/tool/FileSystemTools.scala), [WorkspaceFunction.scala](../core/jvm/src/main/scala/fmgp/yallmo/tool/WorkspaceFunction.scala), [WorkspaceBindings.scala](../server/src/main/scala/fmgp/yallmo/server/application/WorkspaceBindings.scala) and [Fs.scala](../filesystem/shared/src/main/scala/fmgp/yallmo/fs/Fs.scala) before selecting an adapter.
+
+- Proposed project navigation, subject to V2 review: a project cwd is a starting point. `/home/dev/project` plus `../notes.txt` can reach `/home/dev/notes.txt`. An absolute path starts at the selected machine's root. Validate components in order: `missing/../file` must not bypass a missing component or symlink check.
+- An explicitly rooted capability has a different contract: relative paths only, no parent traversal or symlinks. Never replace a private root with unrestricted SFTP. If its restrictions cannot be enforced remotely, deny the operation.
+- Compare Pi's read ranges and truncation with the current Yallmo schema. Decide how to bound bytes as well as lines, handle an oversized line and report invalid encoding without buffering an entire remote file.
+- Prefer scoped SFTP streams on the existing SSH transport. Verify channel cleanup on early termination and cancellation. Do not share an SFTP client concurrently without a documented guarantee.
+
+**Review outcome needed:** identify which existing path and stream operations can be shared, and explain any remaining difference between local and SFTP behavior. Do not weaken `FsRead` to accommodate project navigation.
+
+## V2.2 decision: safe mutation without a second edit implementation
+
+- Compare Pi's write/edit arguments with `FsWrite` and current agent permissions. `FsWrite` also supports deleting trees, moving files and opening long-lived writers. Do not expose those operations or implement unrelated methods solely to satisfy the interface.
+- Decide how newly introduced write permissions interact with inherited tools. A read-only filesystem binding must not gain write access. Decide whether a write may create missing parents or replace existing files.
+- Validate edits against one original snapshot. Keep read, conflict check and replacement on the same recorded machine and cwd. Decide how to handle changed files, metadata preservation and servers without safe replacement semantics.
+- Distinguish readiness retries from mutation replay. If connectivity fails after dispatch, report uncertainty. Neither a rename nor a pre-write comparison alone guarantees an atomic, conflict-free edit.
+
+**Review outcome needed:** agree on authorization and failure behavior before exposing `writeFile` and `editFile`. Image results, remote Git and live command output are outside V2.
+
+---
+
+<details>
+<summary>Historical V1 proposal — retained for rationale, not current behavior</summary>
+
+The original sketches below predate persisted selection and on-demand reconnection. Their execution-owned selection, background retry proposal and open decisions are superseded by the guides above.
 
 ## Goal
 
@@ -261,3 +300,5 @@ Remote working-directory selection is not an OS sandbox, and rooted filesystem r
 - **Remote compatibility:** supported operating systems, required shell utilities, and handling of login environments.
 
 These questions do not change the agreed seam: reusable working tools depend on workspace-bound operations; the remote adapter owns SSH details behind that interface. This document records the architecture, not a step-by-step implementation plan.
+
+</details>

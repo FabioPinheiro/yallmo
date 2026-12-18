@@ -9,7 +9,12 @@ import munit.ZSuite
 import zio.*
 final class AgentInvocationSuite extends ZSuite {
   private val id = AgentId("recipient")
-  private val call = FunctionCall(FunctionCallId.unsafe("direct-call"), FunctionKey.unsafe("echo"), "{}")
+  private val call = FunctionCall(
+    FunctionCallId.unsafe("direct-call"),
+    FunctionKey.unsafe("echo"),
+    "{}",
+    workspace = WorkspaceContext.Here
+  )
 
   private def agent: AgentInstance[Any] = new AgentInstance[Any] {
     val id: AgentId = AgentInvocationSuite.this.id
@@ -35,7 +40,9 @@ final class AgentInvocationSuite extends ZSuite {
       )
       reply <- runner
         .invocation(agent, context)
-        .invoke(Message.ToolOutput(FunctionGenericOutput(call.id, call.name, "data")))
+        .invoke(
+          Message.ToolOutput(FunctionGenericOutput(call.id, call.name, "data", workspace = WorkspaceContext.Here))
+        )
       count <- calls.get
     } yield {
       assertEquals(count, 0)
@@ -84,7 +91,11 @@ final class AgentInvocationSuite extends ZSuite {
       assertEquals(count, 1)
       assertEquals(
         output,
-        InvocationOutput(Message.ToolOutput(FunctionGenericOutput(call.id, call.name, "tool output")))
+        InvocationOutput(
+          Message.ToolOutput(
+            FunctionGenericOutput(call.id, call.name, "tool output", workspace = WorkspaceContext.Here)
+          )
+        )
       )
     }
   }

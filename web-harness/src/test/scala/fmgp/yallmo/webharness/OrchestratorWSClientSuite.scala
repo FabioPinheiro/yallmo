@@ -1,5 +1,7 @@
 package fmgp.yallmo.webharness
 
+import fmgp.yallmo.model.WorkspaceContext
+
 import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 
 import fmgp.yallmo.model.UserId
@@ -403,7 +405,8 @@ final class OrchestratorWSClientSuite extends FunSuite {
           fmgp.yallmo.tool.FunctionCall(
             fmgp.yallmo.tool.FunctionCallId.unsafe("pure"),
             fmgp.yallmo.tool.FunctionKey.scalamode,
-            """{"code":"42"}"""
+            """{"code":"42"}""",
+            workspace = WorkspaceContext.Here
           )
         )
       )

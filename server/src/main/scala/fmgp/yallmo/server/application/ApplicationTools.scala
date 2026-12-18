@@ -4,12 +4,11 @@ import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor, ScalaCodeExecutors}
 import fmgp.yallmo.tool.scalamode.{ScalamodeTool, ScalamodeToolDefinition}
 
 import fmgp.yallmo.skill.{ReadSkillTool, SkillService}
-import fmgp.yallmo.model.YallmoError
 import fmgp.yallmo.tool.*
 import fmgp.yallmo.tool.utpc.UTPCToolDefinition
 
 import fmgp.yallmo.fs.{FileSystem, FsRead, FsWrite}
-import fmgp.yallmo.orchestration.{AgentFunction, AgentTool, ExternalFunctionCall, ExternalFunctionResult, RunContext}
+import fmgp.yallmo.orchestration.{AgentFunction, AgentTool, RunContext}
 import fmgp.yallmo.tool.sdlc.{SdlcService, SdlcTools}
 import zio.*
 
@@ -54,22 +53,27 @@ object ToolAvailability {
   )
 }
 
-/** Core tool composition: process/read tools use the workspace; SDLC uses shared server storage. */
+/** Core tool composition: process tools use the workspace; reads retain its configured root; SDLC uses server storage.
+  */
 object ApplicationTools {
   type Environment = BashExecutor & GitClient & ScalaExecutor
 
   val Definitions: Chunk[FunctionToolDefinition] =
-    Chunk(
-      ReadFileTool.definition,
-      ListFilesTool.definition,
-      BashTool.definition,
-      RepositoryChangesTool.definition,
-      ScalamodeTool.definition
-    ) ++ SdlcTools.Definitions ++ Chunk(
-      SkillsToolDefinition.ReadSkillDefinition,
-      SkillsToolDefinition.SearchSkillsDefinition,
-      UTPCToolDefinition.Definition
-    )
+    Chunk.empty
+      ++ Chunk(
+        ReadFileTool.definition,
+        ListFilesTool.definition,
+        BashTool.definition,
+        RepositoryChangesTool.definition,
+        ScalamodeTool.definition
+      )
+      ++ SdlcTools.Definitions
+      ++ Chunk(
+        SkillsToolDefinition.ReadSkillDefinition,
+        SkillsToolDefinition.SearchSkillsDefinition,
+        UTPCToolDefinition.Definition
+      )
+      ++ Chunk.fromIterable(RemoteToolDefinition.functions)
 
   val ToolDefinitions: Chunk[ToolDefinition] = Chunk(
     FilesystemToolDefinition,
@@ -78,7 +82,8 @@ object ApplicationTools {
     ScalamodeToolDefinition,
     SdlcToolDefinition,
     SkillsToolDefinition,
-    UTPCToolDefinition
+    UTPCToolDefinition,
+    RemoteToolDefinition,
   )
 
   val live: ULayer[Environment] =
@@ -90,7 +95,8 @@ object ApplicationTools {
       storageRoot: Option[Path],
       sharedSdlc: Option[SdlcService] = None,
       skills: SkillService = SkillService.empty,
-      utpc: Option[fmgp.yallmo.tool.utpc.UTPCTool] = None
+      utpc: Option[fmgp.yallmo.tool.utpc.UTPCTool] = None,
+      hasRemotes: Boolean = false
   ): URIO[Environment, StartupTools] =
     for {
       filesystem <- FileSystem.open(workspace.toString).option
@@ -144,7 +150,7 @@ object ApplicationTools {
       reader =
         if skills.catalog.exists(!_.disableModelInvocation) then Chunk(ReadSkillTool(skills.catalog)) else Chunk.empty
       allAvailable = available ++ sdlc.fold(Chunk.empty[AgentFunction[Any]])(_.functions) ++ reader ++ Chunk
-        .fromIterable(utpc)
+        .fromIterable(utpc) ++ (if hasRemotes then WorkspaceBindings.unbound else Chunk.empty)
       startupTools = StartupTools(
         allAvailable,
         ToolAvailability.from(allAvailable.map(_.definition), unavailable, ToolDefinitions),
@@ -167,19 +173,31 @@ object ApplicationTools {
       tools: Chunk[AgentFunction[RunContext]],
       filesystem: Option[FsRead]
   ): Chunk[AgentFunction[RunContext]] = tools.map { tool =>
-    filesystem match {
-      case Some(fs) if tool.definition.name == FilesystemToolDefinition.ReadFile => bindFilesystem(new ReadFileTool, fs)
-      case Some(fs) if tool.definition.name == FilesystemToolDefinition.ListFiles =>
-        bindFilesystem(new ListFilesTool, fs)
-      case _ => tool
+    (tool, filesystem) match {
+      case (bound: WorkspaceFunction.Bound[?], Some(fs)) =>
+        bound.original match {
+          case _: ReadFileTool  => bindFilesystem(new ReadFileTool, fs)
+          case _: ListFilesTool => bindFilesystem(new ListFilesTool, fs)
+          case _                => tool
+        }
+      case _ => workspaceAware(tool)
     }
   }
 
-  /** Bind a read-only capability once; callers cannot substitute a different workspace at invocation time. */
+  /** Opaque project-tool replacements remain local-only; never reconstruct them from a function key. */
+  private[application] def workspaceAware(tool: AgentFunction[RunContext]): AgentFunction[RunContext] = tool match {
+    case aware: WorkspaceFunction[RunContext] @unchecked => aware
+    case other
+        if Set(
+          FilesystemToolDefinition.ReadFile,
+          FilesystemToolDefinition.ListFiles,
+          RepositoryChangesToolDefinition.Inspect,
+          BashToolDefinition.Execute
+        ).contains(other.definition.name) =>
+      WorkspaceFunction.localOnly(other)
+    case other => other
+  }
+
   private[application] def bindFilesystem(tool: AgentFunction[FsRead], fs: FsRead): AgentFunction[Any] =
-    new AgentFunction[Any] {
-      override val definition: FunctionToolDefinition = tool.definition
-      override def execute(call: ExternalFunctionCall): IO[YallmoError, ExternalFunctionResult] =
-        tool.execute(call).provideEnvironment(ZEnvironment[FsRead](fs))
-    }
+    AgentFunction.provideEnvironment(tool, ZEnvironment[FsRead](fs))
 }

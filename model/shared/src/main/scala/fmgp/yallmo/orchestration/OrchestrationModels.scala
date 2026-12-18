@@ -42,9 +42,10 @@ final case class AgentResult(
 
 /** One completed turn's generated messages, in output order, and its next execution decision.
   *
-  * Native output is retained verbatim: text, reasoning and calls may interleave. Calls already present in output must
-  * match the decision exactly; decision-only agents instead let the runner materialize their calls after output.
-  * Inference belongs to the first generated message, once. No empty assistant is needed for call-only output.
+  * Native output order and provider identifiers are retained: text, reasoning and calls may interleave. Calls already
+  * present in output must match the decision exactly; decision-only agents instead let the runner materialize their
+  * calls after output. Inference belongs to the first generated message, once. No empty assistant is needed for
+  * call-only output.
   */
 final case class AgentTurn(
     output: Seq[MessagePayload],
@@ -61,12 +62,27 @@ final case class AgentTurn(
   def messagesWithCalls(calls: Chunk[FunctionCall]): Either[YallmoError, Seq[MessagePayload]] = {
     val outputCalls = output.collect { case MessagePayload.ToolCall(call) => call }
     val validIds = calls.forall(_.id.value.trim.nonEmpty) && calls.map(_.id).distinct.size == calls.size
-    val matching = outputCalls.map(_.copy(providerItemId = None)) == calls.map(_.copy(providerItemId = None))
-    if !validIds then Left(YallmoError.InvalidAgentDecision("Function call IDs must be non-blank and unique"))
+    // Native proposals have no authority over routing. Retain provider IDs and ordering, but stamp the runner's location.
+    val matching =
+      outputCalls.size == calls.size && outputCalls.iterator.zip(calls.iterator).forall { case (native, prepared) =>
+        native.id == prepared.id && native.name == prepared.name && native.argumentsJson == prepared.argumentsJson &&
+        (native.workspace == WorkspaceContext.Here || native.workspace == prepared.workspace)
+      }
+    if output.exists {
+        case _: MessagePayload.WorkspaceChanged | _: MessagePayload.ToolOutput => true
+        case _                                                                 => false
+      }
+    then Left(YallmoError.InvalidAgentDecision("Agent output cannot manufacture workspace changes or tool results"))
+    else if !validIds then Left(YallmoError.InvalidAgentDecision("Function call IDs must be non-blank and unique"))
     else if outputCalls.nonEmpty && !matching then
       Left(YallmoError.InvalidAgentDecision("Output function calls must match executable actions in order"))
-    else if outputCalls.nonEmpty then Right(output)
-    else Right(output ++ calls.map(MessagePayload.ToolCall.apply))
+    else if outputCalls.nonEmpty then {
+      val locations = calls.map(call => call.id -> call.workspace).toMap
+      Right(output.map {
+        case MessagePayload.ToolCall(call) => MessagePayload.ToolCall(call.copy(workspace = locations(call.id)))
+        case other                         => other
+      })
+    } else Right(output ++ calls.map(MessagePayload.ToolCall.apply))
   }
 }
 
@@ -106,6 +122,11 @@ sealed trait ExternalFunctionResult {
 }
 
 object ExternalFunctionResult {
+
+  /** Only a successful authorized selection control may return this value. The runner persists its event with the
+    * result.
+    */
+  final case class WorkspaceChanged(text: String, workspace: WorkspaceContext) extends ExternalFunctionResult
 
   final case class Generic(
       override val text: String

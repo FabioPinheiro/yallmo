@@ -1,6 +1,6 @@
 package fmgp.yallmo.orchestration.config
 
-import fmgp.yallmo.model.{AgentId, User, UserId}
+import fmgp.yallmo.model.{AgentId, MachineId, User, UserId}
 import zio.json.*
 
 /** Immutable configuration data. Decoding, copying and serialization never initialize runtime resources.
@@ -18,6 +18,7 @@ final case class Config(
     browserAudioPort: Int = 5180,
     users: Map[UserId, User] = Map.empty,
     skillSearch: Config.SkillSearchSettings = Config.SkillSearchSettings(),
+    remotes: Map[MachineId, RemoteTargetConfig] = Map.empty,
 )
 
 object Config {

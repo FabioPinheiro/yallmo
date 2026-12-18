@@ -23,6 +23,75 @@ final class ManagedHistorySubmitSuite extends FunSuite {
   private val failure = YallmoError.InvalidConfig("injected storage failure")
 
   for backend <- List("memory", "filesystem") do {
+    for stale <- List(false, true) do
+      test(s"$backend: workspace result/event persist together; stale=$stale never redirects accepted ancestry") {
+        withStorage(backend) { storage =>
+          val selected = WorkspaceContext.Local("/selected-without-dispatch")
+          val key = fmgp.yallmo.tool.RemoteToolDefinition.Disconnect
+          for {
+            orchestrator <- make(storage)
+            captured <- Promise.make[Nothing, ManagedHistory]
+            control = new AgentFunction[Any] {
+              val definition = fmgp.yallmo.tool.RemoteToolDefinition.functions.find(_.name == key).get
+              def execute(call: ExternalFunctionCall) =
+                (if stale then
+                   for {
+                     history <- captured.await
+                     current <- history.messages
+                     _ <- history.rebase(current.last.id, current.last.id, Some(current.head.id))
+                   } yield ()
+                 else ZIO.unit).as(ExternalFunctionResult.WorkspaceChanged("selected", selected))
+            }
+            program = new AgentInstance[Any] {
+              val id = agentId
+              def next(task: AgentTask, context: StaticContext[Any], current: RunContext) =
+                ZIO.succeed(
+                  if current.messages.exists(_.isInstanceOf[MessagePayload.ToolCall]) then finalTurn
+                  else
+                    AgentTurn(
+                      Seq.empty,
+                      AgentDecision.Actions(Chunk(LlmAction.CallExternalFunction(ExternalFunctionCall(key, "{}"))))
+                    )
+                )
+              override def nextManaged(
+                  task: AgentTask,
+                  context: StaticContext[Any],
+                  current: RunContext,
+                  history: ManagedHistory
+              ) =
+                captured.succeed(history) *> next(task, context, current)
+            }
+            outcome <- orchestrator
+              .submit(
+                sessionId,
+                userId,
+                AgentTask("select"),
+                new AgentRunner[Any](Map(key -> control))
+                  .execution(program, context.copy(functions = Chunk(control.definition)))
+              )
+              .either
+            reopened <- reload(storage)
+            accepted <- reopened.loadSession(sessionId)
+            inventory <- reopened.listMessages
+          } yield {
+            assertEquals(outcome.isLeft, stale)
+            assertEquals(
+              WorkspaceContext.fromHistory(accepted.messages.map(_.payload)),
+              if stale then WorkspaceContext.Here else selected
+            )
+            val event = inventory.find(_.payload == MessagePayload.WorkspaceChanged(selected)).get
+            val output = inventory.find(message => event.parentId.contains(message.id)).get
+            assert(output.payload.isInstanceOf[MessagePayload.ToolOutput])
+            assertEquals(
+              output.parentId.flatMap(parent => inventory.find(_.id == parent)).map(_.payload.role),
+              Some("tool_call")
+            )
+            assertEquals(accepted.messages.exists(_.id == event.id), !stale)
+            assertEquals(event.id, MessageId.from(event.data))
+          }
+        }
+      }
+
     for scenario <- List(
         "keep",
         "rebase",
@@ -952,7 +1021,12 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                     Chunk(
                       callPayload("one"),
                       MessagePayload.ToolOutput(
-                        FunctionGenericOutput(FunctionCallId.unsafe("one"), FunctionKey.unsafe("different"), "result")
+                        FunctionGenericOutput(
+                          FunctionCallId.unsafe("one"),
+                          FunctionKey.unsafe("different"),
+                          "result",
+                          workspace = WorkspaceContext.Here
+                        )
                       )
                     )
                   case "wrong-id"      => Chunk(callPayload("one"), outputPayload("other"))
@@ -960,7 +1034,12 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                   case "false-pairing" =>
                     Chunk(
                       MessagePayload.ToolCall(
-                        FunctionCall(FunctionCallId.unsafe("one"), functionKey, "{\"original\":true}")
+                        FunctionCall(
+                          FunctionCallId.unsafe("one"),
+                          functionKey,
+                          "{\"original\":true}",
+                          workspace = WorkspaceContext.Here
+                        )
                       ),
                       outputPayload("one"),
                       MessagePayload.Context("cut", "cut"),
@@ -1138,7 +1217,8 @@ final class ManagedHistorySubmitSuite extends FunSuite {
                           FunctionCallId.unsafe("first"),
                           functionKey,
                           "{\"kept\":true}",
-                          Some("kept-provider-item")
+                          Some("kept-provider-item"),
+                          workspace = WorkspaceContext.Here
                         )
                       ),
                       callPayload("second"),
@@ -1414,8 +1494,17 @@ final class ManagedHistorySubmitSuite extends FunSuite {
     }
 
     for protocol <- List[MessagePayload](
-        MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe("call"), functionKey, "{}")),
-        MessagePayload.ToolOutput(FunctionGenericOutput(FunctionCallId.unsafe("call"), functionKey, "actual result"))
+        MessagePayload.ToolCall(
+          FunctionCall(FunctionCallId.unsafe("call"), functionKey, "{}", workspace = WorkspaceContext.Here)
+        ),
+        MessagePayload.ToolOutput(
+          FunctionGenericOutput(
+            FunctionCallId.unsafe("call"),
+            functionKey,
+            "actual result",
+            workspace = WorkspaceContext.Here
+          )
+        )
       )
     do {
       test(s"$backend: changed ${protocol.getClass.getSimpleName} context rejected; exact no-op allowed") {
@@ -2262,10 +2351,14 @@ final class ManagedHistorySubmitSuite extends FunSuite {
   )
 
   private def callPayload(id: String): MessagePayload =
-    MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe(id), functionKey, "{\"kept\":true}"))
+    MessagePayload.ToolCall(
+      FunctionCall(FunctionCallId.unsafe(id), functionKey, "{\"kept\":true}", workspace = WorkspaceContext.Here)
+    )
 
   private def outputPayload(id: String, text: String = "result"): MessagePayload =
-    MessagePayload.ToolOutput(FunctionGenericOutput(FunctionCallId.unsafe(id), functionKey, text))
+    MessagePayload.ToolOutput(
+      FunctionGenericOutput(FunctionCallId.unsafe(id), functionKey, text, workspace = WorkspaceContext.Here)
+    )
 
   private def persistChain(storage: Storage, payloads: Seq[MessagePayload]): IO[YallmoError, Chunk[Message]] =
     ZIO.foldLeft(payloads)(Chunk.empty[Message]) { (chain, payload) =>

@@ -51,8 +51,8 @@ object GenerationContext {
           candidate = Option.when(
             validPrompt && pendingCalls == 0 && nonblank && !item.phase.contains(AssistantPhase.Commentary)
           )(item.id)
-        case "reasoning" => ()
-        case "tool_call" =>
+        case "reasoning" | "workspace_changed" => ()
+        case "tool_call"                       =>
           candidate = None
           pendingCalls += 1
         case "tool_result" =>
@@ -71,10 +71,11 @@ object GenerationContext {
   /** Selects the unfinished task at the session's current saved head. No caller-supplied head is required. */
   def continueFrom(session: Session): Either[YallmoError, GenerationContext] = {
     val messages = session.messages
+    val visible = messages.filter(message => !message.payload.isInstanceOf[MessagePayload.WorkspaceChanged])
     for {
       _ <- validateAncestry(messages)
-      context <- messages.last.payload match {
-        case _: MessagePayload.User | _: MessagePayload.ToolOutput =>
+      context <- visible.lastOption.map(_.payload) match {
+        case Some(_: MessagePayload.User) | Some(_: MessagePayload.ToolOutput) =>
           for {
             prompt <- latestPrompt(messages)
             _ <- ToolExchanges.validate(messages)
@@ -82,8 +83,10 @@ object GenerationContext {
               messages.reverseIterator.takeWhile(_.id != prompt.promptId).forall { message =>
                 message.payload match {
                   case MessagePayload.Assistant(_, phase) => !phase.contains(AssistantPhase.FinalAnswer)
-                  case _: MessagePayload.Reasoning | _: MessagePayload.ToolCall | _: MessagePayload.ToolOutput => true
-                  case _                                                                                       => false
+                  case _: MessagePayload.Reasoning | _: MessagePayload.ToolCall | _: MessagePayload.ToolOutput |
+                      _: MessagePayload.WorkspaceChanged =>
+                    true
+                  case _ => false
                 }
               },
               (),
@@ -153,7 +156,9 @@ private[orchestration] object ToolExchanges {
               if calls.contains(call.id) || call.id.value.trim.isEmpty || call.validate.isLeft then invalid
               else Right((calls.updated(call.id, call), outputs))
             case MessagePayload.ToolOutput(output) =>
-              if outputs(output.callId) || !calls.get(output.callId).exists(_.name == output.name) ||
+              if outputs(output.callId) || !calls
+                  .get(output.callId)
+                  .exists(call => call.name == output.name && call.workspace == output.workspace) ||
                 output.validate.isLeft
               then invalid
               else Right((calls, outputs + output.callId))

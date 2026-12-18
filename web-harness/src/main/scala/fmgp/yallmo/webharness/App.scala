@@ -76,7 +76,7 @@ object App {
       client.cancelProviderLogin
     )
     val skills = new SkillsModel(client.skills, client.skill, client.skillAvailability, client.agentSkills)
-    val compactView = Var(false)
+    val compactView = Var(true)
     val chat = new ChatModel(client, notifications.publish)
     val titleUpdates = new EventBus[SessionState]
     val titles = new ConversationTitleModel(
@@ -151,6 +151,10 @@ object App {
     val topHidden = Var(false)
     val settingsOpen = Var(false)
     val route = Var(ViewRoute.parse(dom.window.location.hash))
+    val toolbarTitle = route.signal
+      .combineWith(chat.state.signal)
+      .map((view, state) => if view == ViewRoute.Chat then state.conversationName else view.title)
+      .distinct
     val settings = new SettingsDrawer(settingsOpen, () => sidebarOpen.set(false))
     val liveControls = new LiveVoiceControls(
       chat,
@@ -530,19 +534,8 @@ object App {
           cls <-- route.signal.map(view => if view == ViewRoute.Graph then "toolbar toolbar-graph" else "toolbar"),
           span(
             cls := "toolbar-context",
-            title <-- route.signal
-              .combineWith(chat.state.signal)
-              .map((view, state) => if view == ViewRoute.Chat then s"Chat (${state.conversationName})" else view.title),
-            span(
-              cls := "toolbar-caption",
-              span(cls := "toolbar-view", child.text <-- route.signal.map(_.title)),
-              span(
-                cls := "toolbar-session",
-                child.text <-- route.signal
-                  .combineWith(chat.state.signal)
-                  .map((view, state) => if view == ViewRoute.Chat then s" (${state.conversationName})" else "")
-              )
-            )
+            title <-- toolbarTitle,
+            span(cls := "toolbar-caption", child.text <-- toolbarTitle)
           ),
           div(
             cls := "chat-toolbar-controls",

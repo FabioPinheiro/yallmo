@@ -34,11 +34,13 @@ async function setup(page, deferredRead = null, initialMessages = [root, older, 
     const publish = (sessionId, newMessages = []) => {
       for (const [subscriptionId, subscription] of subscriptions) {
         if (subscription.scope.kind !== 'all' && subscription.scope.sessionId !== sessionId) continue;
-        ws.send(JSON.stringify({ jsonrpc: '2.0', method: 'events.update', params: {
-          subscriptionId, streamId: 'test', nonce: subscription.nonce, sequence: ++subscription.sequence,
-          origin: { sessionId },
-          change: { kind: 'confirmed', operationId: `operation-${requests.length}`, messages: newMessages, sessions: [session(sessionId)] },
-        } }));
+        ws.send(JSON.stringify({
+          jsonrpc: '2.0', method: 'events.update', params: {
+            subscriptionId, streamId: 'test', nonce: subscription.nonce, sequence: ++subscription.sequence,
+            origin: { sessionId },
+            change: { kind: 'confirmed', operationId: `operation-${requests.length}`, messages: newMessages, sessions: [session(sessionId)] },
+          }
+        }));
       }
     };
     switch (request.method) {
@@ -78,8 +80,10 @@ async function setup(page, deferredRead = null, initialMessages = [root, older, 
       case 'sessions.archive': {
         const target = sessions.get(request.params.sessionId);
         expect(request.params.expectedRevision).toBe(target.meta.revision);
-        target.meta = { ...target.meta, revision: target.meta.revision + 1,
-          archivedAt: request.params.archived ? '2026-12-03T17:00:00Z' : null };
+        target.meta = {
+          ...target.meta, revision: target.meta.revision + 1,
+          archivedAt: request.params.archived ? '2026-12-03T17:00:00Z' : null
+        };
         publish(target.id);
         return reply(session(target.id));
       }
@@ -169,7 +173,8 @@ for (const width of [390, 1280]) {
     }
     await page.evaluate(() => { location.hash = '#/chat'; });
     await expect(page.locator('.toolbar-context')).toBeVisible();
-    await expect(page.locator('.toolbar-context')).toContainText('Chat');
+    await expect(page.locator('.toolbar-context')).toHaveText('New conversation');
+    await expect(page.locator('.toolbar-context')).toHaveAttribute('title', 'New conversation');
   });
 }
 
@@ -298,7 +303,7 @@ test('leaving Graph while regenerating preserves the original session and its dr
   await expect(page.locator('#new-conversation')).toBeDisabled();
   generation.finish();
   await expect(page.locator('#new-conversation')).toBeEnabled();
-  await expect(page.locator('.toolbar-context')).toHaveText('Chat (Main)');
+  await expect(page.locator('.toolbar-context')).toHaveText('Main');
   await expect(page.locator('#chat-composer')).toHaveValue('keep session draft');
   expect(requests.some(r => r.params.scope?.sessionId === 'destination')).toBe(false);
 });
@@ -378,8 +383,10 @@ test('create a session from Message information without changing existing sessio
   const layout = await sidebar.locator('.graph-relations-heading').evaluate(row => {
     const button = row.querySelector('button').getBoundingClientRect();
     const heading = row.querySelector('h3').getBoundingClientRect();
-    return { headingRight: heading.right, buttonLeft: button.left,
-      centerDifference: Math.abs(button.y + button.height / 2 - heading.y - heading.height / 2) };
+    return {
+      headingRight: heading.right, buttonLeft: button.left,
+      centerDifference: Math.abs(button.y + button.height / 2 - heading.y - heading.height / 2)
+    };
   });
   expect(layout.headingRight).toBeLessThan(layout.buttonLeft);
   expect(layout.centerDifference).toBeLessThan(2);
@@ -487,16 +494,20 @@ test('history focus and message navigation use the resized graph viewport, not t
   const geometry = () => canvas.evaluate(canvas => {
     const cy = canvas._cyreg.cy;
     const bounds = cy.elements('.history').not('.filtered').renderedBoundingBox();
-    return { width: cy.width(), height: cy.height(), canvasWidth: canvas.clientWidth,
+    return {
+      width: cy.width(), height: cy.height(), canvasWidth: canvas.clientWidth,
       centerError: Math.abs((bounds.x1 + bounds.x2) / 2 - cy.width() / 2),
       left: bounds.x1, right: bounds.x2, top: bounds.y1, bottom: bounds.y2,
-      zoom: cy.zoom(), pan: cy.pan(), positions: cy.nodes().map(node => [node.id(), node.position()]) };
+      zoom: cy.zoom(), pan: cy.pan(), positions: cy.nodes().map(node => [node.id(), node.position()])
+    };
   });
   const layout = await sidebar.evaluate(panel => {
     const viewport = panel.parentElement.querySelector('.graph-viewport');
     const graph = viewport.getBoundingClientRect(), details = panel.getBoundingClientRect();
-    return { siblings: viewport.parentElement === panel.parentElement && !viewport.contains(panel),
-      graphRight: graph.right, sidebarLeft: details.left, combined: graph.width + details.width };
+    return {
+      siblings: viewport.parentElement === panel.parentElement && !viewport.contains(panel),
+      graphRight: graph.right, sidebarLeft: details.left, combined: graph.width + details.width
+    };
   });
   expect(layout.siblings).toBe(true);
   expect(layout.graphRight).toBeLessThanOrEqual(layout.sidebarLeft);
@@ -606,9 +617,11 @@ for (const width of [1280, 358]) {
     const layout = await identity.evaluate(panel => {
       const body = panel.parentElement, card = panel.closest('.message');
       const r = panel.getBoundingClientRect(), c = card.getBoundingClientRect();
-      return { position: getComputedStyle(panel).position, firstInBody: body.firstElementChild === panel,
+      return {
+        position: getComputedStyle(panel).position, firstInBody: body.firstElementChild === panel,
         left: r.left, right: r.right, cardLeft: c.left, cardRight: c.right,
-        overflow: panel.scrollWidth > panel.clientWidth };
+        overflow: panel.scrollWidth > panel.clientWidth
+      };
     });
     expect(layout.position).toBe('static');
     expect(layout.firstInBody).toBe(true);
@@ -658,9 +671,11 @@ test('graph identity values and actions fit a narrow docked pane without horizon
       const label = dl.querySelector('dt').getBoundingClientRect(), value = dl.querySelector('dd').getBoundingClientRect();
       const body = dl.closest('.graph-info-body'), panel = dl.closest('.graph-message-sidebar');
       const r = panel.getBoundingClientRect();
-      return { labelBottom: label.bottom, valueTop: value.top, left: r.left, right: r.right,
+      return {
+        labelBottom: label.bottom, valueTop: value.top, left: r.left, right: r.right,
         overflow: body.scrollWidth > body.clientWidth,
-        contentFits: [...dl.querySelectorAll('dd')].every(dd => dd.scrollWidth <= dd.clientWidth) };
+        contentFits: [...dl.querySelectorAll('dd')].every(dd => dd.scrollWidth <= dd.clientWidth)
+      };
     });
     expect(layout.valueTop).toBeGreaterThanOrEqual(layout.labelBottom);
     expect(layout.left).toBeGreaterThanOrEqual(0);
@@ -765,10 +780,10 @@ for (const width of [1280, 390]) {
       document.querySelector('.graph-message-sidebar') === window.originalGraphInfo)).toBe(true);
     await expect(info.locator('#graph-composer')).toHaveValue('keep graph reply');
     await expect(info).toHaveAttribute('aria-hidden', 'false');
+    await openSettings(page);
     await expect(page.getByRole('combobox', { name: 'Branches', exact: true })).toHaveValue('all');
     await expect(page.getByLabel('Live', { exact: true })).not.toBeChecked();
     expect(requests.filter(r => r.method === 'events.subscribe')).toHaveLength(subscriptionCount);
-    await openSettings(page);
     await expect(settingsPanel(page).getByRole('heading', { name: 'Live dictation', exact: true })).toBeHidden();
     await closeSettings(page);
   });
@@ -823,16 +838,16 @@ for (const width of [320, 640, 1280]) {
     if (width <= 700) await page.locator('.sidebar-bar').click();
     await page.locator('.conversation-list button[title="main"]').click();
     const header = page.locator('.toolbar-context');
-    await expect(header).toHaveText('Chat (Main)');
-    await expect(header).toHaveAttribute('title', 'Chat (Main)');
+    await expect(header).toHaveText('Main');
+    await expect(header).toHaveAttribute('title', 'Main');
     await openSettings(page);
     await page.locator('#rename-conversation').click();
     const longTitle = 'Planning a very long session name ' + 'x'.repeat(100);
     await page.getByRole('textbox', { name: 'Conversation title', exact: true }).fill(longTitle);
     await page.getByRole('button', { name: 'Save', exact: true }).click();
     await closeSettings(page);
-    await expect(header).toHaveText(`Chat (${longTitle})`);
-    await expect(header).toHaveAttribute('title', `Chat (${longTitle})`);
+    await expect(header).toHaveText(`${longTitle}`);
+    await expect(header).toHaveAttribute('title', `${longTitle}`);
     if (width <= 700) {
       const box = await header.boundingBox();
       const brand = await page.locator('.sidebar-bar').boundingBox();
@@ -845,7 +860,7 @@ for (const width of [320, 640, 1280]) {
     }
     if (width <= 700) await page.locator('.sidebar-bar').click();
     await page.locator('#new-conversation').click();
-    await expect(header).toHaveText('Chat (New conversation)');
+    await expect(header).toHaveText('New conversation');
     expect(requests.filter(r => ['turn.submit', 'branches.submit'].includes(r.method))).toHaveLength(0);
   });
 }
@@ -960,7 +975,7 @@ for (const width of [390, 1280]) {
       if (entry === 'Chat') {
         if (await settingsPanel(page).isVisible()) await closeSettings(page);
         await expect(page.locator('#chat-composer')).toHaveValue('keep source draft');
-        await expect(page.locator('.toolbar-context')).toHaveText('Chat (Main)');
+        await expect(page.locator('.toolbar-context')).toHaveText('Main');
       } else {
         await expect(page.locator('.graph-message-sessions')).toContainText('Graph fork');
       }

@@ -68,16 +68,13 @@ async function setup(page) {
   };
 }
 
-test('Compact view starts off, groups intermediate cards, supports keyboard disclosure and restores full view', async ({ page }) => {
+test('Compact view starts enabled, supports keyboard disclosure and full view, and resets on reload', async ({ page }) => {
   const { requests } = await setup(page);
   const toggle = page.getByRole('button', { name: 'Compact view', exact: true });
-  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('heading', { name: 'Playback', exact: true })).toHaveCount(0);
   await expect(page.locator('#auto-read')).toBeVisible();
-  await expect(page.locator('.message-group')).toHaveCount(0);
   const before = requests.length;
-  await toggle.click();
-  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
   const groups = page.locator('.message-group');
   await expect(groups).toHaveCount(2);
   await expect(groups.first().locator('summary')).toHaveText('3 intermediate messages');
@@ -92,16 +89,15 @@ test('Compact view starts off, groups intermediate cards, supports keyboard disc
   await expect(groups.first()).not.toHaveAttribute('open');
   expect(requests.length).toBe(before); // Grouping never fetches bodies or modifies history.
   await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
   await expect(groups).toHaveCount(0);
   await expect(page.locator('.chat-main article.message:visible')).toHaveCount(7);
-  await toggle.click();
   await page.reload();
-  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('latest group grows without resetting manual toggles, then collapses on a newer assistant response', async ({ page }) => {
   const { append } = await setup(page);
-  await page.locator('#compact-view').click();
   const latest = page.locator('.message-group').last();
   await expect(latest).toHaveAttribute('open');
   await latest.locator('summary').click();

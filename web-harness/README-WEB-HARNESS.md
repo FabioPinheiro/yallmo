@@ -31,7 +31,13 @@ browser Origin. It also proxies `/api/sdlc` over HTTP to `http://127.0.0.1:8080`
 `127.0.0.1:5173:5173`), or use a trusted network. Backend loopback binding alone does not protect the Vite proxy.
 
 Static assets and SDLC inspection use HTTP; other application requests and attachment bytes use JSON-RPC. No Scala.js/Vite sbt
-bridge is needed: Vite imports the output of the separately-running linker. Eight hash-linked navigation links provide chat,
+bridge is needed: Vite imports the output of the separately-running linker. For the frontend served by the backend on port
+8080, manual `sbt 'server/run …'` does not rebuild the SPA; run `sbt 'server/bundle'` first. The SBX systemd service
+`yallmo-dev.service` already runs `server/bundle` in `ExecStartPre` on every start/restart, including the UI's
+**Rebuild & restart**, so no separate bundle command is needed for that workflow.
+The Chat toolbar shows only the active session name (or **New conversation**), without a `Chat (…)` wrapper; other views
+keep their view names. Its hover tooltip follows the same text.
+Eight hash-linked navigation links provide chat,
 an interactive timestamp-based conversation DAG,
 registry agents with separate on-demand tool and skill inspection, the Skills explorer, stored blob IDs, the Scalamode playground, SDLC inspection and Providers. Sessions are available
 from the conversation sidebar, sorted by `meta.updatedAt` (falling back to `meta.createdAt`), newest first.
@@ -55,7 +61,7 @@ the current view. Function-call JSON is pretty-printed. Tool-result objects show
 (e.g. exitCode, timedOut, truncated) and labeled output with decoded line breaks; unknown fields are retained and
 invalid JSON falls back to literal text. Tool calls/results and long messages start collapsed to their header line;
 the header toggle expands the body and attachments without a separate text disclosure row. Short messages start open.
-The settings **Compact view** toggle starts off and is not saved. In Chat only, it groups consecutive reasoning,
+The settings **Compact view** toggle starts enabled and is not saved. In Chat only, it groups consecutive reasoning,
 tool-call and tool-result messages into gray, keyboard-accessible disclosures. Groups without a newer assistant
 response start expanded and automatically collapse when that response arrives; each group can also be toggled manually.
 Turning compact view off restores the individual cards. This changes presentation only, not history or model context.
@@ -445,7 +451,7 @@ session on reload. The toolbar shows the server-authenticated username as a labe
 **Log out** revokes the session, closes sockets and returns to login; log out to switch accounts. Sessions expire after
 eight hours or server restart. A closed socket rechecks the session and returns to login if it has expired.
 
-Chat (`#/chat`) acts as `user-<username>`; voice/scalamode act as `web-user-<username>` on the same authenticated connection.
+`#/chat` acts as `user-<username>`; voice/scalamode act as `web-user-<username>` on the same authenticated connection.
 Reconnect refreshes connection state without changing identity. Existing pending-work guards still apply.
 All accounts have Operator privileges, not per-user resource isolation. Use HTTPS for remote access, strong unique
 login secrets and trusted operators. See [server authentication](../server/README-SERVER.md#web-authentication) for

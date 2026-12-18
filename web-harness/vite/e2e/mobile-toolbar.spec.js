@@ -223,8 +223,8 @@ for (const width of [320, 390, 640]) {
     expect(view.x + view.width).toBeLessThanOrEqual(microphone.x);
     expect(microphone.x + microphone.width).toBeLessThanOrEqual(settings.x);
     expect(microphone.y).toBeCloseTo(settings.y, 1);
-    await expect(page.locator('.toolbar-context')).toHaveText('Chat (New conversation)');
-    await expect(page.locator('.toolbar-context')).toHaveAttribute('title', 'Chat (New conversation)');
+    await expect(page.locator('.toolbar-context')).toHaveText('New conversation');
+    await expect(page.locator('.toolbar-context')).toHaveAttribute('title', 'New conversation');
     expect(content.y).toBeCloseTo(toolbar.y + toolbar.height, 1);
     expect(content.x).toBe(0);
     expect(content.width).toBe(width);

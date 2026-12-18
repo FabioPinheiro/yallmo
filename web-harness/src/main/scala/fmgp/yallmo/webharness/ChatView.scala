@@ -15,7 +15,7 @@ import scala.scalajs.js
   * Desktop layout: [[App]] owns the three-column shell, top toolbar, settings panel and notifications.
   * {{{
   * +------------------------+------------------------------------+----------------------------------+
-  * | Application sidebar    | Chat (<session name>) / quick mic  | Session:                         |
+  * | Application sidebar    |       <session name>  / quick mic  | Session:                         |
   * | YALLMO / view links    |------------------------------------| Session name                     |
   * |                        | apply(...)                         | controls(...)                    |
   * | sidebar(...)           | Scrollable history                 | [Edit] [Reload] [Archive] [Fork]  |
@@ -348,7 +348,7 @@ private[webharness] object ChatView {
       getMessage: fmgp.yallmo.model.MessageId => scala.concurrent.Future[
         fmgp.yallmo.server.protocol.YallmoProtocol.MessageSnapshot
       ],
-      compactView: Signal[Boolean] = Val(false)
+      compactView: Signal[Boolean] = Val(true)
   ): HtmlElement = {
     val state = model.state.signal
     val current = state.map(_.current)

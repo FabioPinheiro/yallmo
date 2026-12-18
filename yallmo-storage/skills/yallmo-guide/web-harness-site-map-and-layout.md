@@ -24,7 +24,7 @@ TODO FIXME make it look Like a folder structure
 - **Left sidebar:** views and conversations.
 - **Desktop (>700px):** navigation stays left, content in the middle, settings always open on the right; sidebars scroll independently.
 - **Phone (≤700px):** tap the whole YALLMO bar to open navigation; the whole drawer scrolls.
-- **Phone top row:** YALLMO on the left, `Title (<session name>)` centered, microphone and Settings three-dot button (`⋮`) on the right; no second toolbar row.
+- **Phone top row:** YALLMO on the left, the active session name (or `New conversation`) centered on Chat without a `Chat (…)` wrapper, microphone and Settings three-dot button (`⋮`) on the right; no second toolbar row. Other views keep their view names; the toolbar tooltip matches the visible caption.
 - Tap the YALLMO area to open navigation; microphone/settings act independently. Desktop keeps its sidebars.
 - **Floating controls:** only after the YALLMO top bar scrolls fully out of view; menu at top left, microphone and settings at top right, above the keyboard.
 - Return to the top: all floating controls disappear together; use the normal top-bar controls. Keyboard resizing alone does not show them.
@@ -33,7 +33,7 @@ TODO FIXME make it look Like a folder structure
 
 ```text
 Desktop: [ Navigation ] [ Content / Graph + node details ] [ Settings ]
-Phone:   [ YALLMO ] [ Chat (<session name>) ] [ Microphone / Settings ]
+Phone:   [ YALLMO ] [ <session name> ] [ Microphone / Settings ]
          [ Content ] + left navigation drawer OR right settings drawer
 ```
 

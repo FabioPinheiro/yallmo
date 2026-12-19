@@ -50,6 +50,7 @@ env:
   YALLMO_WORKSPACE: /home/agent/yallmo-workspace
   YALLMO_SBX_OPENAI_ACCESS_TOKEN: oai-oat01-proxy-managed
   YALLMO_SBX_OPENAI_REFRESH_TOKEN: oai-ort01-proxy-managed
+  YALLMO_SBX_DEEPSEEK_TOKEN: sbx-cs-deepseek-proxy-managed
   YALLMO_SBX_HTTP_PROXY: "true"
   YALLMO_SHELL: /bin/zsh
 

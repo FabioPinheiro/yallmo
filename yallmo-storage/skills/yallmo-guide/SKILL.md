@@ -36,6 +36,7 @@ It's very important to update this documentation / skill when:
 ## Related implementation documentation
 
 - [How to run](how-to-run.md): server/frontend build, REPL, and SBX's no-Docker systemd setup (root bootstrap; native agent user-unit commands).
+- [Config providers secrets in sbx](config-providers-in-sbx): Config providers secrets in sbx
 - [SSH access](ssh.md): dedicated Mac key setup for `rpi3`, public-key authorization, agent loading, and Docker `sbx` native agent-forwarding configuration without copying private keys into the sandbox.
 
 - [Agent types and execution flows](agents-types.md): agent overview, concise program/logic descriptions, configuration availability, and shared execution boundaries.

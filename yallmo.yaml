@@ -175,6 +175,19 @@ agents:
     config:
       model: ai/gemma4:E4B
       systemPrompt: You are Gemma, a concise assistant.
+  flash:
+    budget:
+      maxTurns: 128
+      maxActions: 512
+      timeoutSeconds: 600
+    agentType: OAIAgent
+    scalamodeExecution: jvm-unrestricted
+    providerIds:
+    - sbx-deepseek
+    config:
+      model: deepseek-flash
+      systemPrompt: You are Flash, a concise assistant with full access to the machine.
+      thinkingLevel: high
   # Ananse:
   #   budget:
   #     maxTurns: 128
@@ -231,3 +244,8 @@ providers:
       accessToken: ${YALLMO_SBX_OPENAI_ACCESS_TOKEN}
       refreshToken: ${YALLMO_SBX_OPENAI_REFRESH_TOKEN}
       expiresAtMillis: 0
+  sbx-deepseek:
+    providerType: OAI
+    endpoint: https://api.deepseek.com
+    authTokenEnv: YALLMO_SBX_DEEPSEEK_TOKEN
+

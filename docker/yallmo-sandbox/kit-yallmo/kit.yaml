@@ -28,6 +28,7 @@ capabilities:
             - WORKSPACE_DIR
             - YALLMO_SBX_OPENAI_ACCESS_TOKEN
             - YALLMO_SBX_OPENAI_REFRESH_TOKEN
+            - YALLMO_SBX_DEEPSEEK_TOKEN
             - HTTP_PROXY
             - HTTPS_PROXY
             - http_proxy
@@ -38,6 +39,7 @@ capabilities:
         allow:
           - chatgpt.com:443
           - auth.openai.com:443
+          - api.deepseek.com:443
           # host.docker.internal is translated to localhost by the Sandbox proxy.
           - pi.dev:443
           - github.com:443

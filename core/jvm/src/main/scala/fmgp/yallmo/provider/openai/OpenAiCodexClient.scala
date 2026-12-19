@@ -223,7 +223,7 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
 
 object OpenAiCodexClient {
   val CodexResponsesUrl = "https://chatgpt.com/backend-api/codex/responses"
-  val RequestTimeout: Duration = 2.minutes
+  val RequestTimeout: Duration = 5.minutes
 
   /** Creates a new client with isolated, in-memory profile credentials, capturing the HTTP client from the ZIO
     * environment at construction. Credentials are checked/refreshed only when inference is requested; refreshed values

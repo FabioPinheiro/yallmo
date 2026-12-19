@@ -11,6 +11,8 @@ It is separate from the `fabiopinheiro-portfolio` skill, which owns website desi
 
 ## Experience Index
 
+- [IOG — Atala PRISM identity platform and protocol evolution](IOG/atala-prism-identity-platform.md)
+- [IOG — PRISM VDR protocol extension](IOG/prism-vdr-protocol.md)
 - [IOG — Lace identity wallet](IOG/lace-identity-wallet.md)
 - [IOG — identity CLI MCP server](IOG/identity-cli-mcp.md)
 - [LFDT / Identus — open-source maintenance](LFDT-Identus/identus-open-source-maintenance.md)
@@ -21,9 +23,13 @@ It is separate from the `fabiopinheiro-portfolio` skill, which owns website desi
 - [EDP / EDP Inovação — PREDIS](EDP/predis-data-platform.md)
 - [EDP / PREDIS — smart-meter electricity-consumption forecasting](EDP/smart-meter-consumption-forecasting.md)
 - [Xpand-It — EDP Comercial data-science environment](Xpand-It/edp-commercial-data-science-environment.md)
+- [Personal — scala-did library](Personal/scala-did-library.md)
+- [Personal — DIDComm v2 debugging sandbox](Personal/didcomm-debugging-sandbox.md)
+- [Personal — PRISM DID & VDR indexer](Personal/prism-did-vdr-indexer.md)
 - [Personal — local speech-to-text experiment](Personal/local-llm-speech-to-text.md)
 - [Personal — sandboxed AI development environment](Personal/sandboxed-ai-development-environment.md)
-- [Personal — ASAR location-aware voice agent](Personal/asar-location-aware-voice-agent.md)
+- [Personal — ASAR location-aware voice agent](ASAR/asar-location-aware-voice-agent.md)
+- [Personal — Yallmo agent orchestrator](Yallmo/README.md) · [Dated feature history](Yallmo/feature-timeline.md)
 - [InescID — Rosetta](InescID/rosetta-generative-design-tool.md)
 - [InescID — facial-recognition research](InescID/facial-recognition-research.md)
 

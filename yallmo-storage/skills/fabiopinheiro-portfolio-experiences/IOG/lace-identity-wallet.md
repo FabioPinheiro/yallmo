@@ -1,67 +1,67 @@
-# Lace — identity-wallet evolution
+# Lace — application maintenance and Lace V2 identity-wallet work
 
 ## Identity
 
 - **Company:** IOG
-- **Project / product:** Lace
+- **Project / product:** Lace; Lace V2 identity-wallet development
 - **Domain:** Cryptocurrency and decentralised identity wallets
-- **Role / title:** Lead Software Engineer
+- **Role / title:** Earlier notes record Lead Software Engineer; confirm exact Lace remit and title.
 - **Employment type:** Employment
-- **Dates:** Sep 2021 – May 2026
-- **Location / working model:** Singapore (confirm working model)
-- **Links:** TODO
+- **Dates:** Final year of IOG employment, following Atala PRISM; exact transfer and end dates TODO. Earlier notes assigned Sep 2021 – May 2026 to Lace, but that represented the broader IOG period rather than this project and has not been reconfirmed.
+- **Location / working model:** Earlier notes say Singapore; confirm working model.
+- **Links:** TODO: relevant public product, repositories and releases.
 
 ## Project context
 
-Lace evolved from a cryptocurrency wallet into an identity wallet. The role involved the technical architecture and engineering work supporting that evolution.
+In his final year at IOG, Fábio moved from Atala PRISM to the Lace wallet team. He helped maintain the existing Lace application and develop Lace V2, with a focus on an identity-wallet solution using `did:prism` and Identus. This describes the development focus, not a confirmed public launch of all identity functionality.
 
 ## My remit and ownership
 
-- Led the technical architecture and engineering team for the product evolution.
-- Authored the `did:prism` protocol and aligned its design with relevant DIF specifications.
-- Designed the separation of identity indexing and verification.
+- Helped maintain the existing Lace application.
+- Contributed to developing Lace V2 with an identity-wallet focus, using `did:prism` and Identus.
+- Brought experience from earlier PRISM protocol and platform work; see [Atala PRISM](atala-prism-identity-platform.md) and [PRISM VDR](prism-vdr-protocol.md).
+- Exact components owned, architecture decisions, team-leadership scope and colleagues' responsibilities remain to be established.
 
 ## Evidence and raw notes
 
-- **Problem / opportunity:** Evolve a cryptocurrency wallet into an identity wallet.
-- **Action / delivery:** Led technical architecture and the engineering team supporting the evolution.
-- **Technical context:** Decentralised identity; `did:prism`; relevant DIF specifications.
-- **Result / impact:** The indexing/verification separation significantly reduced infrastructure costs and improved performance.
-- **Evidence or source:** TODO: architecture documents, repositories, specifications, releases or stakeholder evidence.
-- **Numbers / scope:** TODO: team size, users, cost reduction, performance measure, delivery milestones and integrations.
-
-- **Problem / opportunity:** Define a decentralised-identity protocol suitable for the product and ecosystem.
-- **Action / delivery:** Authored `did:prism` and aligned its design with relevant DIF specifications.
-- **Technical context:** DID/SSI and standards alignment.
-- **Result / impact:** TODO: interoperability, adoption, implementation or product outcome.
-- **Evidence or source:** TODO
-- **Numbers / scope:** TODO
+- **Problem / opportunity:** Maintain the existing wallet while developing identity capabilities within Lace V2.
+- **Action / delivery:** Helped maintain Lace and develop the V2 identity-wallet solution using `did:prism` and Identus.
+- **Technical context:** Wallet application, decentralised identity, PRISM/Identus integration.
+- **Result / impact:** Participation in application maintenance and V2 development is confirmed by Fábio; release status, adoption and measurable outcomes are not yet established.
+- **Evidence or source:** Fábio's direct interview account and approval of separating Lace from the preceding PRISM engagement.
+- **Numbers / scope:** TODO: team size, components, delivery milestones and usage.
 
 ## Technologies and practices
 
-- **Languages / frameworks:** Scala, ZIO (confirm project-specific use)
+- **Languages / frameworks:** TODO: confirm directly used technologies; prior Scala/ZIO notes were unconfirmed for Lace.
 - **Platform / infrastructure:** TODO
-- **Architecture / protocols:** `did:prism`, DID/SSI, DIDComm v2, Verifiable Credentials (confirm scope)
-- **Delivery / quality:** TODO
-- **Domain knowledge:** Wallets, decentralised identity, DIF specifications
+- **Architecture / protocols:** `did:prism`, Identus, identity-wallet integration. Confirm project-specific VC and DIDComm scope.
+- **Delivery / quality:** Application maintenance and V2 development; testing/release responsibilities TODO.
+- **Domain knowledge:** Cryptocurrency wallets and decentralised identity.
 
 ## CV-ready bullets
 
-- Led the technical architecture and engineering team evolving Lace from a cryptocurrency wallet into an identity wallet.
-- Authored the `did:prism` protocol and aligned its design with relevant DIF specifications.
-- Designed the separation of identity indexing and verification, significantly reducing infrastructure costs and improving performance.
+Conservative draft; final external wording still needs accuracy/confidentiality review.
+
+- Contributed to Lace application maintenance and Lace V2 development, focusing on an identity-wallet solution using `did:prism` and Identus.
 
 ## Cover-letter angle
 
-This project demonstrates hands-on technical leadership in a complex product evolution, spanning distributed systems, decentralised-identity protocol design and architecture with cost and performance consequences. Tailor this evidence to roles requiring platform ownership, Scala engineering, identity systems or technical leadership.
+This assignment connects earlier identity-platform expertise to a user-facing wallet product. It supports a platform-to-product integration narrative without implying sole ownership of Lace V2 or a confirmed production launch.
 
 ## Keywords for tailoring
 
-Scala, ZIO, distributed systems, technical architecture, technical leadership, DID/SSI, did:prism, DIF, identity wallet, Verifiable Credentials, performance optimisation, infrastructure cost
+Lace, Lace V2, identity wallet, cryptocurrency wallet, did:prism, Identus, decentralised identity, application maintenance, product integration
+
+## Corrections to earlier notes
+
+- The full IOG tenure and earlier Atala PRISM work must not be attributed to Lace.
+- Removed the blanket “authored `did:prism`” claim from this project; the corrected responsibility for evolving an existing draft is recorded under Atala PRISM.
+- Earlier claims of leading the entire Lace evolution and achieving significant cost/performance gains are not established by the current account. The cost/performance evidence lead is retained in the Atala PRISM entry for follow-up, not reused as a verified result here.
 
 ## Open questions / gaps
 
-- Confirm the working model, principal components, team size and stakeholders.
-- Record measurable cost, performance, adoption, reliability and delivery outcomes.
-- Identify repositories, design documents, releases and relevant standards contributions.
-- Confirm all technologies directly used on Lace.
+- Confirm transfer date, assignment duration, title, working model and leadership scope.
+- Identify personally owned components and one concrete integration or maintenance decision.
+- Distinguish planned, implemented, tested and publicly released Lace V2 capabilities.
+- Record repositories/releases and defensible delivery or operational outcomes.

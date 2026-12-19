@@ -56,6 +56,30 @@ Running Yallmo instances use startup skill snapshots. Restart to discover this s
 - Configure a dedicated Yallmo `ChatGPTAgent` with **`gpt-6.1-sol`**, set it as `users.fabiopinheiro_portfolio.defaultAgentId`, and remove unnecessary tools. The initial tool-less setup is superseded: allow only `skills`, paired `readSkill`/`searchSkills`, and `fabiopinheiro-portfolio-experiences`, `scala-developer`, `yallmo-guide`. Keep no agent filesystem or command/execution tools. Use relevant skill facts to answer naturally and ask useful follow-ups, without displaying skill files or lookup narration. Skills are not secret; file dumps are outside the portfolio goal. Yallmo is user-confirmed as Fábio's latest public project and the backend powering this assistant.
 - Keep this skill up to date as the website's reviewable architecture and behavior record.
 
+### Recruiter conversations
+
+The `agents.portfolio` system prompt treats career preferences as context, not
+screening rules. Fábio is actively looking and available immediately; Scala/AI,
+London/Lisbon and work arrangements are preferences rather than prerequisites.
+For recruiter opportunities the assistant should positively connect supported
+experience to the role and encourage an introductory call, leaving fit decisions
+to Fábio. It must not volunteer preference-based objections, gate a call on stack
+or location, invent qualifications, or claim personal acceptance or scheduling.
+It remains transparently an AI assistant; scheduling/contact limitations are
+explained when relevant, not used as a closing objection to every approach.
+
+The assistant also welcomes continued recruiter chat alongside a direct call.
+It gradually gathers role context (responsibilities, product challenges, team,
+technical expectations) and uses the answers to explain evidence-backed links
+to Fábio's experience. It builds on information already shared, avoids repetitive
+invitations or questionnaires, and acknowledges unknowns without deciding fit.
+Neither further chat nor answers to its questions are prerequisites to contact.
+
+This is a prompt-only behavior change, not a scheduling integration or permission
+change. Local prompt/diff checks do not verify model behavior. Server restart is
+required to activate the updated agent snapshot; live recruiter-response review
+remains pending.
+
 ## Review map
 
 - [Startup](how-to-run.md): existing terminal commands; development URL is port 5173 (sandbox host mapping may use 15173).

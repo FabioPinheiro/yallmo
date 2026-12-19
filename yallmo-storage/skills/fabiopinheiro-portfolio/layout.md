@@ -105,7 +105,7 @@ The [experience evidence bank](../fabiopinheiro-portfolio-experiences/README.md)
 - [Nezasa search](../fabiopinheiro-portfolio-experiences/Nezasa/mongodb-elasticsearch-search-platform.md): Scala/Cats Effect, search read models, indexing and recovery.
 - [Akilo](../fabiopinheiro-portfolio-experiences/Akilo/fresh-food-marketplace.md): founder/product ownership.
 - [Identus](../fabiopinheiro-portfolio-experiences/LFDT-Identus/identus-open-source-maintenance.md): voluntary open-source maintenance, distinct from employment.
-- [ASAR](../fabiopinheiro-portfolio-experiences/Personal/asar-location-aware-voice-agent.md): experimental personal work, not a production service.
+- [ASAR](../fabiopinheiro-portfolio-experiences/ASAR/asar-location-aware-voice-agent.md): experimental personal work, not a production service.
 
 Yallmo is user-confirmed as Fábio's latest public project and the backend powering this assistant. The agent can use `yallmo-guide` for accurate technical explanations, distinguishing implemented capabilities from plans. Review answer quality after runtime activation; configured skill access is not proof of live retrieval. Do not treat every draft statement or `TODO` as an approved answer. Restricted model tools are not an account-authorization policy; visitor permissions and privacy remain unresolved. Public hosting and the existing shared-account authorization risk remain unresolved.
 

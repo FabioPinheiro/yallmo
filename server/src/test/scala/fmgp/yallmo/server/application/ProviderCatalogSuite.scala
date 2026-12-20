@@ -213,7 +213,7 @@ providers:
             "https://user:synthetic-password@example.com:8443/v1?key=synthetic-query#synthetic-fragment"
           ),
           id("controls") -> ProviderConfig.OAI("https://example.com/\u001b[31m"),
-          id("bad") -> ProviderConfig.ChatGPT(endpoint = Some("not-a-url synthetic-secret"))
+          id("bad") -> ProviderConfig.OAI("not-a-url synthetic-secret")
         )
       )
       Files.writeString(path, synthetic.toJson, UTF_8)
@@ -281,7 +281,7 @@ providers:
     }
   }
 
-  test("credential updates reject invalid fields and non-ChatGPT or untrusted targets without writing") {
+  test("credential updates reject invalid fields, non-ChatGPT and missing targets without writing") {
     withFile { (path, catalog) =>
       val before = Files.readAllBytes(path).toVector
       val valid = OAuthCredentialsConfig("access", "refresh", 1)
@@ -305,17 +305,26 @@ providers:
         Left(CredentialError.MissingProvider)
       )
       assertEquals(Files.readAllBytes(path).toVector, before)
+    }
+  }
+
+  test("custom ChatGPT is listable but rejects subscription login and credential updates") {
+    withFile { (path, catalog) =>
+      val endpoint = "https://gateway.example/codex"
       val changed = fixture.replace(
-        "\"futureAccountField\":",
-        "\"endpoint\":\"https://untrusted.example/responses\",\"futureAccountField\":"
+        "\"logged-out\": {\"providerType\": \"ChatGPT\"}",
+        s""""logged-out": {"providerType": "ChatGPT", "endpoint": "$endpoint?version=1", "auth": {"type": "Anonymous"}}"""
       )
       Files.writeString(path, changed, UTF_8)
+      val custom = run(catalog.load(id("logged-out"))).get
+      assertEquals(custom.endpoint, endpoint)
+      assertEquals(custom.credentials, CredentialStatus.NotApplicable)
       assertEquals(
-        run(catalog.validateLoginTarget(id("account")).either),
+        run(catalog.validateLoginTarget(custom.id).either),
         Left(CredentialError.Catalog(Error.InvalidEndpoint))
       )
       assertEquals(
-        run(catalog.updateChatGptCredentials(id("account"), valid).either),
+        run(catalog.updateChatGptCredentials(custom.id, OAuthCredentialsConfig("access", "refresh", 1)).either),
         Left(CredentialError.Catalog(Error.InvalidEndpoint))
       )
       assertEquals(Files.readString(path, UTF_8), changed)

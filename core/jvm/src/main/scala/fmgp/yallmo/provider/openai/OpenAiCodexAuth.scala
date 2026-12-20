@@ -1,6 +1,6 @@
 package fmgp.yallmo.provider.openai
 
-import fmgp.yallmo.orchestration.config.OAuthCredentialsConfig
+import fmgp.yallmo.orchestration.config.{ChatGPTConnectionConfig, OAuthCredentialsConfig}
 import fmgp.yallmo.model.YallmoError
 
 import zio.*
@@ -35,8 +35,8 @@ object OpenAiCodexAuth {
   def oauthFlow(client: Client): OAuthFlow = new OAuthFlowLive(client)
 
   /** Public Docker Sandbox placeholders, never actual OAuth credentials. Both must match to select proxy mode. */
-  val ProxyAccessToken = "oai-oat01-proxy-managed"
-  val ProxyRefreshToken = "oai-ort01-proxy-managed"
+  val ProxyAccessToken = ChatGPTConnectionConfig.ProxyAccessToken
+  val ProxyRefreshToken = ChatGPTConnectionConfig.ProxyRefreshToken
 
   /** The host proxy owns refresh/account metadata in this mode; a lone marker is not sufficient. */
   def isProxyManaged(credentials: OAuthCredentialsConfig): Boolean =
@@ -125,9 +125,11 @@ object OpenAiCodexAuth {
     }
 
   private def authenticationResponse(client: Client, request: Request): Task[(Int, String)] =
-    Client
+    // Do not merge an inherited base URL or credentials, or follow redirects from the OAuth token endpoint.
+    client
+      .url(URL.empty)
+      .setHeaders(Headers.empty)
       .batched(request)
-      .provideEnvironment(ZEnvironment(client))
       .flatMap(response => response.body.asString.map(response.status.code -> _))
       // Transport errors can contain request/callback data. Never propagate their messages or causes.
       .mapError(_ => YallmoError.AuthenticationFailure("OpenAI Codex authentication request failed"))

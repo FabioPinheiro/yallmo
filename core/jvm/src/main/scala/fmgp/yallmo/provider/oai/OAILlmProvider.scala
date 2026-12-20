@@ -1,6 +1,7 @@
 package fmgp.yallmo.provider.oai
 
 import fmgp.yallmo.tool.FunctionKey
+import fmgp.yallmo.orchestration.config.ProviderConnectionConfig
 
 import fmgp.yallmo.model.MessagePayload.AudioAttachment
 import zio.*
@@ -159,10 +160,14 @@ final case class OAILlmProvider private[yallmo] (
         .flatMap(_.arrOpt)
         .exists(_.value.exists(part => part.objOpt.exists(_.get("type").flatMap(_.strOpt).contains("input_audio"))))
     )
-    // Transport exceptions may include the submitted request, including the recording. Drop their causes too.
+    // Transport exceptions may include the submitted request, including audio or credentials. Drop their causes too.
     def transportFailure(error: Throwable): YallmoError =
       if containsAudio then YallmoError.HttpFailure("OpenAI-compatible audio request failed (details omitted)")
+      else if config.bearerToken.isDefined then
+        YallmoError.HttpFailure("OpenAI-compatible authenticated request failed")
       else YallmoError.fromThrowable(error)
+
+    def redact(value: String): String = config.bearerToken.fold(value)(token => value.replace(token, "<redacted>"))
 
     val originalBody = ujson.write(body)
     val model = body.obj.get("model").flatMap(_.strOpt).getOrElse(defaultModel)
@@ -171,31 +176,33 @@ final case class OAILlmProvider private[yallmo] (
       .post(config.chatCompletionsUrl, Body.fromString(originalBody))
       .addHeader("Content-Type", "application/json")
       .addHeader("Accept", "application/json")
+    val authenticated = config.bearerToken.fold(request)(token => request.addHeader("Authorization", s"Bearer $token"))
+    // Do not merge an inherited URL or credentials into an authenticated request, or follow HTTP redirects.
+    val outgoing = if config.bearerToken.isDefined then client.url(URL.empty).setHeaders(Headers.empty) else client
 
     (LlmProviderPayloadDebug.captureRequest(
       turnId,
       "OpenAI-compatible endpoint",
       model,
       if containsAudio then diagnostic.getOrElse(body) else body
-    ) *> Client
-      .batched(request)
-      .provideEnvironment(ZEnvironment(client))
+    ) *> outgoing
+      .batched(authenticated)
       .mapError(transportFailure)
       .flatMap { response =>
         response.body.asString.mapError(transportFailure).flatMap { body =>
           val accounting = fmgp.yallmo.provider.OpenAiUsage.chat(body)
-          LlmProviderPayloadDebug.captureResponseBody(turnId, "OpenAI-compatible endpoint", model, body) *>
+          LlmProviderPayloadDebug.captureResponseBody(turnId, "OpenAI-compatible endpoint", model, redact(body)) *>
             accounting.logDiagnostics *> (if response.status.isSuccess then
                                             ZIO
                                               .fromEither(OAIChatCompletionsMapper.parseResponse(body))
-                                              .map(_.copy(originalBody = Some(body)))
+                                              .map(_.copy(originalBody = Some(redact(body))))
                                               .mapError(YallmoError.ProtocolFailure.apply)
                                           else
                                             ZIO.fail(
                                               YallmoError.HttpFailure(
                                                 s"OpenAI-compatible endpoint returned HTTP ${response.status.code}: ${
                                                     if containsAudio then "<response body omitted for audio privacy>"
-                                                    else safeErrorBody(body)
+                                                    else safeErrorBody(redact(body))
                                                   }"
                                               )
                                             )
@@ -242,27 +249,17 @@ object OAILlmProvider {
 }
 
 /** Connection settings. An empty model means request-level model selection is required. */
-final case class OAIConfig(baseUrl: String, model: String) {
+final case class OAIConfig(baseUrl: String, model: String, private[oai] val bearerToken: Option[String] = None) {
   def chatCompletionsUrl: String = s"$baseUrl/chat/completions"
+  override def toString: String = "OAIConfig(<redacted>)"
 }
 
 object OAIConfig {
   val UrlEnvironmentVariable = "MY_MODEL_URL"
   val ModelEnvironmentVariable = "MY_MODEL_NAME"
-  def load: Task[OAIConfig] =
-    for {
-      url <- requiredEnvironmentValue(UrlEnvironmentVariable)
-      model <- requiredEnvironmentValue(ModelEnvironmentVariable)
-      config <- ZIO.fromEither(from(url, model))
-    } yield config
+  def load: Task[OAIConfig] = ProviderConnectionConfig.loadLegacyOAI
 
-  private def requiredEnvironmentValue(name: String): Task[String] =
-    System.env(name).flatMap {
-      case Some(value) => ZIO.succeed(value)
-      case None        => ZIO.fail(YallmoError.InvalidConfig(s"$name is required"))
-    }
-
-  private[oai] def from(url: String, model: String): Either[YallmoError.InvalidConfig, OAIConfig] =
+  private[yallmo] def from(url: String, model: String): Either[YallmoError.InvalidConfig, OAIConfig] =
     for {
       config <- fromEndpoint(url)
       trimmedModel = model.trim

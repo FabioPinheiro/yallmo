@@ -35,8 +35,6 @@ bridge is needed: Vite imports the output of the separately-running linker. For 
 8080, manual `sbt 'server/run …'` does not rebuild the SPA; run `sbt 'server/bundle'` first. The SBX systemd service
 `yallmo-dev.service` already runs `server/bundle` in `ExecStartPre` on every start/restart, including the UI's
 **Rebuild & restart**, so no separate bundle command is needed for that workflow.
-The Chat toolbar shows only the active session name (or **New conversation**), without a `Chat (…)` wrapper; other views
-keep their view names. Its hover tooltip follows the same text.
 Eight hash-linked navigation links provide chat,
 an interactive timestamp-based conversation DAG,
 registry agents with separate on-demand tool and skill inspection, the Skills explorer, stored blob IDs, the Scalamode playground, SDLC inspection and Providers. Sessions are available

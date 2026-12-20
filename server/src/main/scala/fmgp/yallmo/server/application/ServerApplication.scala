@@ -210,7 +210,8 @@ object ServerApplication {
       skillSearch: Option[SkillSearchImp] = None
   ): ZIO[Client, YallmoError, ServerApplication] =
     for {
-      snapshot <- configuration.snapshot
+      ownedConfiguration <- configuration.freeze
+      snapshot <- ownedConfiguration.snapshot
       _ <- ZIO.fromEither(StreamingTranscriberConfig.validate(snapshot))
       // A prepared embedded capability owns its validated settings; never mix them with configured runtime settings.
       _ <- ZIO.fromEither(if skillSearch.isDefined then Right(()) else snapshot.skillSearch.validate)
@@ -221,7 +222,6 @@ object ServerApplication {
           )
         )
         .when(snapshot.skillSearch.enabled && skillSearch.isEmpty)
-      ownedConfiguration = ConfigService.fixed(snapshot)
       browserAudioPort <- ownedConfiguration.browserAudioPort
       webUsers <- ownedConfiguration.users
       skills <- skillService.fold(FileSkillService.make(storageRoot))(ZIO.succeed(_))
@@ -343,7 +343,8 @@ object ServerApplication {
         ownership <- parent.fork
         application <- restore {
           for {
-            snapshot <- configuration.snapshot
+            ownedConfiguration <- configuration.freeze
+            snapshot <- ownedConfiguration.snapshot
             search <- SkillSearchImp.open(snapshot.skillSearch)
             environment <- services.build
             skills <- FileSkillService.make(storageRoot)
@@ -360,7 +361,7 @@ object ServerApplication {
               }
             }
             application <- make(
-              ConfigService.fixed(snapshot),
+              ownedConfiguration,
               registeredAgents,
               storageRoot,
               tools,

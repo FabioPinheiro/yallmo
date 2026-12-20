@@ -39,21 +39,35 @@ object ProviderConfig {
     override def toString: String = "SherpaOnnx(<redacted>)"
   }
 
-  /** Compatible Chat Completions connection; endpoint is the base URL, not the final completion route. */
+  /** Compatible Chat Completions connection; endpoint is the base URL, not the final completion route. `authTokenEnv`,
+    * when set, names the environment variable holding the bearer token for an HTTPS endpoint.
+    */
   @jsonHint("OAI")
   final case class OAI(
-      endpoint: String
+      endpoint: String,
+      authTokenEnv: Option[String] = None
   ) extends ProviderConfig derives JsonCodec
 
-  /** ChatGPT subscription account. Missing credentials means logged out, not an invalid catalog.
+  /** Authentication for a custom Codex Responses endpoint, independent of subscription OAuth. */
+  @jsonDiscriminator("type")
+  enum ChatGPTAuth derives JsonCodec {
+    case Anonymous
+
+    /** The name of a process environment variable, not a literal token or an interpolation expression. */
+    case Bearer(tokenEnv: String)
+  }
+
+  /** Codex Responses connection. Without a custom endpoint, missing credentials means logged out.
     *
     * @param endpoint
-    *   optional explicit subscription URL; only the adapter's trusted default URL is accepted, preventing credential
-    *   forwarding to an unintended host or paid platform API
+    *   full inference URL; defaults to the official ChatGPT subscription endpoint
+    * @param auth
+    *   required for a custom endpoint, which must not have subscription credentials
     */
   @jsonHint("ChatGPT")
   final case class ChatGPT(
       credentials: Option[OAuthCredentialsConfig] = None,
-      endpoint: Option[String] = None
+      endpoint: Option[String] = None,
+      auth: Option[ChatGPTAuth] = None
   ) extends ProviderConfig derives JsonCodec
 }

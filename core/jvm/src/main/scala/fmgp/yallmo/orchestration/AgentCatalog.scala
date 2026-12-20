@@ -7,16 +7,19 @@ import fmgp.yallmo.model.llm.{LlmProvider, LlmProviderAudioStreaming, ProviderGe
 import fmgp.yallmo.model.som.SOMProvider
 import fmgp.yallmo.orchestration.config.{
   AgentConfig,
+  ChatGPTConnectionConfig,
   Config,
   ConfigService,
   OAuthCredentialsConfig,
   ProviderConfig,
+  ProviderConnectionConfig,
   ProviderId,
   ConfiguredAgentSettings,
   HasAgentCapabilities,
   StreamingTranscriberConfig
 }
-import fmgp.yallmo.provider.oai.{OAIAgent, OAIConfig, OAILlmProvider}
+import fmgp.yallmo.provider.SandboxProviderHttpClient
+import fmgp.yallmo.provider.oai.{OAIAgent, OAILlmProvider}
 import fmgp.yallmo.provider.openai.{ChatGPTAgent, OpenAiCodexClient}
 import fmgp.yallmo.tool.scalamode.{ScalaExecutionEnvironment, AgentToolWirings}
 import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor, ScalaCodeExecutors}
@@ -29,8 +32,8 @@ import java.nio.file.Path
   *
   * Successful lookups are cached and concurrent initialization is serialized. Already-created agents retain their
   * identity and environment requirements; configured agents have their dependencies bound at initialization. Neither
-  * construction nor lookup makes network requests or reads environment variables. Lookup validates any configured
-  * filesystem root after resolving its symbolic links, without executing a turn. Failures are not cached.
+  * construction nor lookup makes network requests or resolves provider credential references. Lookup validates any
+  * configured filesystem root after resolving its symbolic links, without executing a turn. Failures are not cached.
   *
   * The captured HTTP client must outlive this registry. Reusing a Config with a new registry creates independent
   * caches; arbitrary configuration edits do not mutate existing instances. Explicit credential replacement publishes a
@@ -68,9 +71,6 @@ final class AgentCatalog[-R] private (
 
   /** Environment-bound configured agents; supplied agents retain R in registeredAgents. */
   private var initializedAgents = Map.empty[AgentId, (Agent[Any], Option[FsRead])]
-
-  /** Existing explicit credential replacement overrides the read-only configured provider definition. */
-  private var providerOverrides = Map.empty[ProviderId, ProviderConfig.ChatGPT]
 
   /** Preserve rooted capabilities when dependent agents are rebound after login; never re-resolve their roots. */
   private var initializedFilesystems = Map.empty[AgentId, FileSystem]
@@ -146,16 +146,17 @@ final class AgentCatalog[-R] private (
   def updateChatGptCredentials(id: ProviderId, credentials: OAuthCredentialsConfig): IO[YallmoError, Unit] =
     initializationLock.withPermit {
       for {
-        definition <- providerDefinition(id)
+        definition <- configuration
+          .provider(id)
           .orElseFail(YallmoError.InvalidConfig("Live login requires an existing ChatGPT runtime profile"))
           .flatMap {
             case value: ProviderConfig.ChatGPT => ZIO.succeed(value.copy(credentials = Some(credentials)))
             case _ => ZIO.fail(YallmoError.InvalidConfig("Live login requires an existing ChatGPT runtime profile"))
           }
-        replacement <- initializeProvider(definition)
+        settings <- ZIO.fromEither(ChatGPTConnectionConfig.resolveSubscription(definition))
+        replacement <- initializeProvider(ProviderConnectionConfig.ChatGPT(settings))
         agents <- configuration.agents
         _ <- ZIO.succeed {
-          providerOverrides = providerOverrides.updated(id, definition)
           initializedProviders = initializedProviders.updated(id, replacement)
           resolvedAgents = resolvedAgents.filterNot { case (agentId, _) =>
             agents.get(agentId).exists(_.providerIds.contains(id))
@@ -366,11 +367,6 @@ final class AgentCatalog[-R] private (
     }
 
   // Explicit credential replacement remains a runtime override, not a configuration-service update.
-  private def providerDefinition(id: ProviderId): IO[YallmoError, ProviderConfig] =
-    ZIO.suspendSucceed {
-      providerOverrides.get(id).fold(configuration.provider(id))(ZIO.succeed(_))
-    }
-
   // Called with the initialization permit already held, including from agent initialization (no recursive locking).
   private def getProviderNow(id: ProviderId): IO[YallmoError, LlmProvider | SOMProvider | LlmProviderAudioStreaming] =
     ZIO.suspendSucceed {
@@ -378,45 +374,31 @@ final class AgentCatalog[-R] private (
         case Some(provider) => ZIO.succeed(provider)
         case None           =>
           for {
-            definition <- providerDefinition(id)
-            provider <- initializeProvider(definition)
+            settings <- configuration.providerConnection(id)
+            provider <- initializeProvider(settings)
             _ <- ZIO.succeed { initializedProviders = initializedProviders.updated(id, provider) }
           } yield provider
       }
     }
 
-  private def initializeProvider(definition: ProviderConfig): IO[YallmoError, LlmProvider | LlmProviderAudioStreaming] =
+  private def initializeProvider(
+      settings: ProviderConnectionConfig
+  ): IO[YallmoError, LlmProvider | LlmProviderAudioStreaming] =
     for {
       client <- ZIO
         .fromOption(httpClient)
         .orElseFail(
           YallmoError.InvalidConfig("Configured providers require an HTTP client")
         )
-      provider <- definition match {
-        case settings: ProviderConfig.SherpaOnnx =>
-          ZIO.fromEither(fmgp.yallmo.provider.sherpa.SherpaOnnxProvider.make(client, settings))
-        case ProviderConfig.OAI(endpoint) =>
-          for {
-            config <- ZIO.fromEither(OAIConfig.fromEndpoint(endpoint))
-            outgoing <- ZIO.fromEither(fmgp.yallmo.provider.SandboxProviderHttpClient.configure(client, endpoint))
-          } yield OAILlmProvider(outgoing, config)
-        case ProviderConfig.ChatGPT(credentials, endpoint) =>
-          for {
-            _ <- ZIO
-              .fail(YallmoError.InvalidConfig("ChatGPT endpoint must be the trusted subscription endpoint"))
-              .unless(endpoint.forall(_.trim.stripSuffix("/") == OpenAiCodexClient.CodexResponsesUrl))
-            _ <- ZIO
-              .fail(YallmoError.InvalidConfig("Invalid ChatGPT profile credentials"))
-              .unless(
-                credentials.forall(value =>
-                  List(value.accessToken, value.refreshToken)
-                    .forall(token => token.nonEmpty && !token.exists(_.isWhitespace)) && value.expiresAtMillis >= 0
-                )
-              )
-            connection <- OpenAiCodexClient
-              .make(credentials)
-              .provideEnvironment(ZEnvironment(client))
-          } yield connection
+      provider <- settings match {
+        case ProviderConnectionConfig.SherpaOnnx(config) =>
+          ZIO.fromEither(fmgp.yallmo.provider.sherpa.SherpaOnnxProvider.make(client, config))
+        case ProviderConnectionConfig.OAI(config) =>
+          ZIO.fromEither(SandboxProviderHttpClient.configure(client, config.baseUrl)).map(OAILlmProvider(_, config))
+        case ProviderConnectionConfig.ChatGPT(config) =>
+          ZIO
+            .fromEither(SandboxProviderHttpClient.configure(client, config.url.encode))
+            .flatMap(outgoing => OpenAiCodexClient.make(config, outgoing, client))
       }
     } yield provider
 
@@ -547,7 +529,7 @@ final class AgentCatalog[-R] private (
   ): IO[YallmoError, LlmProvider | SOMProvider | LlmProviderAudioStreaming] =
     definition.providerIds.toList match {
       case id :: Nil =>
-        providerDefinition(id).flatMap {
+        configuration.provider(id).flatMap {
           case _: ProviderConfig.OAI if expectedType != "OAI" =>
             ZIO.fail(YallmoError.InvalidConfig("ChatGPTAgent requires a ChatGPT provider"))
           case _: ProviderConfig.ChatGPT if expectedType != "ChatGPT" =>

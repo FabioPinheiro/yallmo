@@ -23,6 +23,9 @@ object ConfigFile {
     *   explicitly selected configuration file; parent directories are created only when initializing a missing file
     */
   def loadOrInitialize(path: Path): IO[YallmoError, Config] =
+    loadDocumentOrInitialize(path).map(_.config)
+
+  private[config] def loadDocumentOrInitialize(path: Path): IO[YallmoError, ConfigDocument] =
     for {
       text <- ZIO
         .attemptBlocking {
@@ -64,7 +67,7 @@ object ConfigFile {
             Set("userName", "defaultAgentId", "transcriberAgent").contains(name)
           }
         )
-    } yield document.config
+    } yield document
 
   /** Explicit JSON → YAML migration. Reads and validates an existing source, preserves unknown fields, and privately
     * publishes a new file. Neither the source nor an existing destination is ever overwritten; loading never migrates.
@@ -103,7 +106,30 @@ object ConfigFile {
         )
     } yield ()
 
-  def validate(config: Config): Either[YallmoError, Unit] =
+  /** Validates the configuration without contacting providers. Rejects it if a provider references a bearer token that
+    * is missing from `environment` or invalid for that provider.
+    */
+  def validate(config: Config, environment: Map[String, String] = sys.env): Either[YallmoError, Unit] =
+    prepare(config, environment).map(_ => ())
+
+  private[config] def prepare(config: Config, environment: Map[String, String]): Either[YallmoError, ConfigService] =
+    for {
+      _ <- validateStructure(config)
+      connections = config.providers.map { case (id, definition) =>
+        id -> ProviderConnectionConfig.resolve(definition, environment)
+      }
+      _ <- config.providers.iterator.foldLeft[Either[YallmoError, Unit]](Right(())) { case (result, (id, definition)) =>
+        result.flatMap { _ =>
+          definition match {
+            // Preserve lazy endpoint errors for existing unauthenticated OAI connections.
+            case settings: ProviderConfig.OAI if settings.authTokenEnv.isEmpty => Right(())
+            case _                                                             => connections(id).map(_ => ())
+          }
+        }
+      }
+    } yield ConfigService.prepared(config, connections)
+
+  private def validateStructure(config: Config): Either[YallmoError, Unit] =
     for {
       _ <- Either.cond(
         config.users.forall { case (id, user) =>

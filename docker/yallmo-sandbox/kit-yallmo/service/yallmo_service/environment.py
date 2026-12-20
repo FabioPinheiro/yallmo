@@ -10,6 +10,11 @@ def environment(source):
         if source.get(key, sentinel) != sentinel:
             raise ValueError("Refusing non-sentinel sandbox credentials; no credentials copied")
         values[key] = sentinel
+    deepseek_key = "YALLMO_SBX_DEEPSEEK_TOKEN"
+    if deepseek_key in source:
+        if source[deepseek_key] != "sbx-cs-deepseek-proxy-managed":
+            raise ValueError("Refusing non-sentinel sandbox credentials; no credentials copied")
+        values[deepseek_key] = source[deepseek_key]
     proxies = {}
     for key in ("HTTP_PROXY", "HTTPS_PROXY"):
         value = source.get(key) or source.get(key.lower()) or ""

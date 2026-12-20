@@ -20,11 +20,13 @@ import scala.util.Try
   *
   * Never log this document: both the tree and rendered text may contain credentials. Updating a YAML document retains
   * comments on surviving nodes, key order and scalar styles; whitespace/indentation may be normalized. `json` retains
-  * environment references for persistence; only the typed `config` contains their resolved values.
+  * environment references for persistence. The typed `config` contains resolved interpolation values, but bearer tokens
+  * looked up by name are kept separately in runtime settings.
   */
 final class ConfigDocument private (
     val json: Json.Obj,
     val config: Config,
+    private[yallmo] val configuration: ConfigService,
     private val original: String,
     private val yaml: Boolean
 ) {
@@ -63,8 +65,8 @@ object ConfigDocument {
       }
       resolved <- ConfigEnvironment.resolve(obj, environment)
       config <- resolved.toJson.fromJson[Config].left.map(_ => error)
-      _ <- ConfigFile.validate(config)
-    } yield new ConfigDocument(obj, config, text, isYaml(path))
+      configuration <- ConfigFile.prepare(config, environment)
+    } yield new ConfigDocument(obj, config, configuration, text, isYaml(path))
 
   /** Fresh YAML for initialization or explicit migration. Existing YAML must instead use document.render. */
   def yaml(json: Json.Obj): Either[YallmoError, String] = safely(checkedYaml(toNode(json), json))

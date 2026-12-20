@@ -1,0 +1,66 @@
+package fmgp.yallmo.orchestration.config
+
+import fmgp.yallmo.orchestration.config.ProviderConfig.{ChatGPT, ChatGPTAuth}
+import munit.FunSuite
+import zio.json.*
+
+import java.nio.file.Path
+
+final class ChatGPTConnectionConfigSuite extends FunSuite {
+  private val id = ProviderId.unsafe("codex")
+  private val endpoint = "https://gateway.example/inference/codex?version=1"
+  private val custom = ChatGPT(endpoint = Some(endpoint), auth = Some(ChatGPTAuth.Anonymous))
+  private val credentials = OAuthCredentialsConfig("synthetic-access", "synthetic-refresh", 123)
+
+  test("YAML and JSON load custom ChatGPT auth and keep bearer secrets out of typed and raw config") {
+    val yaml = s"""providers:
+    |  codex:
+    |    providerType: ChatGPT
+    |    endpoint: $endpoint
+    |    auth:
+    |      type: Bearer
+    |      tokenEnv: CODEX_TOKEN
+    |""".stripMargin
+    val json = s"""{"providers":{"codex":{"providerType":"ChatGPT","endpoint":"$endpoint",
+      "auth":{"type":"Bearer","tokenEnv":"CODEX_TOKEN"}}}}"""
+    val environment = Map("CODEX_TOKEN" -> "synthetic-gateway-token")
+    for (name, text) <- List("config.yaml" -> yaml, "config.json" -> json) do {
+      val parsed = ConfigDocument.parse(Path.of(name), text, environment).toOption.get
+      assertEquals(parsed.config.providers(id), custom.copy(auth = Some(ChatGPTAuth.Bearer("CODEX_TOKEN"))))
+      assert(!parsed.config.toJson.contains(environment("CODEX_TOKEN")))
+      assert(!parsed.json.toJson.contains(environment("CODEX_TOKEN")))
+      val missing = ConfigDocument.parse(Path.of(name), text, Map.empty).swap.toOption.get
+      assert(missing.getMessage.contains("CODEX_TOKEN"))
+    }
+  }
+
+  test("file validation rejects ambiguous or invalid ChatGPT endpoint and auth settings") {
+    val invalid = List(
+      custom.copy(auth = None),
+      custom.copy(endpoint = None),
+      custom.copy(endpoint = Some(ChatGPTConnectionConfig.SubscriptionEndpoint)),
+      custom.copy(endpoint = Some("http://gateway.example/inference")),
+      custom.copy(endpoint = Some("/inference")),
+      custom.copy(endpoint = Some("https://user:private@gateway.example/inference")),
+      custom.copy(endpoint = Some("https://gateway.example/inference#private")),
+      custom.copy(endpoint = Some("https://gateway.example:65536/inference")),
+      custom.copy(credentials = Some(credentials)),
+      custom.copy(auth = None, credentials = Some(credentials)),
+      custom.copy(auth = Some(ChatGPTAuth.Bearer("literal-private-token"))),
+      custom.copy(auth = Some(ChatGPTAuth.Bearer("BAD_TOKEN"))),
+      custom.copy(auth = Some(ChatGPTAuth.Bearer("ACCESS_SENTINEL"))),
+      custom.copy(auth = Some(ChatGPTAuth.Bearer("REFRESH_SENTINEL")))
+    )
+    val environment = Map(
+      "BAD_TOKEN" -> "private\r\nvalue",
+      "ACCESS_SENTINEL" -> ChatGPTConnectionConfig.ProxyAccessToken,
+      "REFRESH_SENTINEL" -> ChatGPTConnectionConfig.ProxyRefreshToken
+    )
+    for provider <- invalid do {
+      val config = Config(providers = Map(id -> provider))
+      val error = ConfigDocument.parse(Path.of("config.json"), config.toJson, environment).swap.toOption.get
+      assert(!error.getMessage.contains("private"))
+      assert(!error.getMessage.contains(credentials.accessToken))
+    }
+  }
+}

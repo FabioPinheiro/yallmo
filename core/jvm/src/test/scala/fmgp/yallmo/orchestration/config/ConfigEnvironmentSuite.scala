@@ -55,6 +55,27 @@ agents:
     )
   }
 
+  test("OAI bearer references are validated at load and never rendered as tokens") {
+    val input = """providers:
+  model:
+    providerType: OAI
+    endpoint: https://gateway.example/v1
+    authTokenEnv: OAI_TOKEN
+"""
+    val token = "synthetic-oai-bearer"
+    val document = parse(input, Map("OAI_TOKEN" -> token)).toOption.get
+    val rendered = document.render(document.json).toOption.get
+    assert(rendered.contains("OAI_TOKEN"))
+    assert(!rendered.contains(token))
+    assert(!document.config.toJson.contains(token))
+    assert(parse(input, Map.empty).swap.toOption.get.getMessage.contains("OAI_TOKEN"))
+    val invalid = "invalid token"
+    val error = parse(input, Map("OAI_TOKEN" -> invalid)).swap.toOption.get.getMessage
+    assert(error.contains("Invalid bearer token"))
+    assert(!error.contains(invalid))
+    assert(parse(input.replace("https://", "http://"), Map("OAI_TOKEN" -> token)).isLeft)
+  }
+
   test("YAML credential references resolve into the typed model, not the raw document") {
     val document = parse(yaml).toOption.get
     assertEquals(
@@ -113,11 +134,16 @@ agents:
   }
 
   test("values with YAML metacharacters, multiline text, dollar signs and quotes remain one string") {
-    val secret = "synthetic: value\nproviders: [not, structure]\n\"quoted\"\\path$1"
-    val document = parse(yaml, environment.updated("ACCESS_TOKEN", secret)).toOption.get
-    val provider = document.config.providers(id).asInstanceOf[ProviderConfig.ChatGPT]
-    assertEquals(provider.credentials.map(_.accessToken), Some(secret))
-    assertEquals(document.config.providers.size, 1)
+    val text = """agents:
+  assistant:
+    agentType: OAIAgent
+    config:
+      systemPrompt: "${PROMPT}"
+"""
+    val prompt = "synthetic: value\nproviders: [not, structure]\n\"quoted\"\\path$1"
+    val document = parse(text, Map("PROMPT" -> prompt)).toOption.get
+    assertEquals(document.config.agents(AgentId("assistant")).config, Json.Obj("systemPrompt" -> Json.Str(prompt)))
+    assertEquals(document.config.providers.size, 0)
   }
 
   test("nested strings, arrays, adjacent references and embedded references resolve without changing keys") {

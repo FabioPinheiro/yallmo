@@ -690,6 +690,33 @@ final class AgentCatalogSuite extends FunSuite {
     }
   }
 
+  test("custom anonymous ChatGPT uses the exact URL and rejects live subscription credentials") {
+    val endpoint = "https://gateway.example:8443/inference/codex/?version=1"
+    val custom = ProviderConfig.ChatGPT(endpoint = Some(endpoint), auth = Some(ProviderConfig.ChatGPTAuth.Anonymous))
+    val definition = config.copy(providers = config.providers.updated(chatId, custom))
+    val client = fakeClient(incoming =>
+      incoming.body.asString.map { body =>
+        assertEquals(incoming.method, Method.POST)
+        assertEquals(incoming.url.encode, endpoint)
+        assertEquals(incoming.headers.get("Authorization"), None)
+        assertEquals(incoming.headers.get("chatgpt-account-id"), None)
+        assertEquals(ujson.read(body)("stream").bool, true)
+        subscriptionResponse
+      }
+    ).addHeader("Authorization", "Bearer inherited-secret").addHeader("ChatGPT-Account-Id", "inherited-account")
+    val current = runtime(definition, client)
+    run(for {
+      agent <- current.getAgent(eve)
+      rejected <- current.updateChatGptCredentials(chatId, credentials("subscription")).either
+      same <- current.getAgent(eve)
+      result <- same.turn(request)
+    } yield {
+      assert(rejected.swap.toOption.exists(_.isInstanceOf[YallmoError.InvalidConfig]))
+      assert(same eq agent)
+      assertEquals(result.output, Chunk(MessagePayload.Assistant("Hi")))
+    })
+  }
+
   test("live login replaces shared cached agents without touching other profiles or in-flight requests") {
     run((for {
       started <- Promise.make[Nothing, Unit]

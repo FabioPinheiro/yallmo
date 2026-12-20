@@ -105,7 +105,7 @@ final class ProviderLoginServiceSuite extends FunSuite {
     }
   }
 
-  test("OAI, missing and untrusted targets are rejected before authentication or interaction") {
+  test("OAI, missing and custom ChatGPT targets are rejected before authentication or interaction") {
     withFile { (path, catalog) =>
       for (
         (id, error) <- List(
@@ -125,7 +125,10 @@ final class ProviderLoginServiceSuite extends FunSuite {
         assertEquals(Files.readString(path, UTF_8), before)
       }
       val changed =
-        fixture.replace("\"futureProfile\":", "\"endpoint\":\"https://untrusted.example\",\"futureProfile\":")
+        fixture.replace(
+          "\"futureProfile\":",
+          """"endpoint":"https://gateway.example/codex","auth":{"type":"Anonymous"},"futureProfile":"""
+        )
       Files.writeString(path, changed, UTF_8)
       val auth = new FakeAuth
       assertEquals(
@@ -243,12 +246,12 @@ final class ProviderLoginServiceSuite extends FunSuite {
     }
   }
 
-  test("deleted, converted and untrusted targets changed during OAuth never receive credentials") {
+  test("deleted, converted and custom targets changed during OAuth never receive credentials") {
     withFile { (path, catalog) =>
       val scenarios = List(
         """{"userName":"changed","providers":{}}""" -> ProviderCatalog.CredentialError.MissingProvider,
         """{"userName":"changed","providers":{"first":{"providerType":"OAI","endpoint":"http://localhost:1234/v1"}}}""" -> ProviderCatalog.CredentialError.NotChatGPT,
-        """{"userName":"changed","providers":{"first":{"providerType":"ChatGPT","endpoint":"https://untrusted.example"}}}""" -> ProviderCatalog.CredentialError
+        """{"userName":"changed","providers":{"first":{"providerType":"ChatGPT","endpoint":"https://gateway.example/codex","auth":{"type":"Anonymous"}}}}""" -> ProviderCatalog.CredentialError
           .Catalog(ProviderCatalog.Error.InvalidEndpoint)
       )
       scenarios.foreach { (changed, error) =>

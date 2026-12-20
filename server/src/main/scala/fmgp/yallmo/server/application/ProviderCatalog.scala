@@ -1,7 +1,13 @@
 package fmgp.yallmo.server.application
 
-import fmgp.yallmo.orchestration.config.{Config, ConfigDocument, OAuthCredentialsConfig, ProviderConfig, ProviderId}
-import fmgp.yallmo.provider.openai.OpenAiCodexClient
+import fmgp.yallmo.orchestration.config.{
+  ChatGPTConnectionConfig,
+  Config,
+  ConfigDocument,
+  OAuthCredentialsConfig,
+  ProviderConfig,
+  ProviderId
+}
 import zio.*
 import zio.json.*
 import zio.json.ast.Json
@@ -191,7 +197,7 @@ object ProviderCatalog {
       case None                                   => Left(CredentialError.MissingProvider)
       case Some(provider: ProviderConfig.ChatGPT) =>
         Either.cond(
-          provider.endpoint.forall(_.trim.stripSuffix("/") == OpenAiCodexClient.CodexResponsesUrl),
+          ChatGPTConnectionConfig.isSubscription(provider),
           provider,
           CredentialError.Catalog(Error.InvalidEndpoint)
         )
@@ -200,9 +206,7 @@ object ProviderCatalog {
 
   private def validatedCredentials(value: OAuthCredentialsConfig): Either[CredentialError, OAuthCredentialsConfig] =
     Either.cond(
-      List(value.accessToken, value.refreshToken).forall(token =>
-        token.nonEmpty && !token.exists(char => char.isWhitespace || unsafeCharacter(char))
-      ) && value.expiresAtMillis >= 0,
+      ChatGPTConnectionConfig.validSubscriptionCredentials(value),
       value,
       CredentialError.InvalidCredentials
     )
@@ -231,21 +235,24 @@ object ProviderCatalog {
         "<configured speech endpoint>",
         CredentialStatus.NotApplicable
       )
-    case ProviderConfig.OAI(endpoint) =>
+    case provider: ProviderConfig.OAI =>
       Entry(
         id,
         displayText(ProviderId.value(id)),
         ProviderType.OAI,
-        displayEndpoint(endpoint),
+        displayEndpoint(provider.endpoint),
         CredentialStatus.NotApplicable
       )
-    case ProviderConfig.ChatGPT(credentials, endpoint) =>
+    case provider: ProviderConfig.ChatGPT =>
+      val subscription = ChatGPTConnectionConfig.isSubscription(provider)
       Entry(
         id,
         displayText(ProviderId.value(id)),
         ProviderType.ChatGPT,
-        displayEndpoint(endpoint.getOrElse(OpenAiCodexClient.CodexResponsesUrl)),
-        if credentials.isDefined then CredentialStatus.Configured else CredentialStatus.LoggedOut
+        displayEndpoint(provider.endpoint.getOrElse(ChatGPTConnectionConfig.SubscriptionEndpoint)),
+        if !subscription then CredentialStatus.NotApplicable
+        else if provider.credentials.isDefined then CredentialStatus.Configured
+        else CredentialStatus.LoggedOut
       )
   }
 

@@ -1,7 +1,7 @@
 package fmgp.yallmo.provider.openai
 
 import fmgp.yallmo.tool.FunctionKey
-import fmgp.yallmo.orchestration.config.OAuthCredentialsConfig
+import fmgp.yallmo.orchestration.config.{ChatGPTConnectionConfig, OAuthCredentialsConfig, ProviderConfig}
 import fmgp.yallmo.provider.SandboxProviderHttpClient
 import fmgp.yallmo.model.{CacheKey, TurnId, YallmoError}
 import fmgp.yallmo.*
@@ -12,9 +12,12 @@ import zio.http.*
 import java.nio.charset.StandardCharsets
 import java.util.Base64
 
-/** Provider connection for the ChatGPT Codex backend. Owns OAuth and HTTP inference, not agent identity or turns. */
-final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodexAuth.CredentialAccess)
-    extends LlmProvider {
+/** Codex Responses connection for a ChatGPT subscription or custom endpoint. */
+final class OpenAiCodexClient private (
+    client: Client,
+    endpoint: URL,
+    requestAuth: Task[OpenAiCodexClient.RequestAuth]
+) extends LlmProvider {
   import OpenAiCodexClient.*
 
   override val defaultModel: String = OpenAiCodexConfig.Model
@@ -55,19 +58,15 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
       result <- (
         ZIO.fromEither(options.validate.left.map(YallmoError.InvalidConfig.apply)) *>
           ZIO.fromEither(validateModel(model).left.map(YallmoError.InvalidConfig.apply)) *>
-          auth.validCredentials.flatMap { credentials =>
-            requestAccountId(credentials)
-              .flatMap { accountId =>
-                toolLoop(
-                  credentials.accessToken,
-                  accountId,
-                  userInput(prompt),
-                  tools,
-                  options,
-                  model.getOrElse(defaultModel),
-                  remainingIterations = options.maxToolIterations
-                )
-              }
+          requestAuth.flatMap { auth =>
+            toolLoop(
+              auth,
+              userInput(prompt),
+              tools,
+              options,
+              model.getOrElse(defaultModel),
+              remainingIterations = options.maxToolIterations
+            )
           }
       ).tapBoth(
         error => LlmDebugCapture.captureCallFailed(capture, error),
@@ -79,15 +78,14 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
 
   @deprecated("Use Agent with NativeFunctionAgent so AgentRunner owns tool execution.", "0.2.0")
   private def toolLoop[R](
-      accessToken: String,
-      accountId: Option[String],
+      auth: RequestAuth,
       history: ujson.Arr,
       tools: Chunk[LlmTool[R]],
       options: ProviderGenerateOptions,
       model: String,
       remainingIterations: Int
   ): ZIO[R, Throwable, String] =
-    call(accessToken, accountId, history, tools, options, model).flatMap { response =>
+    call(auth, history, tools, options, model).flatMap { response =>
       if response.isIncomplete then ZIO.fail(YallmoError.ProtocolFailure("Incomplete OpenAI Codex response"))
       else if response.functionCalls.isEmpty then
         ZIO.fromEither(response.text.toRight(YallmoError.EmptyResponse("OpenAI Codex returned no text response")))
@@ -95,7 +93,7 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
       else
         ZIO.foreach(response.functionCalls)(executeTool(_, tools)).flatMap { results =>
           val nextHistory = ujson.Arr.from(history.value ++ response.output ++ results)
-          toolLoop(accessToken, accountId, nextHistory, tools, options, model, remainingIterations - 1)
+          toolLoop(auth, nextHistory, tools, options, model, remainingIterations - 1)
         }
     }
 
@@ -116,8 +114,7 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
     }
 
   private def call[R](
-      accessToken: String,
-      accountId: Option[String],
+      auth: RequestAuth,
       history: ujson.Arr,
       tools: Chunk[LlmTool[R]],
       options: ProviderGenerateOptions,
@@ -128,7 +125,7 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
       _ <- ZIO.logInfo(
         s"Calling OpenAI Codex model=$model turnId=${TurnId.value(turnId)} historyItems=${history.value.size} tools=${tools.map(_.definition.name).mkString("[", ",", "]")}"
       )
-      response <- completeAuthenticated(accessToken, accountId, requestBody(history, tools, options, model), turnId)
+      response <- send(auth, requestBody(history, tools, options, model), turnId)
     } yield response
 
   /** Completes a provider-native wire request without accepting or returning agent turn types. */
@@ -141,19 +138,12 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
     (for {
       _ <- ZIO.fromEither(validateTurnId(turnId).left.map(YallmoError.InvalidConfig.apply))
       _ <- ZIO.fromEither(validateCacheKey(cacheKey).left.map(YallmoError.InvalidConfig.apply))
-      credentials <- auth.validCredentials
-      account <- requestAccountId(credentials)
-      response <- completeAuthenticated(credentials.accessToken, account, body, turnId, inference, cacheKey)
+      auth <- requestAuth
+      response <- send(auth, body, turnId, inference, cacheKey)
     } yield response).mapError(YallmoError.fromThrowable)
 
-  /** Only the exact public sentinel pair bypasses JWT decoding; ordinary credentials retain account validation. */
-  private def requestAccountId(credentials: OAuthCredentialsConfig): IO[YallmoError, Option[String]] =
-    if OpenAiCodexAuth.isProxyManaged(credentials) then ZIO.none
-    else ZIO.fromEither(accountId(credentials.accessToken).left.map(YallmoError.AuthenticationFailure.apply)).asSome
-
-  private def completeAuthenticated(
-      accessToken: String,
-      accountId: Option[String],
+  private def send(
+      auth: RequestAuth,
       body: ujson.Obj,
       turnId: TurnId,
       inference: Option[fmgp.yallmo.model.InferenceMetadata] = None,
@@ -162,8 +152,7 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
     val originalBody = ujson.write(body)
     val model = body.obj.get("model").flatMap(_.strOpt).getOrElse(defaultModel)
     val request = Request
-      .post(CodexResponsesUrl, Body.fromString(originalBody))
-      .addHeader("Authorization", s"Bearer $accessToken")
+      .post(endpoint, Body.fromString(originalBody))
       .addHeader("OpenAI-Beta", "responses=experimental")
       .addHeader("originator", "yallmo")
       .addHeader("User-Agent", "Yallmo")
@@ -173,10 +162,13 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
 
     // Cache grouping is session-stable; client request tracing follows the independent per-call turn identity.
     val sessionRequest = cacheKey.fold(request)(key => request.addHeader("session-id", key.value))
+    val authenticated =
+      auth.bearer.fold(sessionRequest)(value => sessionRequest.addHeader("Authorization", s"Bearer $value"))
+    val outgoing = auth.account.fold(authenticated)(value => authenticated.addHeader("chatgpt-account-id", value))
 
-    val http = Client
-      .batched(accountId.fold(sessionRequest)(value => sessionRequest.addHeader("chatgpt-account-id", value)))
-      .provideEnvironment(ZEnvironment(client))
+    // ZIO HTTP sends a single request; never replay it to a Location from a 3xx response.
+    val http = client
+      .batched(outgoing)
       .flatMap(response => response.body.asString.map(responseBody => (response.status, responseBody)))
       .mapError {
         case error if isTransportTimeout(error) => YallmoError.ProviderTimedOut("OpenAI Codex")
@@ -194,7 +186,7 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
             status.code,
             reason,
             responseBody,
-            Seq(accessToken) ++ accountId.toSeq
+            auth.bearer.toSeq ++ auth.account.toSeq
           )
         def decode: IO[YallmoError, OpenAiCodexResponse] =
           if status.isSuccess then
@@ -222,19 +214,49 @@ final class OpenAiCodexClient private[openai] (client: Client, auth: OpenAiCodex
 }
 
 object OpenAiCodexClient {
-  val CodexResponsesUrl = "https://chatgpt.com/backend-api/codex/responses"
+  val CodexResponsesUrl = ChatGPTConnectionConfig.SubscriptionEndpoint
   val RequestTimeout: Duration = 5.minutes
 
-  /** Creates a new client with isolated, in-memory profile credentials, capturing the HTTP client from the ZIO
-    * environment at construction. Credentials are checked/refreshed only when inference is requested; refreshed values
-    * remain in memory.
-    */
+  private final case class RequestAuth(bearer: Option[String], account: Option[String]) {
+    override def toString: String = "RequestAuth(<redacted>)"
+  }
+
   def make(credentials: Option[OAuthCredentialsConfig]): ZIO[Client, YallmoError, OpenAiCodexClient] =
     for {
+      settings <- ZIO.fromEither(ChatGPTConnectionConfig.resolveSubscription(ProviderConfig.ChatGPT(credentials)))
       client <- ZIO.service[Client]
-      outgoing <- ZIO.fromEither(SandboxProviderHttpClient.configure(client, CodexResponsesUrl))
-      access <- OpenAiCodexAuth.inMemory(credentials)
-    } yield new OpenAiCodexClient(outgoing, access)
+      outgoing <- ZIO.fromEither(SandboxProviderHttpClient.configure(client, settings.url.encode))
+      provider <- make(settings, outgoing, client)
+    } yield provider
+
+  /** Builds a connection from resolved settings. Subscription refresh remains lazy and in memory; custom connections
+    * never construct subscription credential access.
+    */
+  private[yallmo] def make(
+      settings: ChatGPTConnectionConfig.Resolved,
+      inferenceClient: Client,
+      oauthClient: Client
+  ): UIO[OpenAiCodexClient] = {
+    // ZIO HTTP merges client URL and headers into each request. Use only the adapter's URL and headers.
+    val clean = inferenceClient.url(URL.empty).setHeaders(Headers.empty)
+    val auth = settings match {
+      case ChatGPTConnectionConfig.Resolved.Subscription(credentials) =>
+        OpenAiCodexAuth.inMemory(credentials).provideEnvironment(ZEnvironment(oauthClient)).map { access =>
+          access.validCredentials.flatMap { value =>
+            // Only the exact Sandbox sentinel pair bypasses JWT account decoding.
+            val token = Some(value.accessToken)
+            if OpenAiCodexAuth.isProxyManaged(value) then ZIO.succeed(RequestAuth(token, None))
+            else
+              ZIO
+                .fromEither(accountId(value.accessToken).left.map(YallmoError.AuthenticationFailure.apply))
+                .map(account => RequestAuth(token, Some(account)))
+          }
+        }
+      case ChatGPTConnectionConfig.Resolved.Custom(_, bearer) =>
+        ZIO.succeed(ZIO.succeed(RequestAuth(bearer, None)))
+    }
+    auth.map(new OpenAiCodexClient(clean, settings.url, _))
+  }
 
   /** Match exception types, never exception messages (which can include credentials or provider text). */
   private def isTransportTimeout(error: Throwable): Boolean = error match {

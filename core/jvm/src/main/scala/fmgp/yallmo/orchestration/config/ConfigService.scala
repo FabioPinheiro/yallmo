@@ -12,6 +12,9 @@ trait ConfigService {
   /** Whole configuration for construction and validation; ordinary consumers use the focused reads below. */
   def snapshot: UIO[Config]
 
+  /** Captures this source once, preserving any provider settings already resolved at file load. */
+  private[yallmo] def freeze: UIO[ConfigService] = snapshot.map(ConfigService.fixed)
+
   def agents: UIO[Map[AgentId, AgentConfig]] = snapshot.map(_.agents)
 
   def agent(id: AgentId): IO[YallmoError, AgentConfig] =
@@ -27,17 +30,34 @@ trait ConfigService {
         )
     )
 
+  /** Runtime settings only; this read never consults the process environment. */
+  private[yallmo] def providerConnection(id: ProviderId): IO[YallmoError, ProviderConnectionConfig] =
+    provider(id).flatMap(definition => ZIO.fromEither(ProviderConnectionConfig.resolve(definition, Map.empty)))
+
   def users: UIO[Map[UserId, User]] = snapshot.map(_.users)
 
   def browserAudioPort: UIO[Int] = snapshot.map(_.browserAudioPort)
 }
 
 object ConfigService {
-  def fixed(config: Config): ConfigService = new ConfigService {
+
+  /** In-memory configuration for embedded callers. Environment references are resolved only when loading a file. */
+  def fixed(config: Config): ConfigService = prepared(config, Map.empty)
+
+  private[config] def prepared(
+      config: Config,
+      connections: Map[ProviderId, Either[YallmoError, ProviderConnectionConfig]]
+  ): ConfigService = new ConfigService {
     override def snapshot: UIO[Config] = ZIO.succeed(config)
+    override private[yallmo] def freeze: UIO[ConfigService] = ZIO.succeed(this)
+    override private[yallmo] def providerConnection(id: ProviderId): IO[YallmoError, ProviderConnectionConfig] =
+      connections.get(id) match {
+        case Some(connection) => ZIO.fromEither(connection)
+        case None             => super.providerConnection(id)
+      }
   }
 
   /** Loads once through the existing private-file loader; later file edits require application restart. */
   def load(path: Path): IO[YallmoError, ConfigService] =
-    ConfigFile.loadOrInitialize(path).map(fixed)
+    ConfigFile.loadDocumentOrInitialize(path).map(_.configuration)
 }

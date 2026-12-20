@@ -17,12 +17,13 @@ import fmgp.yallmo.tool.scalamode.{
 import fmgp.yallmo.tool.*
 
 import fmgp.yallmo.model.*
-import fmgp.yallmo.model.llm.{AgentTurnRequest, AgentTurnResponse}
+import fmgp.yallmo.model.llm.{AgentTurnRequest, AgentTurnResponse, LlmProvider, ProviderGenerateOptions}
 import fmgp.yallmo.orchestration.*
 import fmgp.yallmo.orchestration.config.{
   AgentCapabilities,
   AgentConfig,
   Config,
+  ConfigDocument,
   FileSystemConfig,
   HasAgentCapabilities,
   OAuthCredentialsConfig,
@@ -86,6 +87,42 @@ final class ServerCompositionSuite extends FunSuite {
         assertEquals(runtime.browserAudioPort, initial.browserAudioPort)
         assertEquals(resolved.id, first)
         assert(!runtime.availability.availableFunctions.contains(SkillsToolDefinition.SearchSkills))
+      }
+    })
+  }
+
+  test("workspace keeps the OAI bearer resolved at config load through lazy provider initialization") {
+    val environmentName = "YALLMO_TEST_OAI_BEARER"
+    val token = "synthetic-configured-bearer"
+    val json = config
+      .copy(providers =
+        Map(
+          provider -> ProviderConfig.OAI("https://localhost/v1", Some(environmentName))
+        )
+      )
+      .toJson
+    run(ZIO.scoped {
+      for {
+        root <- temporaryRoot
+        events <- Ref.make(Vector.empty[String])
+        alive <- Ref.make(false)
+        requests <- Ref.make(0)
+        document <- ZIO.fromEither(ConfigDocument.parse(Path.of("test.json"), json, Map(environmentName -> token)))
+        client = responseClient(requests, expectedBearer = Some(token))
+        runtime <- ServerApplication
+          .workspace(document.configuration, Chunk.empty, None, root, toolServices(events, alive))
+          .provideSomeEnvironment[Scope](_.add(client))
+        loaded <- runtime.catalog.getProvider(provider)
+        before <- requests.get
+        reply <- loaded match {
+          case llm: LlmProvider => llm.inferenceWithText("Hello", ProviderGenerateOptions(), Some("test-model"))
+          case _                => ZIO.dieMessage("Expected OAI provider")
+        }
+        after <- requests.get
+      } yield {
+        assertEquals(before, 0)
+        assertEquals(after, 1)
+        assertEquals(reply, "local answer")
       }
     })
   }
@@ -1073,7 +1110,11 @@ final class ServerCompositionSuite extends FunSuite {
     }
   }
 
-  private def responseClient(requests: Ref[Int], firstReply: Option[String] = None): Client =
+  private def responseClient(
+      requests: Ref[Int],
+      firstReply: Option[String] = None,
+      expectedBearer: Option[String] = None
+  ): Client =
     Client.fromDriver(new ZClient.Driver[Any, Scope, Throwable] {
       override def request(
           version: Version,
@@ -1084,8 +1125,12 @@ final class ServerCompositionSuite extends FunSuite {
           sslConfig: Option[ClientSSLConfig],
           proxy: Option[Proxy]
       )(using Trace): Task[Response] = {
-        val _ = (version, method, url, headers, body, sslConfig, proxy)
+        val _ = (version, method, body, sslConfig, proxy)
         requests.updateAndGet(_ + 1).map { count =>
+          expectedBearer.foreach { token =>
+            assertEquals(url.encode, "https://localhost/v1/chat/completions")
+            assertEquals(headers.get("Authorization"), Some(s"Bearer $token"))
+          }
           Response.text(
             if count == 1 && firstReply.nonEmpty then firstReply.get
             else """{"choices":[{"message":{"role":"assistant","content":"local answer"},"finish_reason":"stop"}]}"""

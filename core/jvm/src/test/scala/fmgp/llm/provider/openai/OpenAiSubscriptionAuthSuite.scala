@@ -3,15 +3,26 @@ package fmgp.yallmo.provider.openai
 import fmgp.yallmo.model.WorkspaceContext
 
 import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
-import fmgp.yallmo.orchestration.config.OAuthCredentialsConfig
+import fmgp.yallmo.orchestration.config.{
+  Config,
+  ConfigDocument,
+  OAuthCredentialsConfig,
+  ProviderConfig,
+  ProviderConnectionConfig,
+  ProviderId
+}
+import fmgp.yallmo.provider.SandboxProviderHttpClient
 import fmgp.yallmo.model.{AgentId, CacheKey, MessagePayload, TurnId, YallmoError}
 import fmgp.yallmo.tool.FunctionGenericOutput
 import fmgp.yallmo.tool.scalamode.{HelloWorldService, ScalamodeTool, ScalamodeService, ScalamodeToolDefinition}
 import fmgp.yallmo.orchestration.{AgentFunction, AgentTool, ExternalFunctionCall, ExternalFunctionResult, ToolWiring}
 import fmgp.yallmo.model.llm.{AgentTurnRequest, LlmStopReason, ProviderGenerateOptions}
 import munit.FunSuite
-import zio.*
+import zio.{Config as _, *}
 import zio.http.*
+import zio.json.*
+
+import java.nio.file.Path
 
 final class OpenAiSubscriptionAuthSuite extends FunSuite {
   private def run[A](effect: Task[A]): A =
@@ -46,6 +57,24 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
         ZIO.fail(new IllegalStateException("Unexpected WebSocket call"))
       }
     })
+
+  private def configuredCodex(
+      definition: ProviderConfig.ChatGPT,
+      environment: Map[String, String],
+      client: Client
+  ): IO[YallmoError, OpenAiCodexClient] = {
+    val id = ProviderId.unsafe("codex")
+    val json = Config(providers = Map(id -> definition)).toJson
+    for {
+      document <- ZIO.fromEither(ConfigDocument.parse(Path.of("config.json"), json, environment))
+      settings <- document.configuration.providerConnection(id).flatMap {
+        case ProviderConnectionConfig.ChatGPT(value) => ZIO.succeed(value)
+        case _                                       => ZIO.dieMessage("Expected Codex settings")
+      }
+      outgoing <- ZIO.fromEither(SandboxProviderHttpClient.configure(client, settings.url.encode, environment))
+      provider <- OpenAiCodexClient.make(settings, outgoing, client)
+    } yield provider
+  }
 
   private final class LoginClock(sleepEffect: Duration => UIO[Unit]) extends Clock {
     export Clock.ClockLive.{currentTime, currentDateTime, instant, javaClock, localDateTime, nanoTime, scheduler}
@@ -433,6 +462,61 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
       } yield text
     }
     assertEquals(result, "Provider reply")
+  }
+
+  test("custom Codex bearer is sent only to its own URL and proxy selection uses that endpoint") {
+    val endpoint = "https://localhost:8443/codex-gateway/infer"
+    val config = ProviderConfig.ChatGPT(
+      endpoint = Some(endpoint),
+      auth = Some(ProviderConfig.ChatGPTAuth.Bearer("GATEWAY_TOKEN"))
+    )
+    val token = "synthetic-gateway-token"
+    // With no proxy URL, this only initializes if proxy selection uses the configured loopback endpoint.
+    val environment = Map("GATEWAY_TOKEN" -> token, "YALLMO_SBX_HTTP_PROXY" -> "true")
+    val client = fakeClient { request =>
+      ZIO.succeed {
+        assertEquals(request.url.encode, endpoint)
+        assertEquals(request.headers.get("Authorization"), Some(s"Bearer $token"))
+        assertEquals(request.headers.get("chatgpt-account-id"), None)
+        Response.text(
+          """data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Gateway reply"}]}]}}""" + "\n\n"
+        )
+      }
+    }
+    val result = run(for {
+      provider <- configuredCodex(config, environment, client)
+      reply <- provider.inferenceWithText("Hello", ProviderGenerateOptions(), Some("model"))
+    } yield reply)
+    assertEquals(result, "Gateway reply")
+  }
+
+  test("Codex does not follow redirects with subscription OAuth, SBX sentinels, or a custom bearer") {
+    val proxyManaged = OAuthCredentialsConfig(OpenAiCodexAuth.ProxyAccessToken, OpenAiCodexAuth.ProxyRefreshToken, 0)
+    val gateway = "https://gateway.example/codex"
+    val configs = List(
+      ProviderConfig.ChatGPT(Some(inferenceCredentials)),
+      ProviderConfig.ChatGPT(Some(proxyManaged)),
+      ProviderConfig.ChatGPT(endpoint = Some(gateway), auth = Some(ProviderConfig.ChatGPTAuth.Bearer("GATEWAY_TOKEN")))
+    )
+    for config <- configs do
+      run {
+        for {
+          seen <- Ref.make(Vector.empty[String])
+          client = fakeClient { request =>
+            seen
+              .update(_ :+ request.url.encode)
+              .as(
+                Response.status(Status.TemporaryRedirect).addHeader("Location", "https://other.example/collect")
+              )
+          }.url(URL.decode("https://inherited.example/wrong").toOption.get)
+          provider <- configuredCodex(config, Map("GATEWAY_TOKEN" -> "synthetic-gateway-token"), client)
+          result <- provider.inferenceWithText("Hello", ProviderGenerateOptions(), Some("model")).either
+          urls <- seen.get
+        } yield {
+          assertEquals(result, Left(YallmoError.HttpFailure("OpenAI Codex returned HTTP 307")))
+          assertEquals(urls, Vector(config.endpoint.getOrElse("https://chatgpt.com/backend-api/codex/responses")))
+        }
+      }
   }
 
   test("native Codex separates optional session cache grouping from exact per-turn request tracing") {
@@ -934,7 +1018,9 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
       for {
         started <- Promise.make[Nothing, Unit]
         interrupted <- Ref.make(false)
-        clock = new LoginClock(duration => ZIO.succeed(assertEquals(duration, 2.minutes)) *> started.await)
+        clock = new LoginClock(duration =>
+          ZIO.succeed(assertEquals(duration, OpenAiCodexClient.RequestTimeout)) *> started.await
+        )
         stalled = (started.succeed(()).unit *> ZIO.never).onInterrupt(interrupted.set(true))
         client = fakeClient(_ =>
           if stage == "send" then stalled

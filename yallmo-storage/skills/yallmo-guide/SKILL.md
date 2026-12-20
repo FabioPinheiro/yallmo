@@ -54,6 +54,9 @@ It's very important to update this documentation / skill when:
 
 ## PLANS
 
+- [Blender kit and visual feedback](kit-blender-plan.md) **(proposed, not implemented)**: headless rendering in Docker SBX with `viewImage` and `viewVideo` for agent review.
+
+
 When create architectural plan for Yallmo.
 
 - The goal Should have Title goal.

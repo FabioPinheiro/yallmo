@@ -1,6 +1,15 @@
 package fmgp.yallmo.server.protocol
 
-import fmgp.yallmo.model.{AgentId, AssistantPhase, BlobId, BlobUploadLimits, Message, MessageId, UserId}
+import fmgp.yallmo.model.{
+  AgentId,
+  AssistantPhase,
+  BlobId,
+  BlobUploadLimits,
+  ClientCapabilities,
+  Message,
+  MessageId,
+  UserId
+}
 import fmgp.yallmo.model.llm.{AudioLanguage, AudioSegmentId, JsonSchema}
 import fmgp.yallmo.orchestration.{
   AgentResult,
@@ -792,6 +801,10 @@ object YallmoProtocol {
     /** The actor authors the prompt; agentId selects the recipient. expectedHead is valid only for Existing. New
       * returns its allocated session even if execution fails. recoveryId opts into bounded user-scoped status lookup,
       * not idempotency or permission to replay. No automatic retries, replay or rollback.
+      *
+      * @param clientCapabilities
+      *   full rendering snapshot for this conversation, not the connection. Send it with the first prompt or a later
+      *   prompt that changes it. Omission does not replace a previous snapshot.
       */
     @jsonNoExtraFields
     final case class Params(
@@ -801,7 +814,8 @@ object YallmoProtocol {
         actingAgentId: AgentId,
         expectedHead: Option[MessageId] = None,
         resetContinuation: Boolean = false,
-        recoveryId: Option[String] = None
+        recoveryId: Option[String] = None,
+        clientCapabilities: Option[ClientCapabilities] = None
     ) derives JsonCodec
     type Result = TurnOutcome
 

@@ -30,8 +30,9 @@ object GenerationContext {
   //   def fromMessage(message: SessionSnapshot): Segment = ???
   // }
 
-  /** A phase describes text, not the end of a task. Both phased and older answers must be the last non-reasoning
-    * segment before the next prompt or head. Full tool identities are checked separately against stored payloads.
+  /** A phase describes text, not the end of a task. Both phased and older answers must be the last response segment
+    * before the next prompt or head. Developer guidance can precede the next prompt without hiding the previous answer.
+    * Full tool identities are checked separately against stored payloads.
     */
   def regeneratableAnswers(history: Iterator[Segment]): Set[MessageId] = {
     val answers = Set.newBuilder[MessageId]
@@ -41,21 +42,25 @@ object GenerationContext {
     while history.hasNext do {
       val item = history.next()
       def nonblank = item.content.forall(_.trim.nonEmpty)
-      item.role match {
-        case "user" =>
+      MessageRole.fromWireName(item.role) match {
+        case Some(MessageRole.User) =>
           if pendingCalls != 0 then return answers.result()
           candidate.foreach(answers += _)
           candidate = None
           validPrompt = !item.hasBlobs && nonblank
-        case "assistant" =>
+        case Some(MessageRole.Assistant) =>
           candidate = Option.when(
             validPrompt && pendingCalls == 0 && nonblank && !item.phase.contains(AssistantPhase.Commentary)
           )(item.id)
-        case "reasoning" | "workspace_changed" => ()
-        case "tool_call"                       =>
+        case Some(MessageRole.Reasoning) | Some(MessageRole.Workspace) => ()
+        case Some(MessageRole.Developer)                               =>
+          // Header-only callers cannot see the rendering snapshot. Keep the candidate until the next prompt,
+          // but never let developer guidance itself extend the task or establish a new one.
+          validPrompt = false
+        case Some(MessageRole.ToolCall) =>
           candidate = None
           pendingCalls += 1
-        case "tool_result" =>
+        case Some(MessageRole.ToolResult) =>
           if pendingCalls == 0 then return answers.result()
           candidate = None
           pendingCalls -= 1
@@ -64,14 +69,14 @@ object GenerationContext {
           validPrompt = false
       }
     }
-    candidate.foreach(answers += _)
+    if validPrompt then candidate.foreach(answers += _)
     answers.result()
   }
 
   /** Selects the unfinished task at the session's current saved head. No caller-supplied head is required. */
   def continueFrom(session: Session): Either[YallmoError, GenerationContext] = {
     val messages = session.messages
-    val visible = messages.filter(message => !message.payload.isInstanceOf[MessagePayload.WorkspaceChanged])
+    val visible = messages.filter(message => !message.payload.isInstanceOf[MessagePayload.Workspace])
     for {
       _ <- validateAncestry(messages)
       context <- visible.lastOption.map(_.payload) match {
@@ -84,7 +89,7 @@ object GenerationContext {
                 message.payload match {
                   case MessagePayload.Assistant(_, phase) => !phase.contains(AssistantPhase.FinalAnswer)
                   case _: MessagePayload.Reasoning | _: MessagePayload.ToolCall | _: MessagePayload.ToolOutput |
-                      _: MessagePayload.WorkspaceChanged =>
+                      _: MessagePayload.Workspace =>
                     true
                   case _ => false
                 }
@@ -106,9 +111,10 @@ object GenerationContext {
     val segments = messages.iterator.map { message =>
       val payload = message.payload
       payload match {
-        case MessagePayload.User(text)             => Segment(message.id, payload.role, None, Some(text), false)
-        case MessagePayload.Assistant(text, phase) => Segment(message.id, payload.role, phase, Some(text), false)
-        case _ => Segment(message.id, payload.role, None, None, payload.blobIds.nonEmpty)
+        case MessagePayload.User(text) => Segment(message.id, payload.role.wireName, None, Some(text), false)
+        case MessagePayload.Assistant(text, phase) =>
+          Segment(message.id, payload.role.wireName, phase, Some(text), false)
+        case _ => Segment(message.id, payload.role.wireName, None, None, payload.blobIds.nonEmpty)
       }
     }
     for {
@@ -135,7 +141,7 @@ object GenerationContext {
     )
 
   private def latestPrompt(messages: Seq[Message]): Either[YallmoError, GenerationContext] =
-    messages.reverseIterator.find(_.payload.role == "user") match {
+    messages.reverseIterator.find(_.payload.role == MessageRole.User) match {
       case Some(Message(id, MessageData(_, _, _, MessagePayload.User(text)), _)) if text.trim.nonEmpty =>
         Right(GenerationContext(id, AgentTask(text)))
       case _ => Left(YallmoError.InvalidMessage("No nonblank user task in this history"))
@@ -162,7 +168,8 @@ private[orchestration] object ToolExchanges {
                 output.validate.isLeft
               then invalid
               else Right((calls, outputs + output.callId))
-            case payload if requireTaskBoundaries && payload.role == "user" && calls.size != outputs.size => invalid
+            case payload if requireTaskBoundaries && payload.role == MessageRole.User && calls.size != outputs.size =>
+              invalid
             case _ => Right((calls, outputs))
           }
         }

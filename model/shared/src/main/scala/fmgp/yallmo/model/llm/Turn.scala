@@ -44,10 +44,12 @@ final case class AgentTurnRequest(
     turnId: TurnId = TurnId.fresh
 ) {
 
-  /** Pure final-input projection. Raw input stays catalog-free, so filtering/validation never duplicates guidance. */
+  /** Pure final-input projection, including for requests rebuilt from raw managed history. */
   def modelInput: Seq[MessagePayload] = {
     val catalog = SkillsToolDefinition.renderCatalog(skills, tools)
-    val visible = input.filterNot(_.isInstanceOf[MessagePayload.WorkspaceChanged])
+    val visible = MessagePayload.Directive
+      .withLatestRendering(input)
+      .filterNot(_.isInstanceOf[MessagePayload.Workspace])
     visible.lastOption match {
       case Some(MessagePayload.Instructions(text)) if catalog.nonEmpty =>
         visible.dropRight(1) :+ MessagePayload.Instructions(s"$text\n\n$catalog")

@@ -1,6 +1,7 @@
 package fmgp.yallmo.orchestration
 
 import fmgp.yallmo.model.*
+import fmgp.yallmo.model.MessagePayload.Directive
 import fmgp.yallmo.tool.scalamode.execution.ScalaExecutor
 import fmgp.yallmo.model.llm.{AgentTurnRequest, AgentTurnResponse}
 import fmgp.yallmo.orchestration.storage.{StorageFS, StorageEvents, StorageInMemory, StoreageUtils}
@@ -37,7 +38,7 @@ final class OrchestratorLive[-R] private[orchestration] (
     getAgent(id).flatMap(
       _.turn(
         request.copy(
-          input = request.input.filterNot(_.isInstanceOf[MessagePayload.WorkspaceChanged]),
+          input = request.input.filterNot(_.isInstanceOf[MessagePayload.Workspace]),
           readBlob = id => readBlob(id)
         )
       )
@@ -47,24 +48,38 @@ final class OrchestratorLive[-R] private[orchestration] (
       id: SessionId,
       userId: AgentId,
       task: AgentTask,
-      execution: AgentExecution[R1]
+      execution: AgentExecution[R1],
+      clientCapabilities: Option[ClientCapabilities] = None
   ): ZIO[R1, SessionSubmitFailure, SessionTurn] =
     ZIO.suspendSucceed {
       val origin = EventOrigin(id, Some(java.util.UUID.randomUUID().toString))
       events.executionOrigin.locally(Some(origin))(
         for {
-          // Await prompt persistence before execution; Storage owns interruption safety for its critical writes.
-          accepted <- (for {
+          // Await the whole acceptance batch before execution; Storage owns interruption safety for its writes.
+          acceptedBatch <- (for {
             _ <- getAgent(execution.agentId)
             _ <- addSessionAgent(id, userId)
-            session <- append(id, userId, Chunk(MessagePayload.User(task.prompt)))
-          } yield session).mapError(SessionSubmitFailure(_, None))
+            _ <- catalog.validateAuthor(userId)
+            batch <- appendToLatestSession(
+              id,
+              userId,
+              ancestry => {
+                val rendering = clientCapabilities
+                  .filterNot(snapshot =>
+                    Directive.latestClientCapabilities(ancestry.reverseIterator.map(_.payload)).contains(snapshot)
+                  )
+                  .map(Directive.fromClientCapabilities)
+                Chunk.fromIterable(rendering) :+ MessagePayload.User(task.prompt)
+              }
+            ).mapError(YallmoError.StorageFailed.apply)
+          } yield batch).mapError(SessionSubmitFailure(_, None))
+          (accepted, inputs) = acceptedBatch
           submitted <- managedSubmit(accepted.messages, Some(accepted), task, execution)
             .mapError(failure => SessionSubmitFailure(failure.error, failure.session))
         } yield SessionTurn(
           submitted.session.getOrElse(accepted),
           submitted.result,
-          Chunk(MessagePayload.User(task.prompt)) ++ submitted.appended.map(_.payload)
+          inputs ++ submitted.appended.map(_.payload)
         )
       )
     }
@@ -513,17 +528,13 @@ final class OrchestratorLive[-R] private[orchestration] (
       _ <- ZIO
         .fail(YallmoError.InvalidMessage("Message id does not match data"))
         .unless(input.id == MessageId.from(input.data))
-      _ <- ZIO
-        .fail(YallmoError.InvalidMessage("Workspace changes are runner-owned"))
-        .when(input.payload.isInstanceOf[MessagePayload.WorkspaceChanged])
+      _ <- AgentRunner.validateExternalPayload(input.payload)
       _ <- catalog.getAgent(execution.agentId, scalamodeOverride)
       // Incoming content is not authority to manufacture an inference record. Storage replay keeps trusted originals.
       accepted <- persistMessage(input.copy(inference = None))
       _ <- ZIO.foreachDiscard(accepted.payload.blobIds.distinct)(id => readBlob(id, BlobUploadLimits.AwaitTimeout))
       output <- execution.invoke(accepted.payload)
-      _ <- ZIO
-        .fail(YallmoError.InvalidMessage("Workspace changes are runner-owned"))
-        .when(output.payload.isInstanceOf[MessagePayload.WorkspaceChanged])
+      _ <- AgentRunner.validateExternalPayload(output.payload)
       timestamp <- Clock.instant
       response <- persistMessage(
         Message(
@@ -576,32 +587,30 @@ final class OrchestratorLive[-R] private[orchestration] (
       agentId: AgentId,
       messages: Seq[MessagePayload]
   ): IO[YallmoError, Session] =
-    ZIO
-      .fail(YallmoError.InvalidMessage("Workspace changes are runner-owned"))
-      .when(messages.exists(_.isInstanceOf[MessagePayload.WorkspaceChanged])) *>
+    ZIO.foreachDiscard(messages)(AgentRunner.validateExternalPayload) *>
       catalog.validateAuthor(agentId) *>
       (if messages.isEmpty then ZIO.fail(YallmoError.EmptyAppend(id))
-       else appendToLatestSession(id, agentId, messages)).mapError(YallmoError.StorageFailed.apply)
+       else appendToLatestSession(id, agentId, _ => messages).map(_._1)).mapError(YallmoError.StorageFailed.apply)
 
   private def appendToLatestSession(
       id: SessionId,
       agentId: AgentId,
-      payloads: Seq[MessagePayload]
-  ): IO[YallmoError, Session] =
+      selectPayloads: Seq[Message] => Seq[MessagePayload]
+  ): IO[YallmoError, (Session, Chunk[MessagePayload])] =
     (for {
       session <- storage.loadSession(id)
       _ <- ZIO.fail(YallmoError.AgentNotInSession(id, agentId)).unless(session.agentIds.contains(agentId))
       expectedHead = session.messages.lastOption.map(_.id)
-      messages <- ZIO.foldLeft(payloads)(Chunk.empty[Message]) { (batch, payload) =>
+      messages <- ZIO.foldLeft(selectPayloads(session.messages))(Chunk.empty[Message]) { (batch, payload) =>
         Clock.instant.map { timestamp =>
           val parent = batch.lastOption.map(_.id).orElse(expectedHead)
           batch :+ Message(MessageData(agentId, parent, timestamp, payload))
         }
       }
       saved <- storage.putMessagesAndUpdateSession(id, expectedHead, messages)
-    } yield saved).catchSome {
-      // Only this pre-write rejection is safe to retry. Rebuild timestamps/parents from the latest snapshot.
-      case _: YallmoError.SessionHeadConflict => ZIO.yieldNow *> appendToLatestSession(id, agentId, payloads)
+    } yield (saved, messages.map(_.payload))).catchSome {
+      // Only this pre-write rejection is safe to retry. Reselect payloads and rebuild IDs from the latest ancestry.
+      case _: YallmoError.SessionHeadConflict => ZIO.yieldNow *> appendToLatestSession(id, agentId, selectPayloads)
     }
 
   override def readBlob(blobId: BlobId, awaitTimeout: Duration = Duration.Zero): IO[YallmoError, Blob] =

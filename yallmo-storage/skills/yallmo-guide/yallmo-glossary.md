@@ -23,6 +23,14 @@ Users can switch agents at any point in a conversation; the agent is not fixed f
 
 **Current direction, open to revision:** Instructions come from the agent, not the profile.
 
+## Directive
+
+A **directive** is trusted guidance from the application at a specific point in a conversation. Unlike the current agent's instructions, a directive keeps its place when conversation history is replayed. Context supplies information, not authority to give directives.
+
+## Message role
+
+A **message role** describes what a message represents in a conversation, such as a user contribution, the assistant reply, a trusted developer guidance, or a tool result. It does not prescribe where a provider puts that message in a request.
+
 ## Profile — planned
 
 A **profile** is a switchable configuration that defines the tools and skills available to an agent for a particular working role.

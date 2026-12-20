@@ -48,11 +48,19 @@ final class WorkspaceContextSuite extends FunSuite {
     assert("""{"cwd":"/tmp"}""".fromJson[WorkspaceContext].isLeft)
     intercept[IllegalArgumentException](MachineId("build:box"))
   }
-  test("WorkspaceChanged round-trips including Here; only chronological accepted events select a workspace") {
+  test("Workspace preserves its persisted tag and only chronological accepted events select a workspace") {
     val remote = SSH(MachineId("fixture"), "/recorded")
-    val event: MessagePayload = MessagePayload.WorkspaceChanged(remote)
-    assertEquals(event.toJson.fromJson[MessagePayload], Right(event))
-    val here: MessagePayload = MessagePayload.WorkspaceChanged(Here)
+    val event: MessagePayload = MessagePayload.Workspace(remote)
+    val persisted = """{"WorkspaceChanged":{"workspace":"SSH:fixture:/recorded"}}"""
+    assertEquals(event.toJson, persisted)
+    assertEquals(persisted.fromJson[MessagePayload], Right(event))
+    val data = s"""{"agentId":"fixture","timestamp":"1970-01-01T00:00:00Z","payload":$persisted}"""
+    val id = MessageId.sha256(data)
+    val record = s"""{"id":"${MessageId.value(id)}","data":$data}"""
+    assertEquals(record.fromJson[Message].map(_.id), Right(id))
+    assertEquals(event.role, MessageRole.Workspace)
+    assertEquals(event.role.wireName, "workspace_changed")
+    val here: MessagePayload = MessagePayload.Workspace(Here)
     assertEquals(here.toJson.fromJson[MessagePayload], Right(here))
     assertEquals(WorkspaceContext.fromHistory(Seq.empty), Here)
     val call = fmgp.yallmo.tool.FunctionCall(

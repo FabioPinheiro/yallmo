@@ -2,7 +2,7 @@ package fmgp.yallmo.model
 
 import fmgp.yallmo.model.llm.ProviderContinuation
 import zio.Chunk
-import zio.json.{DeriveJsonCodec, EncoderOps, JsonCodec, JsonDecoder, JsonEncoder}
+import zio.json.{DeriveJsonCodec, EncoderOps, JsonCodec, JsonDecoder, JsonEncoder, jsonHint}
 import zio.json.ast.Json
 
 import java.time.Instant
@@ -98,7 +98,7 @@ object Message {
   def apply(data: MessageData): Message =
     new Message(MessageId.from(data), data)
 
-  export MessagePayload.{Assistant, Context, Instructions, RagResult, Reasoning, ToolCall, ToolOutput, User}
+  export MessagePayload.{Assistant, Context, Directive, Instructions, RagResult, Reasoning, ToolCall, ToolOutput, User}
 }
 
 /** Optional provider-supplied purpose of an assistant segment, independent of turn completion. */
@@ -109,7 +109,9 @@ enum AssistantPhase derives JsonCodec {
 
 /** Ordered, provider-neutral context exchanged with a language model. */
 sealed trait MessagePayload derives JsonCodec {
-  def role: String
+
+  /** Provider-neutral role; the transcript label and provider placement are separate. */
+  def role: MessageRole
   def contentStr: String
 
   /** Binary content is referenced, never embedded in a message. */
@@ -130,19 +132,13 @@ object AudioFormat {
 
 object MessagePayload {
 
-  /** Trusted selection metadata. Persisted in ancestry, never sent to a model or accepted as external input. */
-  final case class WorkspaceChanged(workspace: WorkspaceContext) extends MessagePayload derives JsonCodec {
-    override def role: String = "workspace_changed"
-    override def contentStr: String = ""
-  }
-
   /** Audio content stored separately from the immutable message. */
   final case class AudioAttachment(
       blobId: BlobId,
       format: AudioFormat,
       description: Option[String] = None
   ) extends MessagePayload derives JsonCodec {
-    override def role: String = "user"
+    override def role: MessageRole = MessageRole.User
     override def blobIds: Chunk[BlobId] = Chunk(blobId)
     override def contentStr: String =
       s"AudioAttachment(blobId=${blobId.value}, format=${format.wireName}${description.fold("")(value =>
@@ -152,52 +148,116 @@ object MessagePayload {
   }
 
   final case class User(text: String) extends MessagePayload derives JsonCodec {
-    override def role: String = "user"
+    override def role: MessageRole = MessageRole.User
     override def contentStr: String = text
   }
 
   final case class Assistant(text: String, phase: Option[AssistantPhase] = None) extends MessagePayload
       derives JsonCodec {
-    override def role: String = "assistant"
+    override def role: MessageRole = MessageRole.Assistant
     override def contentStr: String = text
   }
 
   final case class Context(label: String, text: String) extends MessagePayload derives JsonCodec {
-    override def role: String = "context"
+    override def role: MessageRole = MessageRole.Context
+    // FIXME (untrusted vs trusted source data)
+    // - untrusted -> is user role
+    // - ??? -> assistant relo -> we need to review
+    // - very trusted system context -> is developer role
+
     override def contentStr: String = s"$label:\n$text"
   }
 
   /** Legacy retrieval payload retained so persisted conversations remain readable; no runner action produces it. */
-  final case class RagResult(retrieverKey: String, documents: Chunk[RagDocument]) extends MessagePayload
-      derives JsonCodec {
-    override def role: String = "context"
+  final case class RagResult @deprecated(
+    "Use MessagePayload.Context(label, text) for new retrieval results.",
+    "2.0.0"
+  ) (
+      retrieverKey: String,
+      documents: Chunk[RagDocument]
+  ) extends MessagePayload derives JsonCodec {
+    override def role: MessageRole = MessageRole.Context
     override def contentStr: String =
       documents
         .map(document => s"source=${document.source}\n${document.text}")
         .mkString(s"RAG result from $retrieverKey:\n", "\n\n", "")
   }
 
+  object RagResult {
+    @deprecated("Use MessagePayload.Context(label, text) for new retrieval results.", "2.0.0")
+    def apply(retrieverKey: String, documents: Chunk[RagDocument]): RagResult = new RagResult(retrieverKey, documents)
+  }
+
   final case class Reasoning(summary: Option[String], continuation: ProviderContinuation) extends MessagePayload
       derives JsonCodec {
-    override def role: String = "reasoning"
+    override def role: MessageRole = MessageRole.Reasoning
     override def contentStr: String = summary.getOrElse("")
   }
 
   /** A tool invocation recorded before execution, including host-assigned IDs for non-native calls. */
   final case class ToolCall(call: FunctionCall) extends MessagePayload derives JsonCodec {
-    override def role: String = "tool_call"
+    override def role: MessageRole = MessageRole.ToolCall
     override def contentStr: String = call.argumentsJson
   }
 
   /** A trusted result (including failures) linked to its recorded request by call ID. */
   final case class ToolOutput(output: FunctionCallOutput) extends MessagePayload derives JsonCodec {
-    override def role: String = "tool_result"
+    override def role: MessageRole = MessageRole.ToolResult
     override def contentStr: String = output.output
+  }
+
+  /** Trusted application guidance, distinct from the current agent's instructions. Only rendering guidance carries a
+    * `clientCapabilities` snapshot; general directives keep their text-only persisted form.
+    */
+  final case class Directive(text: String, clientCapabilities: Option[ClientCapabilities] = None) extends MessagePayload
+      derives JsonCodec {
+    override def role: MessageRole = MessageRole.Developer
+    override def contentStr: String = text
+  }
+
+  object Directive {
+
+    /** The text extractor also applies to directives carrying structured rendering guidance. */
+    def unapply(directive: Directive): Some[String] = Some(directive.text)
+
+    /** Format replies for this conversation without changing the agent's tool permissions. */
+    def fromClientCapabilities(capabilities: ClientCapabilities): Directive = {
+      val formats = "Text" +: capabilities.renderingFormats.toVector.sorted
+      val snippets = ClientCapabilities.plainTextSnippetKinds.toVector.sorted.mkString(", ")
+      Directive(
+        s"Use only these rendering formats for replies in this conversation: ${formats.mkString("; ")}. " +
+          s"Plain text may include these snippet types: $snippets.",
+        Some(capabilities)
+      )
+    }
+
+    def latestClientCapabilities(newestFirst: Iterator[MessagePayload]): Option[ClientCapabilities] =
+      newestFirst.collect { case directive: Directive => directive.clientCapabilities }.flatten.nextOption()
+
+    /** Project rendering guidance without moving it or dropping unrelated directives. */
+    def withLatestRendering(ancestry: Seq[MessagePayload]): Seq[MessagePayload] = {
+      val latest = ancestry.lastIndexWhere(isRendering)
+      if latest < 0 then ancestry
+      else
+        ancestry.zipWithIndex.collect { case (payload, index) if index == latest || !isRendering(payload) => payload }
+    }
+
+    private def isRendering(payload: MessagePayload): Boolean = payload match {
+      case directive: Directive => directive.clientCapabilities.nonEmpty
+      case _                    => false
+    }
+  }
+
+  /** Trusted selection metadata. Persisted in ancestry, never sent to a model or accepted as external input. */
+  @jsonHint("WorkspaceChanged") // Preserve the serialized tag and existing message IDs.
+  final case class Workspace(workspace: WorkspaceContext) extends MessagePayload derives JsonCodec {
+    override def role: MessageRole = MessageRole.Workspace
+    override def contentStr: String = workspace.toString
   }
 
   /** The immutable system instruction for this request; it must be the final input item. */
   final case class Instructions(text: String) extends MessagePayload derives JsonCodec {
-    override def role: String = "system"
+    override def role: MessageRole = MessageRole.System
     override def contentStr: String = text
   }
 }

@@ -23,6 +23,107 @@ final class ManagedHistorySubmitSuite extends FunSuite {
   private val failure = YallmoError.InvalidConfig("injected storage failure")
 
   for backend <- List("memory", "filesystem") do {
+    test(s"$backend: managed inference sees newest rendering guidance without changing accepted history") {
+      withStorage(backend) { storage =>
+        val firstSnapshot = ClientCapabilities(true, false, false, false, false, false, false)
+        val nextSnapshot = firstSnapshot.copy(latex = true)
+        val oldDirective = MessagePayload.Directive.fromClientCapabilities(firstSnapshot)
+        val newDirective = MessagePayload.Directive.fromClientCapabilities(nextSnapshot)
+        val general = MessagePayload.Directive("Unrelated guidance")
+        val prompt = Message.User("next task")
+        for {
+          orchestrator <- make(storage)
+          seed <- persistChain(storage, Seq(oldDirective, Message.User("old task"), Message.Assistant("done"), general))
+          _ <- orchestrator.moveSessionHead(sessionId, None, seed.last.id)
+          adviser = new SOMProvider {
+            protected def evaluateRequestJson(json: String) = ZIO.dieMessage("No history decision was requested")
+          }
+          program = new AgentInstance[Any] {
+            val id = agentId
+            def next(task: AgentTask, context: StaticContext[Any], current: RunContext) =
+              ZIO.dieMessage("Use managed execution")
+            override def nextManaged(
+                task: AgentTask,
+                context: StaticContext[Any],
+                current: RunContext,
+                history: ManagedHistory
+            ) = for {
+              accepted <- history.initialMessages
+              persisted <- storage.loadSession(sessionId)
+              refreshed <- SystemOneHistoryDecision("fixture")
+                .prepare(history, current)(_ => None)
+                .provide(ZLayer.succeed(adviser: SOMProvider))
+            } yield {
+              assertEquals(accepted, Chunk.fromIterable(persisted.messages))
+              assertEquals(accepted.map(_.payload), seed.map(_.payload) ++ Chunk(newDirective, prompt))
+              assertEquals(current.messages, accepted.map(_.payload).filterNot(_ == oldDirective))
+              assertEquals(refreshed, current)
+              finalTurn
+            }
+          }
+          result <- orchestrator.submit(
+            sessionId,
+            userId,
+            AgentTask(prompt.text),
+            new AgentRunner[Any](Map.empty).execution(program, context),
+            Some(nextSnapshot)
+          )
+          rejected <- orchestrator.append(sessionId, userId, Chunk(oldDirective)).either
+        } yield {
+          assertEquals(result.newMessages, Chunk(newDirective, prompt, Message.Assistant("done")))
+          assertEquals(result.session.messages.take(seed.size), seed)
+          assert(rejected.isLeft)
+        }
+      }
+    }
+
+    test(s"$backend: prompt acceptance compares the rendering snapshot again after a head conflict") {
+      withStorage(backend) { storage =>
+        val snapshot = ClientCapabilities(true, false, false, false, false, false, false)
+        val directive = MessagePayload.Directive.fromClientCapabilities(snapshot)
+        val prompt = Message.User("next task")
+        val concurrent = Message.User("competing task")
+        for {
+          attempts <- Ref.make(Chunk.empty[Seq[MessagePayload]])
+          probe = new StorageProbe(storage) {
+            override def putMessagesAndUpdateSession(id: SessionId, head: Option[MessageId], messages: Seq[Message]) =
+              for {
+                _ <- attempts.update(_ :+ messages.map(_.payload))
+                // Publish a competing acceptance after the caller selected its batch, before the storage CAS.
+                _ <- ZIO.when(head.isEmpty) {
+                  val guidance = Message(MessageData(userId, None, java.time.Instant.EPOCH, directive))
+                  val user = Message(MessageData(userId, Some(guidance.id), java.time.Instant.EPOCH, concurrent))
+                  storage.putMessagesAndUpdateSession(id, None, Chunk(guidance, user))
+                }
+                saved <- super.putMessagesAndUpdateSession(id, head, messages)
+              } yield saved
+          }
+          orchestrator <- make(probe)
+          program = new AgentInstance[Any] {
+            val id = agentId
+            def next(task: AgentTask, context: StaticContext[Any], current: RunContext) = ZIO.succeed(finalTurn)
+          }
+          result <- orchestrator.submit(
+            sessionId,
+            userId,
+            AgentTask(prompt.text),
+            new AgentRunner[Any](Map.empty).execution(program, context),
+            Some(snapshot)
+          )
+          batches <- attempts.get
+          all <- storage.listMessages
+        } yield {
+          assertEquals(batches, Chunk(Seq(directive, prompt), Seq(prompt)))
+          assertEquals(result.newMessages, Chunk(prompt, Message.Assistant("done")))
+          assertEquals(
+            result.session.messages.map(_.payload),
+            Chunk(directive, concurrent, prompt, Message.Assistant("done"))
+          )
+          assertEquals(all.map(_.id).toSet, result.session.messages.map(_.id).toSet)
+        }
+      }
+    }
+
     for stale <- List(false, true) do
       test(s"$backend: workspace result/event persist together; stale=$stale never redirects accepted ancestry") {
         withStorage(backend) { storage =>
@@ -79,12 +180,12 @@ final class ManagedHistorySubmitSuite extends FunSuite {
               WorkspaceContext.fromHistory(accepted.messages.map(_.payload)),
               if stale then WorkspaceContext.Here else selected
             )
-            val event = inventory.find(_.payload == MessagePayload.WorkspaceChanged(selected)).get
+            val event = inventory.find(_.payload == MessagePayload.Workspace(selected)).get
             val output = inventory.find(message => event.parentId.contains(message.id)).get
             assert(output.payload.isInstanceOf[MessagePayload.ToolOutput])
             assertEquals(
               output.parentId.flatMap(parent => inventory.find(_.id == parent)).map(_.payload.role),
-              Some("tool_call")
+              Some(MessageRole.ToolCall)
             )
             assertEquals(accepted.messages.exists(_.id == event.id), !stale)
             assertEquals(event.id, MessageId.from(event.data))

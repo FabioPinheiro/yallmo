@@ -5,8 +5,9 @@ description: "Yallmo's self-knowledge and architecture guide. Use when explainin
 
 # Yallmo glossary
 
-See [Yallmo Glossary](yallmo-guide.md):
+See [Yallmo Glossary](yallmo-glossary.md):
 - Agent
+- Directive
 - Profile
 - Tool
 - Function
@@ -22,6 +23,7 @@ It's very important to update this documentation / skill when:
 
 ## Context management
 
+- [Messages and OpenAI request mappings](messages.md): all Yallmo payloads, transcript roles, and how Chat Completions and Codex Responses handle each one.
 - [Context Flow Patterns](context-flow-patterns.md): ways to control what reaches the model and when.
 - [Context optimization heuristics](context-optimization-heuristics.md) **(proposed, not implemented)**: limiting growth, compacting context, and deciding when changing the available skills is worth a prompt-cache miss.
 - [Lifetimes](lifetimes.md): application-owned resources, persisted accepted conversation ancestry, and recorded per-invocation destinations.

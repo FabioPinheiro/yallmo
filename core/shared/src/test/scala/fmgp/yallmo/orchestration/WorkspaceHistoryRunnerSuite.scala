@@ -109,7 +109,7 @@ final class WorkspaceHistoryRunnerSuite extends ZSuite {
         destinations <- Ref.make(Vector.empty[WorkspaceContext])
         controls <- Ref.make(0)
         requests <- Ref.make(Vector.empty[AgentTurnRequest])
-        h <- history(MessagePayload.WorkspaceChanged(before), MessagePayload.User("task"))
+        h <- history(MessagePayload.Workspace(before), MessagePayload.User("task"))
         routed = project(destinations)
         host = new AgentFunction[RunContext] {
           val definition = FunctionToolDefinition(hostKey, "host probe")
@@ -157,14 +157,13 @@ final class WorkspaceHistoryRunnerSuite extends ZSuite {
         val selected = if outcome == "success" then after else before
         assertEquals(dispatched, Vector(before, selected))
         assertEquals(controlCount, if outcome == "denied" then 0 else 1)
-        assert(seen.forall(_.input.forall(!_.isInstanceOf[MessagePayload.WorkspaceChanged])))
+        assert(seen.forall(_.input.forall(!_.isInstanceOf[MessagePayload.Workspace])))
         val payloads = result.runContext.messages
-        val events = payloads.collect { case event: MessagePayload.WorkspaceChanged => event }
+        val events = payloads.collect { case event: MessagePayload.Workspace => event }
         assertEquals(
           events,
-          if outcome == "success" then
-            Seq(MessagePayload.WorkspaceChanged(before), MessagePayload.WorkspaceChanged(after))
-          else Seq(MessagePayload.WorkspaceChanged(before))
+          if outcome == "success" then Seq(MessagePayload.Workspace(before), MessagePayload.Workspace(after))
+          else Seq(MessagePayload.Workspace(before))
         )
         val recorded = payloads.collect { case MessagePayload.ToolCall(call) => call }
         assertEquals(
@@ -186,7 +185,7 @@ final class WorkspaceHistoryRunnerSuite extends ZSuite {
           .find(_.exists { case MessagePayload.ToolOutput(output) => output.callId.value == "change"; case _ => false })
           .get
         assertEquals(changeBatch.size, if outcome == "success" then 2 else 1)
-        if outcome == "success" then assertEquals(changeBatch.last, MessagePayload.WorkspaceChanged(after))
+        if outcome == "success" then assertEquals(changeBatch.last, MessagePayload.Workspace(after))
       }
     }
 
@@ -195,9 +194,9 @@ final class WorkspaceHistoryRunnerSuite extends ZSuite {
       for {
         seen <- Ref.make(Vector.empty[WorkspaceContext])
         h <- history(
-          MessagePayload.WorkspaceChanged(before),
+          MessagePayload.Workspace(before),
           MessagePayload.User("task"),
-          MessagePayload.WorkspaceChanged(after)
+          MessagePayload.Workspace(after)
         )
         routed = project(seen)
         program = new AgentInstance[Any] {
@@ -271,7 +270,7 @@ final class WorkspaceHistoryRunnerSuite extends ZSuite {
         bindAccepted = (agent, workspace) =>
           selected.update(_ :+ workspace).as(agent.bindFunctions(identity, Some(workspace.toString)))
       )
-      first <- history(MessagePayload.WorkspaceChanged(after), MessagePayload.User("branch"))
+      first <- history(MessagePayload.Workspace(after), MessagePayload.User("branch"))
       legacy <- history(MessagePayload.User("legacy"))
       _ <- execution.run(AgentTask("branch"), first, None)
       _ <- execution.run(AgentTask("legacy"), legacy, None)
@@ -280,7 +279,7 @@ final class WorkspaceHistoryRunnerSuite extends ZSuite {
   }
   testZ("decision rendering and provider-free adapters never receive workspace metadata") {
     val plain = RunContext(Seq(MessagePayload.User("task")), executionId = None)
-    val hidden = plain.append(MessagePayload.WorkspaceChanged(after))
+    val hidden = plain.append(MessagePayload.Workspace(after))
     for {
       rendered <- LlmDecisionAgent.renderTask(AgentTask("task"), StaticContext[Any]("system"), hidden)
       expected <- LlmDecisionAgent.renderTask(AgentTask("task"), StaticContext[Any]("system"), plain)
@@ -301,7 +300,7 @@ final class WorkspaceHistoryRunnerSuite extends ZSuite {
 
   for forgedThrough <- List("agent-output", "managed-append", "invocation") do
     testZ(s"$forgedThrough cannot manufacture a workspace event") {
-      val forged = MessagePayload.WorkspaceChanged(after)
+      val forged = MessagePayload.Workspace(after)
       for {
         h <- history(MessagePayload.User("task"))
         program = new AgentInstance[Any] {

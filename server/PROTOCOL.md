@@ -410,7 +410,7 @@ watch, or persistence-format migration. Direct external-process writes are outsi
 | `branches.submit` | `{parentId: MessageId, agentId: AgentId, task: {prompt: String}, actingAgentId: AgentId}` (strict fields) | `BranchOutcome` (one terminal response, no session) |
 | `turn.recover` | `{recoveryId: String}` (canonical lowercase UUID) | `{status: "running" | "succeeded" | "failed" | "unknown", sessionId?: SessionId}` |
 | `turn.generate` | `{source: SessionId, mode: GenerationMode, expectedHead: MessageId, agentId: AgentId, actingAgentId: AgentId, recoveryId?: String}` | `GenerationOutcome` (one terminal response) |
-| `turn.submit` | `{target: SubmitTarget, agentId: AgentId, task: AgentTask, actingAgentId: AgentId, expectedHead?: MessageId, resetContinuation: Boolean = false, recoveryId?: String}` | `TurnOutcome` (one terminal response) |
+| `turn.submit` | `{target: SubmitTarget, agentId: AgentId, task: AgentTask, actingAgentId: AgentId, expectedHead?: MessageId, resetContinuation: Boolean = false, recoveryId?: String, clientCapabilities?: ClientCapabilities}` | `TurnOutcome` (one terminal response) |
 
 Existing domain types/codecs are reused. IDs encode as strings: safe path-segment `SessionId`, `sha256:` plus
 64 lowercase hex characters for `MessageId`, canonical lowercase UUID for `BlobId`. Timestamps use ISO-8601 `Instant`.
@@ -420,6 +420,14 @@ Collections encode as arrays. Protocol-local codecs do not alter storage formats
 - `SessionSummary = {id: SessionId, messageCount: Long, agentIds: [AgentId], meta?: SessionMetadata, info?: SessionInfo}`. Inventory includes the same optional metadata and description as session snapshots; legacy records may omit them.
 - `SubmitTarget = {kind: "new", name?: SessionId} | {kind: "existing", sessionId: SessionId}`. The target is mandatory; legacy top-level `sessionId` is rejected. `expectedHead` is valid only for existing targets.
 - `AgentTask = {prompt: String}`; `AgentResult = {agentId: AgentId, text: String}`.
+- `ClientCapabilities = {markdown, mermaid, latex, images, video, audio, interactiveHtml}` (all required booleans).
+  `turn.submit.clientCapabilities` carries the complete rendering snapshot, scoped to the conversation's accepted
+  ancestry, not to the connection or `initialize`. A first or changed snapshot is stored as a server-generated
+  rendering `Directive` immediately before the user prompt in the same append, before inference. Omission or an
+  equal snapshot appends only the prompt and retains the previous guidance. Managed inference uses only the latest
+  rendering Directive on the selected ancestry, including when continuing or regenerating from saved history.
+  Plain text is always available, including `diff`, `git-patch`, and `scala` snippets as text. Those snippets do not
+  imply Markdown or any special renderer. The snapshot does not grant tool permissions.
 - `Message = {id: MessageId, data: {agentId: AgentId, parentId?: MessageId, timestamp: String, payload: MessagePayload}, inference?: InferenceMetadata}`.
   The shared codec verifies `id` against the canonical encoded `data`; payload variants retain their existing tagged JSON.
 - `InferenceMetadata = {turnId: TurnId, executionId: String, providerId?: String, model: String, usage?: ModelUsage}`.

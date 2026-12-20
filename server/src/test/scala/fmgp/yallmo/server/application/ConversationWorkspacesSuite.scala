@@ -415,7 +415,7 @@ final class ConversationWorkspacesSuite extends FunSuite {
         )
         assert(results(2).output.contains("fresh tool batch"))
         assert(results(6).output.contains("unavailable in an SSH workspace"))
-        assertEquals(history.messages.count(_.payload.isInstanceOf[MessagePayload.WorkspaceChanged]), 3)
+        assertEquals(history.messages.count(_.payload.isInstanceOf[MessagePayload.Workspace]), 3)
       }
     })
   }
@@ -566,7 +566,7 @@ final class ConversationWorkspacesSuite extends FunSuite {
             assertEquals(result.workspace, WorkspaceContext.SSH(MachineId("fixture"), "/workspace"))
             if retainTarget then assertEquals(ujson.read(result.output)("output").str.trim, "/workspace")
             else assert(result.output.contains("Unknown or unavailable remote target"))
-            assertEquals(restored.messages.count(_.payload.isInstanceOf[MessagePayload.WorkspaceChanged]), 1)
+            assertEquals(restored.messages.count(_.payload.isInstanceOf[MessagePayload.Workspace]), 1)
             assert(captured.head.contains("target=fixture, cwd=/workspace, transport=" + (if retainTarget then
                                                                                             "Disconnected"
                                                                                           else "Unavailable")))
@@ -605,7 +605,7 @@ final class ConversationWorkspacesSuite extends FunSuite {
                 messages.collect { case MessagePayload.ToolCall(call) => call.workspace }.last,
                 WorkspaceContext.Local(root.toString)
               )
-              assertEquals(messages.count(_.isInstanceOf[MessagePayload.WorkspaceChanged]), 1)
+              assertEquals(messages.count(_.isInstanceOf[MessagePayload.Workspace]), 1)
             }
           } yield ())
           forkId = SessionId.unsafe("fork")

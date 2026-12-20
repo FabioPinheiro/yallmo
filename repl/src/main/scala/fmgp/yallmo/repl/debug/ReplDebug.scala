@@ -66,8 +66,9 @@ object ReplDebug {
           "content" -> ujson.Arr(ujson.Obj("type" -> "text", "text" -> text)),
           "timestamp" -> ujson.Num(timestamp.toDouble)
         )
-      case MessagePayload.Instructions(text)          => textMessage("system", text, timestamp)
-      case MessagePayload.WorkspaceChanged(workspace) =>
+      case MessagePayload.Directive(text)      => textMessage("developer", text, timestamp)
+      case MessagePayload.Instructions(text)   => textMessage("system", text, timestamp)
+      case MessagePayload.Workspace(workspace) =>
         ujson.Obj(
           "role" -> "workspace_changed",
           "workspace" -> workspace.toString,

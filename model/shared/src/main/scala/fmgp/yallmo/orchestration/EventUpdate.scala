@@ -73,7 +73,7 @@ object EventMessage {
     message.agentId,
     message.parentId,
     message.timestamp,
-    message.payload.role,
+    message.payload.role.wireName,
     None,
     message.payload.blobIds,
     message.payload match {

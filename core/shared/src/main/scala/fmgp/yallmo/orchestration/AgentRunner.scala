@@ -88,9 +88,7 @@ final class AgentRunner[R](
       override private[orchestration] def invoke(input: MessagePayload): ZIO[R, YallmoError, InvocationOutput] =
         (for {
           executionId <- ZIO.succeed(ExecutionId.fresh)
-          _ <- ZIO
-            .fail(YallmoError.InvalidMessage("Workspace changes are runner-owned"))
-            .when(input.isInstanceOf[MessagePayload.WorkspaceChanged])
+          _ <- AgentRunner.validateExternalPayload(input)
           _ <- ZIO.fromEither(budget.validate)
           _ <- ZIO
             .fail(YallmoError.InvalidMessage("Backend-selected execution requires an explicit Scalamode ToolCall"))
@@ -199,7 +197,11 @@ final class AgentRunner[R](
       turn <- turnCount.updateAndGet(_ + 1)
       _ <- ZIO.fail(YallmoError.TurnLimitExceeded(budget.maxTurns)).when(turn > budget.maxTurns)
       original <- history.snapshot
-      snapshot = RunContext(original.map(_.payload), Some(executionId), cacheKey)
+      snapshot = RunContext(
+        MessagePayload.Directive.withLatestRendering(original.map(_.payload)),
+        Some(executionId),
+        cacheKey
+      )
       initialHead = original.lastOption.map(_.id)
       work <- Ref.make(initialHead)
       // Only explicit reads by THIS program refresh its work fence; tools retain their own fence.
@@ -212,17 +214,13 @@ final class AgentRunner[R](
           history.rebase(base, head, onto)
         private[orchestration] def snapshot: UIO[Chunk[Message]] = history.snapshot
         private[orchestration] def append(payloads: Seq[MessagePayload]): IO[YallmoError, Unit] =
-          ZIO
-            .fail(YallmoError.InvalidMessage("Workspace changes are runner-owned"))
-            .when(payloads.exists(_.isInstanceOf[MessagePayload.WorkspaceChanged])) *>
+          ZIO.foreachDiscard(payloads)(AgentRunner.validateExternalPayload) *>
             history.append(payloads)
         private[orchestration] def appendAt(
             payloads: Seq[MessagePayload],
             expectedParent: Option[MessageId]
         ): IO[YallmoError, Option[MessageId]] =
-          ZIO
-            .fail(YallmoError.InvalidMessage("Workspace changes are runner-owned"))
-            .when(payloads.exists(_.isInstanceOf[MessagePayload.WorkspaceChanged])) *>
+          ZIO.foreachDiscard(payloads)(AgentRunner.validateExternalPayload) *>
             history.appendAt(payloads, expectedParent)
       }
       _ <- checkHead(history, initialHead)
@@ -434,7 +432,7 @@ final class AgentRunner[R](
           val result = Chunk(toolMessage(functionCall, output, selected))
           val messages = output match {
             case ExternalFunctionResult.WorkspaceChanged(_, workspace) =>
-              result :+ MessagePayload.WorkspaceChanged(workspace)
+              result :+ MessagePayload.Workspace(workspace)
             case _ => result
           }
           (messages, RemoteToolDefinition.changesWorkspace(call.functionKey))
@@ -482,6 +480,15 @@ final class AgentRunner[R](
 }
 
 object AgentRunner {
+
+  /** Check new submissions and agent writes, never trusted history being replayed. */
+  private[orchestration] def validateExternalPayload(payload: MessagePayload): IO[YallmoError, Unit] =
+    payload match {
+      case _: MessagePayload.Workspace =>
+        ZIO.fail(YallmoError.InvalidMessage("Workspace changes are runner-owned"))
+      case _: MessagePayload.Directive => ZIO.fail(YallmoError.InvalidMessage("Directives are application-owned"))
+      case _                           => ZIO.unit
+    }
 
   /** Configured execution consumes a complete generation. bindAccepted is evaluated on each execution entry (including
     * branches) from accepted ManagedHistory, for runtime binding and a fresh prompt snapshot. Per-call routing still

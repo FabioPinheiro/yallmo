@@ -428,7 +428,7 @@ final class ReplSuite extends FunSuite {
 
   test("debug renderer accepts persisted workspace metadata without treating it as model text") {
     val json =
-      ujson.read(ReplDebug.renderJsonLines(Seq(MessagePayload.WorkspaceChanged(WorkspaceContext.Local("/saved"))), 42L))
+      ujson.read(ReplDebug.renderJsonLines(Seq(MessagePayload.Workspace(WorkspaceContext.Local("/saved"))), 42L))
     assertEquals(json("role").str, "workspace_changed")
     assertEquals(json("workspace").str, WorkspaceContext.Local("/saved").toString)
     assert(!json.obj.contains("content"))

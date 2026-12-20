@@ -26,7 +26,9 @@ final class MessagePayloadSuite extends FunSuite {
     MessagePayload.User("hello") -> """{"User":{"text":"hello"}}""",
     MessagePayload.Assistant("answer") -> """{"Assistant":{"text":"answer"}}""",
     MessagePayload.Context("label", "context") -> """{"Context":{"label":"label","text":"context"}}""",
-    MessagePayload.RagResult("docs", Chunk(RagDocument("id", "source", "text"))) ->
+    (MessagePayload.RagResult("docs", Chunk(RagDocument("id", "source", "text"))): @scala.annotation.nowarn(
+      "cat=deprecation"
+    )) ->
       """{"RagResult":{"retrieverKey":"docs","documents":[{"id":"id","source":"source","text":"text"}]}}""",
     MessagePayload.Reasoning(Some("summary"), ProviderContinuation(ProviderId.unsafe("provider"), None, "opaque")) ->
       """{"Reasoning":{"summary":"summary","continuation":{"provider":"provider","encryptedContent":"opaque"}}}""",
@@ -38,6 +40,7 @@ final class MessagePayloadSuite extends FunSuite {
       FunctionGenericOutput(callId, FunctionKey.unsafe("tool"), "result", workspace = WorkspaceContext.Here)
     ) ->
       """{"ToolOutput":{"output":{"callId":"call-1","name":"tool","output":"result"}}}""",
+    MessagePayload.Directive("guidance") -> """{"Directive":{"text":"guidance"}}""",
     MessagePayload.Instructions("system") -> """{"Instructions":{"text":"system"}}"""
   )
 
@@ -46,10 +49,50 @@ final class MessagePayloadSuite extends FunSuite {
     val output = FunctionGenericOutput(callId, FunctionKey.unsafe("tool"), "result", workspace = WorkspaceContext.Here)
     assertEquals(Message.ToolCall(call), MessagePayload.ToolCall(call))
     assertEquals(Message.ToolOutput(output), MessagePayload.ToolOutput(output))
-    assertEquals(Message.ToolCall(call).role, "tool_call")
+    assertEquals(Message.ToolCall(call).role, MessageRole.ToolCall)
     assertEquals(Message.ToolCall(call).contentStr, "{}")
-    assertEquals(Message.ToolOutput(output).role, "tool_result")
+    assertEquals(Message.ToolOutput(output).role, MessageRole.ToolResult)
     assertEquals(Message.ToolOutput(output).contentStr, "result")
+  }
+
+  test("message roles keep public labels separate from provider placements") {
+    import MessageRole.*
+    import MessageRole.Placement.*
+
+    assertEquals(fromWireName("tool_result"), Some(ToolResult))
+    assertEquals(fromWireName("tool"), None)
+    assertEquals(openAiChatCompletions(Developer), MessageEntry("developer"))
+    assertEquals(openAiChatCompletions(ToolResult), MessageEntry("tool"))
+    assertEquals(bedrockConverse(Developer), SystemField)
+    assertEquals(bedrockConverse(ToolResult), ContentBlock("user", "toolResult"))
+    assertEquals(deepSeek(Developer), MessageEntry("system"))
+    assertEquals(deepSeek(Context), LatestReminderWhenApplicable)
+  }
+
+  test("client capabilities produce a developer directive listing only supported formats") {
+    val capabilities = ClientCapabilities(
+      markdown = true,
+      mermaid = false,
+      latex = false,
+      images = true,
+      video = false,
+      audio = true,
+      interactiveHtml = false
+    )
+    val directive = MessagePayload.Directive.fromClientCapabilities(capabilities)
+    assertEquals(directive.role, MessageRole.Developer)
+    assertEquals(directive.clientCapabilities, Some(capabilities))
+    val prefix = "Use only these rendering formats for replies in this conversation: "
+    val suffix = " Plain text may include these snippet types: diff, git-patch, scala."
+    assertEquals(directive.text, s"${prefix}Text; Audio; Images; Markdown.$suffix")
+    val mermaid = MessagePayload.Directive.fromClientCapabilities(capabilities.copy(mermaid = true))
+    assertEquals(mermaid.text, s"${prefix}Text; Audio; Images; Markdown; Mermaid.$suffix")
+    val plain = MessagePayload.Directive.fromClientCapabilities(
+      capabilities.copy(markdown = false, images = false, audio = false)
+    )
+    assertEquals(plain.text, s"${prefix}Text.$suffix")
+    val message = Message(MessageData(AgentId("agent"), None, Instant.EPOCH, directive))
+    assertEquals(message.toJson.fromJson[Message], Right(message))
   }
 
   test("calls and workspace-capable outputs preserve workspace metadata without changing provider text") {

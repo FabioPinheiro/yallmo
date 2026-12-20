@@ -32,14 +32,15 @@ trait Orchestrator[-R] extends BlobOps {
 
   /** Submits one user task to an existing session, owning prompt and transcript persistence.
     *
-    * Validates the registered authors and saves the user prompt before invoking execution. The execution receives
-    * history from the stored session, including the accepted prompt exactly once; callers must not append it
-    * themselves. Generated assistant/tool messages are attributed to execution.agentId. ManagedHistory assigns IDs,
-    * parents and timestamps once when appending new payloads, then queues independent immutable object puts in parent
-    * order. Tools and inference do not wait for disk; later appends retry identical objects after errors. Programs may
-    * inspect identities through AgentInstance.nextManaged; appending remains runner-controlled, while programs may
-    * explicitly request managed rebase. Each turn renders a fresh RunContext snapshot; returned snapshots never replace
-    * or append to managed history.
+    * Validates the registered authors and saves the user prompt before invoking execution. A first or changed client
+    * rendering snapshot is saved as a Directive immediately before that prompt, in the same append. The execution
+    * receives the accepted prompt exactly once; callers must not append it themselves. Generated assistant/tool
+    * messages are attributed to execution.agentId. ManagedHistory assigns IDs, parents and timestamps once when
+    * appending new payloads, then queues independent immutable object puts in parent order. Tools and inference do not
+    * wait for disk; later appends retry identical objects after errors. Programs may inspect identities through
+    * AgentInstance.nextManaged; appending remains runner-controlled, while programs may explicitly request managed
+    * rebase. Each turn renders a fresh RunContext snapshot; returned snapshots never replace or append to managed
+    * history.
     *
     * Session-head advancement uses existing best-effort CAS after the objects are saved. A competing append never
     * reparents/regenerates generated messages or prevents saving their branch (inspectable through listMessages).
@@ -47,10 +48,10 @@ trait Orchestrator[-R] extends BlobOps {
     * is implied.
     *
     * Pending writes are drained before returning, including on execution failure or cancellation. Any remaining unsaved
-    * generated objects produce a warning. newMessages derives from the immutable execution audit: the accepted prompt
-    * once plus actual generated appends, even if later rebased out of active history. Rebase copies are not additional
-    * execution. These messages may be absent from the last acknowledged session publication after pointer conflicts.
-    * This is best-effort persistence, not a durability barrier or exactly-once tool execution.
+    * generated objects produce a warning. newMessages contains the accepted batch plus actual generated appends, even
+    * if later rebased out of active history. Rebase copies are not additional execution. These messages may be absent
+    * from the last acknowledged session publication after pointer conflicts. This is best-effort persistence, not a
+    * durability barrier or exactly-once tool execution.
     *
     * A failed prompt save prevents execution. Failures after acceptance retain saved messages and expose the last
     * acknowledged publication through [[SessionSubmitFailure.acceptedSession]]. Timeout and interruption do not roll
@@ -69,8 +70,10 @@ trait Orchestrator[-R] extends BlobOps {
     *   with mandatory transcript persistence; its agent must be registered and preserve the response author. Ordinary
     *   appends preserve the active prefix; an authorized managed rebase may replace that prefix without altering
     *   original objects or execution audit
+    * @param clientCapabilities
+    *   full rendering snapshot compared with the selected ancestry at acceptance; omission leaves it unchanged
     * @return
-    *   the last acknowledged session publication, final agent result and execution audit (prompt plus generated
+    *   the last acknowledged session publication, final agent result and execution audit (accepted batch plus generated
     *   appends), or a [[SessionSubmitFailure]] containing the underlying error and the last acknowledged publication
     *   when available
     */
@@ -78,7 +81,8 @@ trait Orchestrator[-R] extends BlobOps {
       id: SessionId,
       authorId: AgentId,
       task: AgentTask,
-      execution: AgentExecution[R1]
+      execution: AgentExecution[R1],
+      clientCapabilities: Option[ClientCapabilities] = None
   ): ZIO[R1, SessionSubmitFailure, SessionTurn]
 
   /** Executes the saved unfinished task in an existing session without adding a prompt or creating another session.

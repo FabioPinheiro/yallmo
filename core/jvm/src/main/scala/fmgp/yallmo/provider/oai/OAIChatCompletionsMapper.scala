@@ -56,53 +56,54 @@ private[oai] object OAIChatCompletionsMapper {
       item: MessagePayload,
       audioData: Map[BlobId, String]
   ): Vector[ujson.Value] =
-    item match
-      case audio: AudioAttachment =>
-        messages :+ ujson.Obj(
-          "role" -> "user",
-          "content" -> ujson.Arr(
-            ujson.Obj(
-              "type" -> "input_audio",
-              "input_audio" -> audioData
-                .get(audio.blobId)
-                .fold(
-                  ujson.Obj("blobId" -> audio.blobId.value, "format" -> audio.format.wireName)
-                )(data => ujson.Obj("data" -> data, "format" -> audio.format.wireName))
+    MessageRole.openAiChatCompletions(item.role) match
+      case MessageRole.Placement.MessageEntry(role) =>
+        item match
+          case audio: AudioAttachment =>
+            messages :+ ujson.Obj(
+              "role" -> role,
+              "content" -> ujson.Arr(
+                ujson.Obj(
+                  "type" -> "input_audio",
+                  "input_audio" -> audioData
+                    .get(audio.blobId)
+                    .fold(
+                      ujson.Obj("blobId" -> audio.blobId.value, "format" -> audio.format.wireName)
+                    )(data => ujson.Obj("data" -> data, "format" -> audio.format.wireName))
+                )
+              )
             )
-          )
-        )
-      case MessagePayload.User(text)           => messages :+ ujson.Obj("role" -> "user", "content" -> text)
-      case MessagePayload.Context(label, text) =>
-        messages :+ ujson.Obj("role" -> "user", "content" -> s"Context [$label]:\n$text")
-      case item: MessagePayload.RagResult =>
-        messages :+ ujson.Obj("role" -> "user", "content" -> s"Context:\n${item.contentStr}")
-      case MessagePayload.Assistant(text, _) => messages :+ ujson.Obj("role" -> "assistant", "content" -> text)
-      case MessagePayload.Reasoning(_, _) | _: MessagePayload.WorkspaceChanged => messages
-      case MessagePayload.Instructions(text) => messages :+ ujson.Obj("role" -> "system", "content" -> text)
-      case MessagePayload.ToolCall(call)     =>
-        val toolCall = ujson.Obj(
-          "id" -> call.id.value,
-          "type" -> "function",
-          "function" -> ujson.Obj("name" -> call.name.value, "arguments" -> call.argumentsJson)
-        )
-        messages.lastOption.flatMap(_.objOpt).filter(_.get("role").flatMap(_.strOpt).contains("assistant")) match
-          case Some(assistant) =>
-            val existing = assistant.get("tool_calls").flatMap(_.arrOpt).map(_.value).getOrElse(Vector.empty)
-            assistant("tool_calls") = ujson.Arr.from(existing :+ toolCall)
-            messages
-          case None =>
-            messages :+ ujson.Obj("role" -> "assistant", "content" -> ujson.Null, "tool_calls" -> ujson.Arr(toolCall))
-      case MessagePayload.ToolOutput(output) =>
-        messages :+ ujson.Obj("role" -> "tool", "tool_call_id" -> output.callId.value, "content" -> output.output)
+          case MessagePayload.User(text)           => messages :+ ujson.Obj("role" -> role, "content" -> text)
+          case MessagePayload.Context(label, text) =>
+            messages :+ ujson.Obj("role" -> role, "content" -> s"Context [$label]:\n$text")
+          case item: MessagePayload.RagResult =>
+            messages :+ ujson.Obj("role" -> role, "content" -> s"Context:\n${item.contentStr}")
+          case MessagePayload.Assistant(text, _) => messages :+ ujson.Obj("role" -> role, "content" -> text)
+          case MessagePayload.Reasoning(_, _) | _: MessagePayload.Workspace => messages
+          case MessagePayload.Directive(text)    => messages :+ ujson.Obj("role" -> role, "content" -> text)
+          case MessagePayload.Instructions(text) => messages :+ ujson.Obj("role" -> role, "content" -> text)
+          case MessagePayload.ToolCall(call)     =>
+            val toolCall = ujson.Obj(
+              "id" -> call.id.value,
+              "type" -> "function",
+              "function" -> ujson.Obj("name" -> call.name.value, "arguments" -> call.argumentsJson)
+            )
+            messages.lastOption.flatMap(_.objOpt).filter(_.get("role").flatMap(_.strOpt).contains(role)) match
+              case Some(assistant) =>
+                val existing = assistant.get("tool_calls").flatMap(_.arrOpt).map(_.value).getOrElse(Vector.empty)
+                assistant("tool_calls") = ujson.Arr.from(existing :+ toolCall)
+                messages
+              case None =>
+                messages :+ ujson.Obj("role" -> role, "content" -> ujson.Null, "tool_calls" -> ujson.Arr(toolCall))
+          case MessagePayload.ToolOutput(output) =>
+            messages :+ ujson.Obj("role" -> role, "tool_call_id" -> output.callId.value, "content" -> output.output)
+      case _ => messages
 
-  private[oai] def initialMessages(prompt: String, options: ProviderGenerateOptions): ujson.Arr = {
-    val messages = Vector.newBuilder[ujson.Value]
-    options.systemInstruction
-      .filter(_.trim.nonEmpty)
-      .foreach(instruction => messages += ujson.Obj("role" -> "system", "content" -> instruction))
-    messages += ujson.Obj("role" -> "user", "content" -> prompt)
-    ujson.Arr.from(messages.result())
-  }
+  private[oai] def initialMessages(prompt: String, options: ProviderGenerateOptions): ujson.Arr =
+    messages(
+      options.systemInstruction.filter(_.trim.nonEmpty).toVector.map(MessagePayload.Instructions.apply) :+
+        MessagePayload.User(prompt)
+    )
 
   /** Wire request for prompt-based audio inference, independent of the agent turn contract. */
   private[oai] def audioRequestBody(

@@ -69,10 +69,15 @@ final case class AgentTurn(
         (native.workspace == WorkspaceContext.Here || native.workspace == prepared.workspace)
       }
     if output.exists {
-        case _: MessagePayload.WorkspaceChanged | _: MessagePayload.ToolOutput => true
-        case _                                                                 => false
+        case _: MessagePayload.Workspace | _: MessagePayload.Directive | _: MessagePayload.ToolOutput => true
+        case _                                                                                        => false
       }
-    then Left(YallmoError.InvalidAgentDecision("Agent output cannot manufacture workspace changes or tool results"))
+    then
+      Left(
+        YallmoError.InvalidAgentDecision(
+          "Agent output cannot manufacture workspace changes, directives or tool results"
+        )
+      )
     else if !validIds then Left(YallmoError.InvalidAgentDecision("Function call IDs must be non-blank and unique"))
     else if outputCalls.nonEmpty && !matching then
       Left(YallmoError.InvalidAgentDecision("Output function calls must match executable actions in order"))

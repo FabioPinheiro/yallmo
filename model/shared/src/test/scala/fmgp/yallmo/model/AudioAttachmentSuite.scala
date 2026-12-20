@@ -16,7 +16,7 @@ final class AudioAttachmentSuite extends FunSuite {
     assert(!payload.toJson.contains("bytes"))
     assert(payload.toJson.contains("\"blobId\":\"" + audio.blobId.value + "\""))
     assertEquals(payload.blobIds.size, 1)
-    assertEquals(payload.role, "user")
+    assertEquals(payload.role, MessageRole.User)
   }
 
   test("blob IDs exist before bytes, are unique canonical UUIDs, and reject paths") {

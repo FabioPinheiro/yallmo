@@ -6,7 +6,7 @@
 
 | Question | Authority |
 | --- | --- |
-| Where should the next workspace-aware call run? | Latest trusted `WorkspaceChanged` in accepted message ancestry, subject to agent policy. Legacy `Here` uses the configured local binding. |
+| Where should the next workspace-aware call run? | Latest trusted `MessagePayload.Workspace` in accepted message ancestry, subject to agent policy. Legacy `Here` uses the configured local binding. |
 | Where does this call run? | `FunctionCall.workspace`, fixed before dispatch and mirrored by its generic output, including errors and skips. |
 | Is an SSH connection open? | Application-scoped `SshWorkspace` cache keyed by configured machine. The cwd belongs to the invocation, not the socket. |
 

@@ -1261,6 +1261,124 @@ final class ServerSubmissionSuite extends FunSuite {
     })
   }
 
+  test("turn.submit persists rendering guidance per conversation and projects only the selected ancestry to Codex") {
+    run(ZIO.scoped {
+      val capabilities = ClientCapabilities(true, false, false, false, false, false, false)
+      val updated = capabilities.copy(markdown = false, images = true)
+      val oldDirective = MessagePayload.Directive.fromClientCapabilities(capabilities)
+      val newDirective = MessagePayload.Directive.fromClientCapabilities(updated)
+      val claims = java.util.Base64.getUrlEncoder
+        .withoutPadding()
+        .encodeToString(
+          """{"https://api.openai.com/auth":{"chatgpt_account_id":"fake"}}""".getBytes(
+            java.nio.charset.StandardCharsets.UTF_8
+          )
+        )
+      val credentials = fmgp.yallmo.orchestration.config
+        .OAuthCredentialsConfig(s"header.$claims.signature", "fake-refresh", Long.MaxValue)
+      val configuration = Config(
+        agents = Map(first -> definition.copy(agentType = "ChatGPTAgent")),
+        providers = Map(provider -> ProviderConfig.ChatGPT(Some(credentials)))
+      )
+      for {
+        seen <- Ref.make(Vector.empty[String])
+        app <- application(
+          request =>
+            request.body.asString.flatMap(body => seen.updateAndGet(_ :+ body)).map { requests =>
+              Response.text(
+                s"""data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","encrypted_content":"fixture-${requests.size}"},{"type":"message","phase":"final_answer","content":[{"type":"output_text","text":"answer"}]}]}}
+
+"""
+              )
+            },
+          configuration
+        )
+        rpc = new OrchestratorRpc(app)
+        connection <- rpc.openAuthenticatedConnection(UserId("local-human"))
+        _ <- ZIO.addFinalizer(rpc.disconnect(connection))
+        _ <- initializeUpload(rpc, connection, Some(human))
+        submit = (target: TurnSubmit.Target, prompt: String, snapshot: Option[ClientCapabilities]) =>
+          rpc
+            .handle(
+              JsonRpc
+                .Request(
+                  Json.Str(prompt),
+                  TurnSubmit.method,
+                  TurnSubmit.Params(target, first, AgentTask(prompt), human, clientCapabilities = snapshot)
+                )
+                .toJson,
+              connection
+            )
+            .map(reply =>
+              decode[JsonRpc.Success[TurnOutcome]](reply.get).result.asInstanceOf[TurnOutcome.Succeeded].session
+            )
+        initial <- submit(TurnSubmit.Target.New(), "initial", Some(capabilities))
+        isolated <- submit(TurnSubmit.Target.New(), "isolated", None)
+        target = TurnSubmit.Target.Existing(initial.id)
+        _ <- submit(target, "same", Some(capabilities))
+        omitted <- submit(target, "omitted", None)
+        changed <- submit(target, "changed", Some(updated))
+        stored <- app.application.master.loadSession(changed.id)
+        other <- app.application.master.loadSession(isolated.id)
+        regenerated <- app.generate(changed.id, TurnGenerate.Mode.Regenerate(omitted.head.get), changed.head.get, first)
+        fork <- app.application.master.loadSession(regenerated.asInstanceOf[GenerationOutcome.Succeeded].session.id)
+        requests <- seen.get
+      } yield {
+        val inputMessages = stored.messages.filter(message =>
+          message.payload.isInstanceOf[MessagePayload.Directive] || message.payload.isInstanceOf[MessagePayload.User]
+        )
+        assertEquals(
+          inputMessages.map(_.payload),
+          Seq(
+            oldDirective,
+            Message.User("initial"),
+            Message.User("same"),
+            Message.User("omitted"),
+            newDirective,
+            Message.User("changed")
+          )
+        )
+        assertEquals(inputMessages(1).parentId, Some(inputMessages.head.id))
+        assertEquals(inputMessages(4).parentId, omitted.head)
+        assertEquals(inputMessages(5).parentId, Some(inputMessages(4).id))
+        assertEquals(inputMessages.map(_.agentId).distinct, Seq(human))
+        assert(!other.messages.exists(_.payload.isInstanceOf[MessagePayload.Directive]))
+        assertEquals(
+          fork.messages.collect { case message if message.payload == oldDirective => message.id },
+          Seq(inputMessages.head.id)
+        )
+        assert(!fork.messages.exists(_.payload == newDirective))
+
+        val bodies = requests.map(ujson.read(_))
+        val inputs = bodies.map(_("input").arr.toVector)
+        def texts(items: Seq[ujson.Value], role: String) = items
+          .filter(_.obj.get("role").exists(_.str == role))
+          .map(_("content")(0)("text").str)
+        assert(bodies.forall(_("instructions").str.nonEmpty))
+        assertEquals(
+          inputs.map(texts(_, "developer")),
+          Vector(
+            Vector(oldDirective.text),
+            Vector.empty,
+            Vector(oldDirective.text),
+            Vector(oldDirective.text),
+            Vector(newDirective.text),
+            Vector(oldDirective.text)
+          )
+        )
+        assertEquals(inputs.head.map(_("role").str), Vector("developer", "user"))
+        assertEquals(inputs(4).takeRight(2).map(_("role").str), Vector("developer", "user"))
+        assertEquals(texts(inputs(4).takeRight(2), "user"), Vector("changed"))
+        assertEquals(
+          inputs(4).flatMap(_.obj.get("encrypted_content").map(_.str)),
+          Vector("fixture-1", "fixture-3", "fixture-4")
+        )
+        assertEquals(texts(inputs.last, "user"), Vector("initial", "same", "omitted"))
+        assert(!inputs.last.exists(_.obj.contains("encrypted_content")))
+      }
+    })
+  }
+
   test("server continuation policy survives same-binding turns but resets on explicit reset, switch and restart") {
     run(ZIO.scoped {
       for {
@@ -2265,7 +2383,7 @@ final class ServerSubmissionSuite extends FunSuite {
         assertEquals(info.identity, Identity(UserId("fabio"), Role.Operator, Chunk(chat, website)))
         assert(decode[JsonRpc.Success[TurnOutcome]](turn).result.isInstanceOf[TurnOutcome.Succeeded])
         assert(decode[JsonRpc.Success[TurnOutcome]](secondTurn).result.isInstanceOf[TurnOutcome.Succeeded])
-        assertEquals(history.messages.filter(_.payload.role == "user").map(_.agentId), Chunk(chat, website))
+        assertEquals(history.messages.filter(_.payload.role == MessageRole.User).map(_.agentId), Chunk(chat, website))
         assertEquals(stored.find(_.id == input.id), Some(input))
         assertEquals(decode[JsonRpc.Success[Message]](invoked).result.agentId, first)
         invalidActors.flatten.foreach(reply =>
@@ -2328,7 +2446,7 @@ final class ServerSubmissionSuite extends FunSuite {
         assertEquals(duplicate.swap.toOption.get.code, ErrorCode.Conflict)
         assert(continued.isInstanceOf[TurnOutcome.Succeeded])
         assertEquals(
-          stored.messages.filter(_.payload.role == "user").map(_.payload.contentStr),
+          stored.messages.filter(_.payload.role == MessageRole.User).map(_.payload.contentStr),
           Chunk("keep once", "continue")
         )
         assertEquals(sessions.size, 1)

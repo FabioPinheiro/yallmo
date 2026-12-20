@@ -48,7 +48,7 @@ object ProviderFreeAgentProgram {
           fmgp.yallmo.model.llm
             .AgentTurnRequest(
               model = "",
-              input = current.messages.filterNot(_.isInstanceOf[MessagePayload.WorkspaceChanged]),
+              input = current.messages.filterNot(_.isInstanceOf[MessagePayload.Workspace]),
               readBlob = readBlob
             )
         )

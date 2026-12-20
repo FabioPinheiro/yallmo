@@ -24,7 +24,7 @@ final class WorkspaceGenerationSuite extends FunSuite {
       MessagePayload.User("task"),
       MessagePayload.ToolCall(call),
       MessagePayload.ToolOutput(result),
-      MessagePayload.WorkspaceChanged(local)
+      MessagePayload.Workspace(local)
     )
     assertEquals(
       GenerationContext.continueFrom(session(history)),
@@ -35,7 +35,7 @@ final class WorkspaceGenerationSuite extends FunSuite {
         .continueFrom(
           session(
             history.take(2) :+ Message(
-              MessageData(id, Some(history(1).id), Instant.EPOCH, MessagePayload.WorkspaceChanged(local))
+              MessageData(id, Some(history(1).id), Instant.EPOCH, MessagePayload.Workspace(local))
             )
           )
         )
@@ -48,9 +48,9 @@ final class WorkspaceGenerationSuite extends FunSuite {
       MessagePayload.User("task"),
       MessagePayload.ToolCall(call),
       MessagePayload.ToolOutput(result),
-      MessagePayload.WorkspaceChanged(local),
+      MessagePayload.Workspace(local),
       MessagePayload.Assistant("done"),
-      MessagePayload.WorkspaceChanged(remote)
+      MessagePayload.Workspace(remote)
     )
     val answer = history(4)
     assertEquals(
@@ -58,7 +58,13 @@ final class WorkspaceGenerationSuite extends FunSuite {
       Right(GenerationContext(history.head.id, AgentTask("task")))
     )
     val segments = history.iterator.map(message =>
-      GenerationContext.Segment(message.id, message.payload.role, None, Some(message.payload.contentStr), false)
+      GenerationContext.Segment(
+        message.id,
+        message.payload.role.wireName,
+        None,
+        Some(message.payload.contentStr),
+        false
+      )
     )
     assertEquals(GenerationContext.regeneratableAnswers(segments), Set(answer.id))
     assert(GenerationContext.continueFrom(session(history)).isLeft)
@@ -69,7 +75,7 @@ final class WorkspaceGenerationSuite extends FunSuite {
       MessagePayload.User("task"),
       MessagePayload.ToolCall(call),
       MessagePayload.ToolOutput(result.copy(workspace = local)),
-      MessagePayload.WorkspaceChanged(local)
+      MessagePayload.Workspace(local)
     )
     assert(ToolExchanges.validate(history).isLeft)
     assert(GenerationContext.continueFrom(session(history)).isLeft)

@@ -61,7 +61,7 @@ final class OrchestratorAppendSuite extends FunSuite {
 
     test(s"$backend: append and invoke reject forged workspace events before storing input") {
       fixture { (live, _, _) =>
-        val event = MessagePayload.WorkspaceChanged(WorkspaceContext.Local("/forged"))
+        val event = MessagePayload.Workspace(WorkspaceContext.Local("/forged"))
         val invocation = new AgentInvocation[Any] {
           val agentId = author
           private[orchestration] def invoke(input: MessagePayload) = ZIO.dieMessage("must not invoke")

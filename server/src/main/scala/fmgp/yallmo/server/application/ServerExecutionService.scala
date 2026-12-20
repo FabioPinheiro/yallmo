@@ -3,7 +3,16 @@ package fmgp.yallmo.server.application
 import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 
 import fmgp.yallmo.{LlmDebugCapture, LlmProviderPayloadDebug}
-import fmgp.yallmo.model.{AgentId, AudioAgent, Message, MessageId, MessagePayload, UserId, YallmoError}
+import fmgp.yallmo.model.{
+  AgentId,
+  AudioAgent,
+  ClientCapabilities,
+  Message,
+  MessageId,
+  MessagePayload,
+  UserId,
+  YallmoError
+}
 import fmgp.yallmo.model.llm.ProviderContinuation
 import fmgp.yallmo.orchestration.*
 import fmgp.yallmo.server.jsonrpc.JsonRpc
@@ -85,7 +94,8 @@ final class ServerExecutionService private[application] (
       prompt: String,
       expectedHead: Option[MessageId] = None,
       resetContinuation: Boolean = false,
-      recoveryKey: Option[(UserId, String)] = None
+      recoveryKey: Option[(UserId, String)] = None,
+      clientCapabilities: Option[ClientCapabilities] = None
   ): IO[JsonRpc.Error, TurnOutcome] = ZIO.suspendSucceed {
     val sessionId = target match {
       case TurnSubmit.Target.Existing(id) => id
@@ -113,7 +123,8 @@ final class ServerExecutionService private[application] (
               sessionId,
               author,
               AgentTask(prompt),
-              runner
+              runner,
+              clientCapabilities
             )
             .tapError(failure => ZIO.logErrorCause("Session execution failed", Cause.fail(failure.error)))
             .fold(

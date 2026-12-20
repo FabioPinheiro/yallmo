@@ -8,7 +8,7 @@
 
 There are exactly three authorities:
 
-- The latest persisted `MessagePayload.WorkspaceChanged(workspace)` in chronological **accepted ancestry** selects the next operation. Calls, outputs and status text never select a workspace. Legacy ancestry with no event resolves to `Here`, mapped to the configured local cwd for workspace-aware operations. Runs do not synthesize selection events.
+- The latest persisted `MessagePayload.Workspace(workspace)` in chronological **accepted ancestry** selects the next operation. Calls, outputs and status text never select a workspace. Legacy ancestry with no event resolves to `Here`, mapped to the configured local cwd for workspace-aware operations. Runs do not synthesize selection events.
 - `FunctionCall.workspace` alone fixes an actual invocation's destination. `FunctionGenericOutput.workspace` mirrors its call, including failures and skips. Moving a head or making another selection never redirects already recorded work.
 - The application-scoped SSH machine cache owns only resources, not selection. There is no session workspace map, selected reference, speculative batch projection or captured-selection mismatch check.
 

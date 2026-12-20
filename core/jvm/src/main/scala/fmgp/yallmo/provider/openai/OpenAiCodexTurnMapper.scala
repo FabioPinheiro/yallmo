@@ -109,13 +109,13 @@ private[openai] object OpenAiCodexTurnMapper {
         Right(Chunk(message))
       case MessagePayload.Context(label, text) => Right(Chunk(userMessage(s"Context [$label]:\n$text")))
       case item: MessagePayload.RagResult      => Right(Chunk(userMessage(s"Context:\n${item.contentStr}")))
-      case MessagePayload.Instructions(text)   =>
+      case guidance: (MessagePayload.Directive | MessagePayload.Instructions) =>
         Right(
           Chunk(
             ujson.Obj(
               "type" -> "message",
               "role" -> "developer",
-              "content" -> ujson.Arr(ujson.Obj("type" -> "input_text", "text" -> text))
+              "content" -> ujson.Arr(ujson.Obj("type" -> "input_text", "text" -> guidance.contentStr))
             )
           )
         )
@@ -135,8 +135,8 @@ private[openai] object OpenAiCodexTurnMapper {
             )
           )
         )
-      case MessagePayload.Reasoning(_, _) | _: MessagePayload.WorkspaceChanged => Right(Chunk.empty)
-      case MessagePayload.ToolCall(call)                                       =>
+      case MessagePayload.Reasoning(_, _) | _: MessagePayload.Workspace => Right(Chunk.empty)
+      case MessagePayload.ToolCall(call)                                =>
         Right(
           Chunk(
             ujson.Obj.from(

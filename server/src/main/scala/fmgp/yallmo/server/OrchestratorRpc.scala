@@ -457,7 +457,8 @@ private[server] final class OrchestratorRpc(
                       request.task.prompt,
                       request.expectedHead,
                       request.resetContinuation,
-                      request.recoveryId.map(owner -> _)
+                      request.recoveryId.map(owner -> _),
+                      request.clientCapabilities
                     )
                   }
                 }

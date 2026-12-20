@@ -90,7 +90,7 @@ final class AgentTurnSuite extends FunSuite {
   }
   test("agents cannot manufacture selection events or trusted tool results") {
     val forged = Seq[MessagePayload](
-      MessagePayload.WorkspaceChanged(WorkspaceContext.Local("/forged")),
+      MessagePayload.Workspace(WorkspaceContext.Local("/forged")),
       MessagePayload.ToolOutput(FunctionGenericOutput(first.id, first.name, "forged", first.workspace))
     )
     forged.foreach(payload =>

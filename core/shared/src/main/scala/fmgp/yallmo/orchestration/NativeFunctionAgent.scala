@@ -148,8 +148,10 @@ object NativeFunctionAgent {
       case MessagePayload.RagResult(retrieverKey, documents) =>
         val rendered = documents.map(document => s"source=${document.source}\n${document.text}").mkString("\n\n")
         Chunk(MessagePayload.Context(s"RAG result from $retrieverKey", rendered))
-      case payload: MessagePayload.Context                                     => Chunk(payload)
-      case _: MessagePayload.Instructions | _: MessagePayload.WorkspaceChanged => Chunk.empty
+      case payload: MessagePayload.Context   => Chunk(payload)
+      case payload: MessagePayload.Directive => Chunk(payload)
+      // Only the active agent supplies this request's instructions, even after an agent switch.
+      case _: MessagePayload.Instructions | _: MessagePayload.Workspace => Chunk.empty
     } :+ MessagePayload.Instructions(instructions(staticContext))
 
 }

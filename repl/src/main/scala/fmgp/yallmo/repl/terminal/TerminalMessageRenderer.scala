@@ -29,7 +29,7 @@ private[terminal] object TerminalMessageRenderer {
   /** Renders stored history using each message's original author. */
   def render(messages: Seq[Message]): Seq[String] =
     messages
-      .filter(message => !message.payload.isInstanceOf[MessagePayload.WorkspaceChanged])
+      .filter(message => !message.payload.isInstanceOf[MessagePayload.Workspace])
       .map(message => render(message.payload, Some(message.agentId)))
 
   /** Shared formatting for history and live output; unknown authors retain generic role labels. */
@@ -46,7 +46,8 @@ private[terminal] object TerminalMessageRenderer {
       case MessagePayload.ToolOutput(output)        => s"tool-output[${output.name}]> ${output.output}"
       case MessagePayload.Reasoning(summary, _)     => s"reasoning> ${summary.getOrElse("<provider continuation>")}"
       case MessagePayload.Context(label, text)      => s"context[$label]> $text"
+      case MessagePayload.Directive(text)           => s"developer> $text"
       case MessagePayload.Instructions(text)        => s"system> $text"
-      case _: MessagePayload.WorkspaceChanged       => ""
+      case _: MessagePayload.Workspace              => ""
     }
 }

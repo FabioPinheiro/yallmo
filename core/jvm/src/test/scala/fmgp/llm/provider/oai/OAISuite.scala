@@ -14,7 +14,7 @@ import zio.Chunk
 final class OAISuite extends FunSuite:
   test("raw Chat Completions mapping omits persisted workspace events") {
     val visible = Seq(MessagePayload.User("task"), MessagePayload.Instructions("system"))
-    val hidden = MessagePayload.WorkspaceChanged(WorkspaceContext.Local("/private-selection"))
+    val hidden = MessagePayload.Workspace(WorkspaceContext.Local("/private-selection"))
     assertEquals(
       OAIChatCompletionsMapper.messages(visible.patch(1, Seq(hidden), 0)),
       OAIChatCompletionsMapper.messages(visible)

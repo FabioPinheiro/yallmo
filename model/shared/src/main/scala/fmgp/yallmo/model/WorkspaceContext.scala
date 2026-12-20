@@ -19,7 +19,7 @@ object WorkspaceContext {
     */
   def fromHistory(accepted: Seq[MessagePayload]): WorkspaceContext =
     accepted.reverseIterator
-      .collectFirst { case MessagePayload.WorkspaceChanged(workspace) => workspace }
+      .collectFirst { case MessagePayload.Workspace(workspace) => workspace }
       .getOrElse(Here)
 
   private val location = JsonDecoder.string.mapOrFail[WorkspaceContext] {

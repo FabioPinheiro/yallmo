@@ -5,7 +5,7 @@ Yallmo has three ownership levels:
 | Lifetime | Dependencies and authority |
 | --- | --- |
 | Application | Immutable configuration, providers, local executors, storage and lazy SSH transport cache (one owner per configured machine). Shutdown closes transports and active channels. |
-| Conversation / accepted ancestry | Persisted messages, including hidden `WorkspaceChanged` events. The latest event in chronological accepted ancestry selects the next operation; no mutable session workspace owner exists. Selection survives restart and follows forks, head moves and rebases. |
+| Conversation / accepted ancestry | Persisted messages, including hidden `Workspace` messages. The latest event in chronological accepted ancestry selects the next operation; no mutable session workspace owner exists. Selection survives restart and follows forks, head moves and rebases. |
 | Execution / invocation | `RunContext`, execution identity and accepted-history snapshots. Each recorded `FunctionCall.workspace` fixes that invocation's destination and cwd, independently of later selection changes. |
 
 Cofig ??? REVIEW TODO

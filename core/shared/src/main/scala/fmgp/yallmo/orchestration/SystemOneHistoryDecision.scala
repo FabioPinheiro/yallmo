@@ -1,6 +1,6 @@
 package fmgp.yallmo.orchestration
 
-import fmgp.yallmo.model.{Message, MessageId, YallmoError}
+import fmgp.yallmo.model.{Message, MessageId, MessagePayload, YallmoError}
 import fmgp.yallmo.model.som.*
 import zio.*
 import zio.json.JsonCodec
@@ -45,7 +45,7 @@ final case class SystemOneHistoryDecision(model: String, minConfidence: Double =
         case _ => ZIO.unit
       }
       fresh <- history.messages // Also refreshes AgentRunner's program work fence.
-    } yield currentContext.copy(messages = fresh.map(_.payload))
+    } yield currentContext.copy(messages = MessagePayload.Directive.withLatestRendering(fresh.map(_.payload)))
 
   private val decision = SystemOneDecisionAgent[Evidence, Questions](
     model,

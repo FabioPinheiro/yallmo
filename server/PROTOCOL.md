@@ -26,8 +26,9 @@ To grant access, add `admin: true` to the intended existing `users.<name>` entry
 Viewer/Operator meanings and other method discovery are unchanged; this is not a general permissions framework.
 
 Parameters must be exactly `{}`: no command, service name, path or arguments are accepted. The fixed implementation
-submits `/usr/bin/systemctl --user restart --no-block yallmo-dev.service`, with no shell or sudo. The user service's
-`ExecStartPre` builds the frontend; its `ExecStart` runs the backend. See [the dev unit](../docker/yallmo-sandbox/kit-yallmo/service/yallmo_service/assets/user/yallmo-dev.service).
+submits `/usr/bin/systemctl --user restart --no-block yallmo-dev.service`, with no shell or sudo. The user service
+builds the frontend and waits for the backend to serve HTTP under a single 5-minute startup deadline.
+See [the dev unit](../docker/yallmo-sandbox/kit-yallmo/service/yallmo_service/assets/user/yallmo-dev.service).
 A result of `{"accepted":true}` acknowledges systemd submission only, not a completed rebuild or a healthy server.
 A lost reply or InternalError leaves the outcome uncertain; clients must never automatically replay this mutation.
 Submission is bounded to five seconds and its outcome (including failure) is cached for the process lifetime, so

@@ -33,7 +33,7 @@ browser Origin. It also proxies `/api/sdlc` over HTTP to `http://127.0.0.1:8080`
 Static assets and SDLC inspection use HTTP; other application requests and attachment bytes use JSON-RPC. No Scala.js/Vite sbt
 bridge is needed: Vite imports the output of the separately-running linker. For the frontend served by the backend on port
 8080, manual `sbt 'server/run …'` does not rebuild the SPA; run `sbt 'server/bundle'` first. The SBX systemd service
-`yallmo-dev.service` already runs `server/bundle` in `ExecStartPre` on every start/restart, including the UI's
+`yallmo-dev.service` already runs `server/bundle` before launching the backend on every start/restart, including the UI's
 **Rebuild & restart**, so no separate bundle command is needed for that workflow.
 Eight hash-linked navigation links provide chat,
 an interactive timestamp-based conversation DAG,

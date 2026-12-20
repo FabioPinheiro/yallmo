@@ -1,16 +1,17 @@
 [Unit]
 Description=Yallmo checkout development server
 [Service]
-Type=exec
+# One activation deadline for the build, backend launch, and readiness probe.
+Type=notify
+NotifyAccess=all
 WorkingDirectory=@WORKSPACE@
 EnvironmentFile=/etc/systemd/user/yallmo-dev.env
-ExecStartPre=/usr/bin/python3 "@SERVICE@/output.py" bundle
-ExecStart=/usr/bin/python3 "@SERVICE@/output.py" run
-ExecStartPost=/usr/bin/python3 "@SERVICE@/ready.py"
+ExecStart=/bin/bash "@SERVICE@/assets/start.sh"
 SuccessExitStatus=130 143
 Restart=no
 KillMode=control-group
-TimeoutStartSec=15min
+TimeoutStartSec=5min
+TimeoutStartFailureMode=kill
 TimeoutStopSec=2min
 StandardOutput=journal
 StandardError=journal

@@ -11,7 +11,6 @@ Pending work is grouped by area. Completed items are recorded at the end; moving
 - [ ] Context - We should Send context about the front end Supported Capabilities:
     - [ ] APP Context - The front end support Mermaid Diagrams
     - [ ] APP Context - Front end should have a tool to inspect the logs notifications errors What is the UI showing and what text is selected.
-- [ ] UX - 'systemctl --user start yallmo-dev.service' need to timeout and fail.
 
 ## Maintenance and cleanup
 
@@ -121,6 +120,7 @@ their request scope.
 
 ## Completed
 
+- [x] Make native `systemctl --user start` and `restart` of `yallmo-dev.service` fail if build and HTTP readiness exceed one startup deadline.
 - [x] **Blob append failure:** append the message successfully in `core/jvm/src/main/scala/fmgp/yallmo/orchestration/OrchestratorLive.scala` before capturing the producer exit/finalizing its buffer. `StorageAudioSuite` covers failed persistence on both storage backends, plus producer failure, cancellation and defects after a successful append.
 - [x] Add browser disconnect diagnostics, bounded automatic reconnect and authenticated status-only `turn.recover`, without authoring replay. Terminal status expires after 15 minutes; unavailable status still requires history review.
 - [x] Retain mounted conversations/drafts on temporary login-check network failure. Page reload/logout persistence remains separate.

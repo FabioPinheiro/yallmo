@@ -384,9 +384,10 @@ Open **http://127.0.0.1:8080**. The private PID namespace shares SBX networking;
 there is no inner Docker bridge or port publish. Keep the Mac-side forward on
 `hostIP: 127.0.0.1`. Port conflicts fail without killing another listener.
 
-Native `start`/`restart` wait for the unit's bundle/build and server readiness,
-with a 15-minute unit startup limit.
-Failures leave the shell and user manager available. There is no app restart loop.
+Native `start`/`restart` wait for the unit's build and HTTP readiness under one
+5-minute startup deadline. A startup timeout kills the unit's process group and
+returns a nonzero exit status. Restart has a separate two-minute stop timeout before
+starting again. Failures leave the shell and user manager available without retries.
 The root hook prepares systemd automatically but **never starts Yallmo**. Start it
 explicitly as `agent`; normal controls talk only to that user's bus. No `sudo` is used.
 

@@ -100,6 +100,19 @@ class AppRuntimeTests(unittest.TestCase):
                                                       "--config", str(workspace / "yallmo.yaml"), "--workspace", str(workspace),
                                                       "--port", "8080"])
 
+    def test_start_aborts_before_backend_or_probe_when_bundle_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            service = Path(temporary)
+            launch = service / "assets/start.sh"
+            launch.parent.mkdir()
+            launch.write_text((runtime.ASSETS / "start.sh").read_text())
+            (service / "output.py").write_text("import sys\nprint(sys.argv[1])\nsys.exit(42)\n")
+            (service / "ready.py").write_text("print('probe started')\n")
+            result = subprocess.run(["/bin/bash", str(launch)], env={"NOTIFY_SOCKET": "/unused"},
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 42, result.stderr)
+            self.assertEqual(result.stdout, "bundle\n")
+
     def test_build_context_includes_all_reviewable_assets_but_no_trial_runners(self):
         rules = (SERVICE.parent / ".dockerignore").read_text().splitlines()
         package = SERVICE / "yallmo_service"
@@ -136,16 +149,23 @@ class AppRuntimeTests(unittest.TestCase):
         self.assertFalse(self.listener_result(group, "socket:[999]"))
         self.assertFalse(self.listener_result(group.replace("user@1000.service/", ""), "socket:[123]"))
 
-    def test_readiness_does_not_accept_http_from_an_unrelated_listener(self):
+    def test_readiness_notifies_only_after_owned_listener_returns_http_200(self):
         opener = MagicMock()
-        opener.open.return_value.__enter__.return_value.status = 200
+        failed = MagicMock()
+        failed.__enter__.return_value.status = 503
+        healthy = MagicMock()
+        healthy.__enter__.return_value.status = 200
+        opener.open.side_effect = [failed, healthy]
         with patch.object(ready.os, "geteuid", return_value=1000), \
-                patch.object(ready, "owns_listener", side_effect=[False, True]) as owned, \
+                patch.dict(os.environ, {"NOTIFY_SOCKET": "/unused"}), \
+                patch.object(ready, "owns_listener", side_effect=[False, True, True]) as owned, \
                 patch.object(ready.urllib.request, "build_opener", return_value=opener), \
-                patch.object(ready.time, "sleep"):
+                patch.object(ready.time, "sleep"), \
+                patch.object(ready.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as notify:
             self.assertEqual(ready.main(), 0)
-        self.assertEqual(owned.call_count, 2)
-        opener.open.assert_called_once_with("http://127.0.0.1:8080/", timeout=2)
+        self.assertEqual(owned.call_count, 3)
+        self.assertEqual(opener.open.call_count, 2)
+        notify.assert_called_once_with(["/usr/bin/systemd-notify", "--ready"])
 
 
 if __name__ == "__main__":

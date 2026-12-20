@@ -52,11 +52,14 @@ boot**: only the private systemd managers start. Opening a shell waits for the
 manager, not for Yallmo, and never starts/builds the app. A failed bootstrap leaves
 the shell available for diagnostics.
 
-Native systemctl owns the jobs. Starting builds the checkout, launches Yallmo and
-waits for its own listener and website to be ready (15-minute unit startup limit).
-Restart stops the old process group, rebuilds and starts again. Stop leaves the
-manager available. There is no app restart loop, boot-enable action, saved-stop
-marker, or custom `yallmo-service` command.
+Native systemctl owns the jobs. Start waits for the build and for Yallmo's own
+listener to serve HTTP. If either hangs, one 5-minute startup deadline kills the
+service process group, marks the unit failed, and makes `systemctl` exit nonzero.
+Restart stops the old process group (with a separate two-minute stop timeout),
+then uses the same startup deadline. Use `systemctl --user status yallmo-dev.service`
+and the persistent log below to diagnose failures. Stop leaves the manager
+available. There is no app restart loop, boot-enable action, saved-stop marker,
+or custom `yallmo-service` command.
 
 The UI's **Rebuild & restart** submits the same fixed user-unit restart only for
 authenticated administrators. Add `admin: true` yourself to the intended existing
@@ -148,7 +151,7 @@ rerun the root hook. Do not repair this with recursive ownership changes.
 - `yallmo_service/namespace.py`, `assets/namespace.sh`, `assets/system/`: pinned handles, mounts and scoped cleanup.
 - `service/bash-env.sh`, `service/user-bus.sh`: workload-only shell composition and bus settings, not app-control wrappers.
 - `environment.py`, `assets/prepare-agent.sh`: explicit allowlist and agent-side directory checks.
-- `assets/user/`, `assets/launch.sh`, `ready.py`, `output.py`: build/run, owned-listener readiness and bounded logs.
+- `assets/user/`, `assets/start.sh`, `assets/launch.sh`, `ready.py`, `output.py`: bounded startup, owned-listener readiness and bounded logs.
 
 Unit templates substitute escaped `@WORKSPACE@` and `@SERVICE@` paths. Scripts
 execute directly from the installed package; private units/environment use

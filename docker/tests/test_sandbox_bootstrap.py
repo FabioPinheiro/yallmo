@@ -74,7 +74,11 @@ class RootBootstrapContracts(unittest.TestCase):
             self.assertIn("SYSTEMD_UNIT_PATH=/etc/systemd/user:/usr/lib/systemd/user", user_manager)
             unit = (state / "user-units/yallmo-dev.service").read_text()
             self.assertIn(f"WorkingDirectory={workspace}", unit)
-            self.assertIn('ExecStartPost=/usr/bin/python3 "' + str(SERVICE / "yallmo_service/ready.py") + '"', unit)
+            self.assertEqual([line for line in unit.splitlines() if line.startswith("ExecStart")],
+                             [f'ExecStart=/bin/bash "{SERVICE}/yallmo_service/assets/start.sh"'])
+            for setting in ("Type=notify", "NotifyAccess=all", "TimeoutStartSec=5min",
+                            "TimeoutStartFailureMode=kill", "TimeoutStopSec=2min", "Restart=no"):
+                self.assertIn(setting, unit.splitlines())
             self.assertIn("EnvironmentFile=/etc/systemd/user/yallmo-dev.env", unit)
             self.assertIn("StandardOutput=journal", unit)
             target = (state / "user-units/yallmo-namespace.target").read_text()

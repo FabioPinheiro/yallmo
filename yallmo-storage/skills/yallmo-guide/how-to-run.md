@@ -38,6 +38,8 @@ tail -F "$WORKSPACE_DIR/yallmo-storage/logs/yallmo.log"
 ```
 
 Open **http://localhost:8080**. SBX boot prepares systemd but leaves Yallmo stopped.
+Start and restart fail with a nonzero exit if build and HTTP readiness take more
+than five minutes. Restart has a separate two-minute stop timeout.
 The UI's **Rebuild & restart** stops, rebuilds and starts the app only for authenticated administrators (`admin: true`).
 
 Configuration and storage are the existing `./yallmo.yaml` and `./yallmo-storage`,

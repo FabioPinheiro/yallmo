@@ -20,6 +20,7 @@ service/yallmo_service/**
 service/yallmo_service/assets/**
 !service/yallmo_service/assets/namespace.sh
 !service/yallmo_service/assets/launch.sh
+!service/yallmo_service/assets/start.sh
 !service/yallmo_service/assets/prepare-agent.sh
 !service/yallmo_service/assets/journal.conf
 !service/yallmo_service/assets/system/

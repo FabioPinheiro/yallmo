@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""User-unit startup check: port 8080 must be owned by this unit and serve HTTP."""
+"""Notify systemd once port 8080 is owned by this unit and serves HTTP."""
 import os
 from pathlib import Path
+import subprocess
 import sys
 import time
-import urllib.error
 import urllib.request
 
 
@@ -35,22 +35,21 @@ def owns_listener():
 
 
 def main():
-    if os.geteuid() != 1000:
+    if os.geteuid() != 1000 or not os.environ.get("NOTIFY_SOCKET"):
         return 2
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    deadline = time.monotonic() + 600
-    while time.monotonic() < deadline:
+    while True:  # systemd enforces the deadline for the entire activation.
         if owns_listener():
             try:
                 with opener.open("http://127.0.0.1:8080/", timeout=2) as response:
                     response.read(1024)
-                    if response.status == 200:
-                        return 0
-            except (OSError, urllib.error.URLError):
+                    status = response.status
+            except OSError:
                 pass
+            else:
+                if status == 200:
+                    return subprocess.run(["/usr/bin/systemd-notify", "--ready"]).returncode
         time.sleep(0.5)
-    print("Yallmo did not become ready; inspect the persistent logs/yallmo.log", file=sys.stderr)
-    return 1
 
 
 if __name__ == "__main__":

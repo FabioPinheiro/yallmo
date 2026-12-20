@@ -1,7 +1,7 @@
 package fmgp.yallmo.webharness
 
 import com.raquo.laminar.api.L.{EventBus, Var}
-import fmgp.yallmo.model.{AgentId, MessageId}
+import fmgp.yallmo.model.{AgentId, ClientCapabilities, MessageId}
 import fmgp.yallmo.orchestration.{AgentTask, EventSession, GenerationContext, SessionId, SessionSummary}
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import scala.concurrent.ExecutionContext
@@ -178,6 +178,20 @@ private[webharness] final case class ChatState(
 
 /** A terminal reply from a successful local submission, not a transcript or history-loading event. */
 private[webharness] final case class CompletedChatReply(conversation: String, text: String)
+
+private[webharness] object ChatModel {
+
+  /** Reply rendering in the Vite app: voice controls and blob downloads are not reply media renderers. */
+  private val renderingCapabilities = ClientCapabilities(
+    markdown = true,
+    mermaid = true,
+    latex = false,
+    images = false,
+    video = false,
+    audio = false,
+    interactiveHtml = false
+  )
+}
 
 /** App-owned drafts and terminal bookkeeping; the mounted Chat or graph session composer owns the scoped event feed. No
   * authoring replay.
@@ -564,7 +578,8 @@ private[webharness] final class ChatModel(
           initializedIdentity.get,
           s.current.snapshot.flatMap(_.messages.lastOption.map(_.id)),
           s.current.resetContinuation,
-          newRecoveryId
+          newRecoveryId,
+          clientCapabilities = Some(ChatModel.renderingCapabilities)
         )
         val pending = ChatPendingTurn(key, params, connectionInfo.get.serverInstanceId)
         if feedOwner == s.active then feedOwner = key

@@ -121,6 +121,11 @@ session or change the client's bounded reconnect/no-request-replay policy.
 
 ### Page-specific calls
 
+The web harness sends a complete `clientCapabilities` rendering snapshot with each new or existing `turn.submit`,
+including replies to a selected Graph session. The Vite app advertises Markdown and fenced Mermaid diagrams only:
+Markdown images become alt-text placeholders, blobs are downloads, and dictation and Read are not inline media renderers.
+Continue and Regenerate (`turn.generate`) use saved history rather than sending a new snapshot.
+
 | Page / route | Methods used | Trigger and reason | Data scope / caveat |
 | --- | --- | --- | --- |
 | Chat — `#/chat` | `events.subscribe` with `inventory`; `events.update`; `events.unsubscribe` | Mounted, visible, connected Chat owns a session-inventory feed to populate and update conversation navigation. | All summaries, not all transcripts. It does not use `sessions.list` for this current live inventory path. |

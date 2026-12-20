@@ -281,6 +281,38 @@ final class ChatModelSuite extends FunSuite {
     h.close()
   }
 
+  test("turn.submit serializes the complete web chat rendering snapshot for new and existing conversations") {
+    for existing <- List(false, true) do {
+      val h = new Harness
+      val target = h.target
+      if existing then {
+        h.model.resume(target.value)
+        h.baseline(List(first))
+      } else h.baseline()
+      val turn = h.send()
+      val expectedTarget = if existing then TurnSubmit.Target.Existing(target) else TurnSubmit.Target.New(Some(target))
+      assertEquals(h.params[TurnSubmit.Params](turn).target, expectedTarget)
+      val capabilities = turn.params.fields.toMap.get("clientCapabilities").collect { case value: Json.Obj =>
+        value.fields.toMap
+      }
+      assertEquals(
+        capabilities,
+        Some(
+          Map[String, Json](
+            "markdown" -> Json.Bool(true),
+            "mermaid" -> Json.Bool(true),
+            "latex" -> Json.Bool(false),
+            "images" -> Json.Bool(false),
+            "video" -> Json.Bool(false),
+            "audio" -> Json.Bool(false),
+            "interactiveHtml" -> Json.Bool(false)
+          )
+        )
+      )
+      h.close()
+    }
+  }
+
   test("graph session replies reuse Existing submissions and a session feed without another inventory feed") {
     val h = new Harness
     h.model.leave()

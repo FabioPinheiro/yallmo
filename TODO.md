@@ -9,7 +9,7 @@ Pending work is grouped by area. Completed items are recorded at the end; moving
 - [ ] UI - Remove remove the top bar in the graph bar (it just says "Conversation graph" there is no need for that) 
 - [x] UI - The Raw button is missing. We show all message as processed Markdown. Buy show time I want to see the raw to copy some part of the text.
 - [ ] Context - We should Send context about the front end Supported Capabilities:
-    - [ ] APP Context - The front end support Mermaid Diagrams
+    - [x] APP Context - Report Markdown and Mermaid rendering support from the web app
     - [ ] APP Context - Front end should have a tool to inspect the logs notifications errors What is the UI showing and what text is selected.
 
 ## Maintenance and cleanup

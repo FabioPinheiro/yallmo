@@ -162,11 +162,25 @@ class SandboxLauncherTests(unittest.TestCase):
             self.assertEqual(result.stdout.splitlines(), [str(profile), "1", "/opt/playwright-browsers",
                              "--version"])
             self.assertEqual(before, {p.name: p.read_bytes() for p in profile.iterdir()})
-            (profile / "auth.json").write_text('{"other":"synthetic-secret"}')
+            auth = profile / "auth.json"
+            proxy_auth = json.loads(before["auth.json"])
+            other_auth = {"other": {"type": "api_key", "key": "synthetic-secret"}}
+            for label, credentials in (("other provider only", other_auth),
+                                       ("mixed providers", {**proxy_auth, **other_auth})):
+                with self.subTest(profile=label):
+                    auth.write_text(json.dumps(credentials))
+                    before = {p.name: p.read_bytes() for p in profile.iterdir()}
+                    result = subprocess.run(["bash", str(script)], env=env, text=True, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(before, {p.name: p.read_bytes() for p in profile.iterdir()})
+
+            auth.write_text(json.dumps({**other_auth, "sbx-openai": other_auth["other"]}))
+            invalid_auth = auth.read_bytes()
             failed = subprocess.run(["bash", str(script)], env=env, text=True, capture_output=True)
             self.assertEqual(failed.returncode, 1)
             self.assertIn("public OAuth sentinel", failed.stderr)
             self.assertNotIn("synthetic-secret", failed.stdout + failed.stderr)
+            self.assertEqual(invalid_auth, auth.read_bytes())
             (profile / "settings.json").unlink()
             failed = subprocess.run(["bash", str(script)], env=env, text=True, capture_output=True)
             self.assertEqual(failed.returncode, 1)

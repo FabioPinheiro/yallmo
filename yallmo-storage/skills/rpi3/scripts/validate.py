@@ -40,6 +40,7 @@ def validate():
         ast.parse(path.read_text(), filename=str(path))
     cfg = json.loads((ROOT / 'assets/program/config.example.json').read_text())
     assert cfg['interval_seconds'] > 0 and isinstance(cfg['shuffle'], bool)
+    assert type(cfg['screen_rotation']) is int and cfg['screen_rotation'] == 0
     assert cfg['album_url'] == 'REPLACE_WITH_APPROVED_SHARED_GOOGLE_PHOTOS_LINK'
     for path in (ROOT / 'assets/systemd').iterdir():
         unit = configparser.ConfigParser(interpolation=None)
@@ -52,6 +53,10 @@ def validate():
     assert display['Service']['StandardInput'] == 'tty'
     assert display['Service']['ExecStartPre'] == '+/usr/bin/chvt 7'
     assert display['Service']['ExecStopPost'] == '+/usr/bin/chvt 1'
+    timer = configparser.ConfigParser(interpolation=None)
+    timer.read(ROOT / 'assets/systemd/photo-frame-sync.timer')
+    assert timer['Timer']['OnUnitInactiveSec'] == '5min'
+    assert timer['Timer']['Unit'] == 'photo-frame-sync.service'
     for line in (ROOT / 'assets/SHA256SUMS').read_text().splitlines():
         digest, name = line.split('  ', 1)
         path = (ROOT / 'assets' / name).resolve()
@@ -77,7 +82,7 @@ def validate():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--test', action='store_true', help='Also run the 17 offline program tests')
+    parser.add_argument('--test', action='store_true', help='Also run the offline program tests')
     args = parser.parse_args()
     sys.dont_write_bytecode = True
     validate()

@@ -13,8 +13,8 @@ operate this slideshow.
 
 - [Inventory and architecture](references/setup.md): machine, paths, services,
   startup and program behavior.
-- [Operations](references/operations.md): intervals, albums, immediate sync,
-  keyboard, service control, Wi-Fi recovery and SSH.
+- [Operations](references/operations.md): intervals, portrait rotation, albums,
+  immediate sync, keyboard, service control, Wi-Fi recovery and SSH.
 - [Troubleshooting](references/troubleshooting.md): black screens, HDMI reconnect
   banners, EDID failures, framebuffer versus actual output, and power flags.
 - [Restore guide](references/restore.md): prerequisites and deliberate deployment
@@ -72,7 +72,14 @@ vcgencmd get_throttled
 
 - **Ctrl+Alt+F2**: normal text console. **Ctrl+Alt+F7**: slideshow.
 - Live settings: `/home/fabio/photo-frame/config.json`.
-- Last requested interval: **5 seconds**, shuffle enabled. Re-read live settings.
+- Photo hold time: **5 seconds**, shuffle enabled. Re-read live settings.
+- The user sync timer checks Google Photos **five minutes after each sync
+  finishes**. This is separate from the photo hold time. See
+  [album update schedule](references/operations.md#change-the-album-update-schedule).
+- Portrait rotation: `screen_rotation` is `90` for a monitor turned clockwise
+  as viewed from the front, `270` for counterclockwise, or `0` for landscape.
+  The live setting `270` was applied and the operator confirmed it looks right.
+  See [rotation instructions](references/operations.md#mount-the-screen-in-portrait).
 - A settings change normally requires
   `sudo systemctl restart photo-frame-display.service` to take effect.
 - Request a download without sudo:
@@ -86,6 +93,6 @@ an installation that may have changed since this record.
 
 Run `python3 scripts/validate.py` from this skill directory. With the bundled
 Python dependencies installed in a separate venv, use that venv's Python with
-`scripts/validate.py --test` to run the 17 offline tests too. The
+`scripts/validate.py --test` to run the 18 offline tests too. The
 [validator](scripts/validate.py) never contacts the Pi, installs dependencies,
 changes boot settings, or starts services.

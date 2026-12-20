@@ -2,6 +2,7 @@
   "album_url": "REPLACE_WITH_APPROVED_SHARED_GOOGLE_PHOTOS_LINK",
   "interval_seconds": 5,
   "shuffle": true,
+  "screen_rotation": 0,
   "download_width": 2048,
   "download_height": 1152,
   "cache_limit_mb": 2048,

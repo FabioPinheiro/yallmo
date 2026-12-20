@@ -1,9 +1,9 @@
 [Unit]
-Description=Refresh slideshow album hourly
+Description=Refresh slideshow album every five minutes
 
 [Timer]
 OnBootSec=45s
-OnUnitInactiveSec=1h
+OnUnitInactiveSec=5min
 AccuracySec=30s
 Unit=photo-frame-sync.service
 

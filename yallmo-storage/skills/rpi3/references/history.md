@@ -1,7 +1,7 @@
 # Session evidence and decision record
 
-This summarizes the setup conversation and tool results, not a fresh inspection
-of the Pi at skill-creation time. Source provenance is recorded separately.
+This summarizes the setup conversation and later recorded Pi checks. Source
+provenance is recorded separately.
 
 ## Decisions and observed results
 
@@ -28,6 +28,10 @@ of the Pi at skill-creation time. Source provenance is recorded separately.
 | New album | Operator supplied a different link. It was accessible with two photos; config was updated and both cached successfully. Remote restart was initially blocked by sudo and the operator was told to restart it. |
 | Interval changes | Requested 30 -> 15 -> 10 -> 8 -> **5 seconds**. The later interval edits and sudo service restarts succeeded. Shuffle remained enabled. |
 | Cache Q&A | Hourly and startup sync behavior explained, including empty/inaccessible-album cache retention and the difference between rebooting and restarting only the display. |
+| Portrait orientation | Added renderer-only rotation and saved `screen_rotation: 90` for a clockwise-mounted screen. All 18 offline tests passed on the Pi, including both portrait directions. The display restart was blocked by sudo; the running process did not change and the physical orientation was not verified. |
+| Power recheck during portrait work | `vcgencmd get_throttled` returned `0x50005` (active undervoltage and throttling plus historical flags). The slideshow was running with a 5-second hold interval. |
+| Portrait orientation confirmed | Changed `screen_rotation` to `270` and restarted the system display service successfully. The operator confirmed the display looked right. The observed framebuffer gives a 1080×1920 portrait slideshow area (9:16). |
+| Five-minute album checks | Changed the user sync timer from `OnUnitInactiveSec=1h` to `5min`, reloaded and restarted it, and verified it was active, enabled, and had a next run scheduled. Boot delay, failure retry, and the five-second photo hold were unchanged. |
 
 ## Known current limitations, not implemented promises
 

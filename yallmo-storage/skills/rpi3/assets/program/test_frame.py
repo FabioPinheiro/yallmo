@@ -108,5 +108,29 @@ class FramebufferWakeTests(unittest.TestCase):
             ioctl.assert_not_called()
 
 
+class FramebufferRotationTests(unittest.TestCase):
+    def test_portrait_photo_fills_rotated_screen_in_both_directions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'portrait.png'
+            image = frame.Image.new('RGB', (2, 3), 'red')
+            image.putpixel((0, 0), (0, 255, 0))
+            image.save(path)
+            fb = frame.Framebuffer.__new__(frame.Framebuffer)
+            fb.width, fb.height = 3, 2
+            fb.channels = [(11, 5, 0), (5, 6, 0), (0, 5, 0)]
+            fb.alpha = (0, 0, 0)
+            fb.pixels = frame.np.zeros((2, 3), dtype='<u2')
+            fb.wake = MagicMock()
+            red, green = 0xf800, 0x07e0
+            for rotation, expected in (
+                (90, [[red, red, red], [green, red, red]]),
+                (270, [[red, red, green], [red, red, red]]),
+            ):
+                with self.subTest(rotation=rotation):
+                    fb.screen_rotation = rotation
+                    fb.show(path)
+                    self.assertEqual(fb.pixels.tolist(), expected)
+
+
 if __name__ == '__main__':
     unittest.main()

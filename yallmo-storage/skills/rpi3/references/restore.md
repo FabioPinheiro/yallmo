@@ -88,7 +88,9 @@ fi
 
 Edit the private `config.json` to replace the album placeholder before syncing.
 Validate that only intended settings changed. The default example is 5 seconds,
-shuffle, 2048x1152 download bounds, a 2048 MiB cache, fb0 and tty7.
+shuffle, landscape orientation, 2048x1152 download bounds, a 2048 MiB cache,
+fb0 and tty7. For vertical mounting, use the
+[portrait instructions](operations.md#mount-the-screen-in-portrait).
 
 Create/use an isolated environment, **without sudo pip**:
 
@@ -102,8 +104,9 @@ cd /home/fabio/photo-frame
 The lock records the versions from the setup session. If a package/version or
 wheel is unavailable on the target, stop and report that mismatch; do not
 silently update dependencies while calling the result an exact restoration.
-The skill's offline tests were also rerun locally with the locked dependencies;
-that is not a hardware test or proof of a Google API format that may change.
+Passing the offline tests is not a hardware test or proof of a Google API
+format that may change. See [source provenance](../assets/program/PROVENANCE.md)
+for recorded test runs.
 
 If needed, append (never replace) video membership and enable lingering:
 

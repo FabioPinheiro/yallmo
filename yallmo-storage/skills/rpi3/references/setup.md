@@ -68,13 +68,16 @@ Do not collect the cache, manifest title, raw album page, network passwords,
 
 ## Settings
 
-The final requested configuration in the setup conversation was:
+This sanitized example uses the requested 5-second interval and the default
+landscape orientation. See the [portrait instructions](operations.md#mount-the-screen-in-portrait)
+for the live rotation setting.
 
 ```json
 {
   "album_url": "REPLACE_WITH_APPROVED_SHARED_GOOGLE_PHOTOS_LINK",
   "interval_seconds": 5,
   "shuffle": true,
+  "screen_rotation": 0,
   "download_width": 2048,
   "download_height": 1152,
   "cache_limit_mb": 2048,
@@ -85,8 +88,11 @@ The final requested configuration in the setup conversation was:
 
 - Preserve the existing live album URL when changing an unrelated setting.
 - Image download dimensions are a bounding box, **not** the HDMI resolution.
-- Photos are centered on black and not cropped. Portrait images on a widescreen
-  screen naturally have black borders.
+- Photos are centered on black and not cropped. In portrait mode, fitting uses
+  swapped framebuffer dimensions and the finished canvas is counter-rotated.
+  Only slideshow pixels are rotated, not the HDMI output mode or text console.
+  The observed 1920×1080 framebuffer gives a 1080×1920 portrait slideshow area
+  (9:16). The operator confirmed `screen_rotation: 270` looked right.
 - EXIF orientation is applied. Cache JPEG quality is 88.
 - Video items use a still thumbnail, not video playback. There is no audio,
   slideshow animation, arrow-key navigation, or on-screen menu.
@@ -124,8 +130,9 @@ The final requested configuration in the setup conversation was:
 
 `~/.config/systemd/user/photo-frame-sync.timer`:
 
-- `OnBootSec=45s`, `OnUnitInactiveSec=1h`, `AccuracySec=30s`.
-- Starts shortly after boot and then approximately hourly after completed runs.
+- `OnBootSec=45s`, `OnUnitInactiveSec=5min`, `AccuracySec=30s`.
+- Checks shortly after boot and about five minutes after each completed sync.
+  The five-second display interval is independent.
 - User lingering is required for operation without a logged-in user.
 - The display does not wait for networking or a completed sync: cached photos
   are usable immediately. A fresh empty cache waits for the first image.

@@ -35,6 +35,8 @@ from console import VirtualConsole
 ROOT = Path(__file__).resolve().parent
 LOG = logging.getLogger("photo-frame")
 STOP = threading.Event()
+# Counter-rotate the pixels relative to the physical turn of the monitor.
+SCREEN_TRANSPOSE = {90: Image.Transpose.ROTATE_90, 270: Image.Transpose.ROTATE_270}
 
 
 def atomic_json(path, value):
@@ -53,6 +55,9 @@ def config():
     cfg = json.loads((ROOT / "config.json").read_text())
     if cfg["interval_seconds"] < 1:
         raise ValueError("interval_seconds must be positive")
+    rotation = cfg.get("screen_rotation", 0)
+    if type(rotation) is not int or rotation not in (0, 90, 270):
+        raise ValueError("screen_rotation must be 0, 90, or 270")
     return cfg
 
 
@@ -200,7 +205,8 @@ def sync(cfg):
 
 
 class Framebuffer:
-    def __init__(self, path):
+    def __init__(self, path, screen_rotation=0):
+        self.screen_rotation = screen_rotation
         self.fd = os.open(path, os.O_RDWR)
         try:
             var = bytearray(160)
@@ -225,7 +231,8 @@ class Framebuffer:
         except Exception:
             os.close(self.fd)
             raise
-        LOG.info("Framebuffer: %dx%d, %d bpp", self.width, self.height, self.bpp)
+        LOG.info("Framebuffer: %dx%d, %d bpp; screen rotation: %d degrees",
+                 self.width, self.height, self.bpp, self.screen_rotation)
 
     def wake(self):
         # FBIOBLANK is a display power-management operation, not a harmless
@@ -237,11 +244,15 @@ class Framebuffer:
             pass
 
     def show(self, path):
+        transpose = SCREEN_TRANSPOSE.get(self.screen_rotation)
+        width, height = (self.height, self.width) if transpose is not None else (self.width, self.height)
         with Image.open(path) as original:
             image = ImageOps.contain(ImageOps.exif_transpose(original).convert("RGB"),
-                                     (self.width, self.height), Image.Resampling.LANCZOS)
-            canvas = Image.new("RGB", (self.width, self.height), "black")
-            canvas.paste(image, ((self.width - image.width) // 2, (self.height - image.height) // 2))
+                                     (width, height), Image.Resampling.LANCZOS)
+            canvas = Image.new("RGB", (width, height), "black")
+            canvas.paste(image, ((width - image.width) // 2, (height - image.height) // 2))
+        if transpose is not None:
+            canvas = canvas.transpose(transpose)
         rgb = np.asarray(canvas)
         packed = np.zeros((self.height, self.width), dtype=np.uint32)
         for channel, (offset, bits, msb) in enumerate(self.channels):
@@ -270,7 +281,7 @@ def cached_files():
 
 def display(cfg, once=False):
     with VirtualConsole(cfg.get("tty", "/dev/tty7")) as console:
-        fb = Framebuffer(cfg["framebuffer"])
+        fb = Framebuffer(cfg["framebuffer"], cfg.get("screen_rotation", 0))
         try:
             def wait_for_console():
                 while not STOP.is_set():

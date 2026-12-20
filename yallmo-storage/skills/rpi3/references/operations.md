@@ -46,6 +46,29 @@ If sudo fails, say **settings saved, restart pending**, not “photos now change
 the new interval.” Do not intentionally crash the process as a sudo workaround.
 On the next boot it will read the saved configuration.
 
+## Mount the screen in portrait
+
+Set `screen_rotation` in `/home/fabio/photo-frame/config.json`, preserving the
+private album URL and all other settings. Choose the physical rotation **as
+viewed from the front**:
+
+| Value | Monitor position |
+|---|---|
+| `0` (or omitted) | Landscape |
+| `90` | Turned clockwise |
+| `270` | Turned counterclockwise |
+
+Restart only `photo-frame-display.service` with `sudo systemctl restart
+photo-frame-display.service`. No reboot, HDMI mode change, or album sync is
+needed. The renderer fits each photo into the portrait area without cropping,
+then rotates the pixels for the physical screen. Text consoles are not rotated.
+
+Check that the startup log shows the chosen value (`screen rotation: 270 degrees`
+on the confirmed setup) and that photos are being drawn. Ask someone at the monitor to confirm
+that photos are upright; if they're upside down, switch between `90` and `270`
+and restart again. If sudo is unavailable, report the saved setting separately
+from the still-running process.
+
 ## Change the album
 
 1. Confirm the operator supplied/approved a Google Photos **shared album link**.
@@ -83,9 +106,12 @@ restart or direct display evidence.
 
 ### New or removed photos
 
-The hourly sync downloads new photos and deletes cached items absent from a
-successfully enumerated **nonempty** album. It also runs shortly after boot.
-Offline operation cannot detect remote edits; cached photos keep playing.
+The sync downloads new photos and deletes cached items absent from a
+successfully enumerated **nonempty** album. The timer checks shortly after boot
+and five minutes after each sync finishes. The renderer picks up the new
+playlist at the next cycle boundary; timer activation alone does not mean new
+photos are already visible. Offline operation cannot detect remote edits;
+cached photos keep playing.
 
 Request an immediate check, without sudo:
 
@@ -97,6 +123,23 @@ systemctl --user start --no-block photo-frame-sync.service
 existing IDs are not redownloaded merely because their remote photo was edited;
 an already-drawn image may remain visible until replaced. See setup.md for exact
 cache/playlist behavior.
+
+## Change the album update schedule
+
+Edit `OnUnitInactiveSec` in
+`~/.config/systemd/user/photo-frame-sync.timer` (currently `5min`). It counts
+from completion of the previous sync, so a long sync does not overlap the
+next run. `OnBootSec=45s` and `AccuracySec=30s` are unchanged. The service's
+five-minute retry after failure is a separate setting.
+
+Apply and verify as `fabio`, without sudo or a display restart:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user restart photo-frame-sync.timer
+systemctl --user show photo-frame-sync.timer -p ActiveState -p UnitFileState -p TimersMonotonic
+systemctl --user list-timers photo-frame-sync.timer --no-pager
+```
 
 ## Keyboard and console access
 

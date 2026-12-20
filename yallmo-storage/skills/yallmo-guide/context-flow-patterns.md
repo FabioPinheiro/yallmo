@@ -35,6 +35,10 @@ AI context-flow patterns are reusable ways to decide what information reaches an
   - [ ] Tool-trace pruning
   - [x] Context retrieval
   - [ ] Cached specialist
+  - [ ] Swarm
+    - Need unbound parallelism work
+    - Need Machine capable of running
+    - Need Commication tools 
 - REVIEW OpenAI flow
   - [ ] [Persistent Reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning) what is?
   - [ ] [Background mode](https://developers.openai.com/api/docs/guides/background) - 

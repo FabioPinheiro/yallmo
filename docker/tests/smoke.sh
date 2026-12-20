@@ -24,6 +24,11 @@ docker run --rm "$image" bash -euc '
     rm "$probe"
   done
   test -x /bin/sh && test -x /bin/bash
+  # The runtime uses tini; the Pebble binary from Ubuntu must not ship.
+  if [[ -e /usr/bin/pebble || -L /usr/bin/pebble ]]; then
+    printf "Unexpected /usr/bin/pebble in the runtime image.\n" >&2
+    exit 1
+  fi
   test -s /etc/ssl/certs/ca-certificates.crt
   . /etc/os-release; test "$ID" = ubuntu
   python --version; python3 -m pip --version; python3 -m venv /tmp/check-venv

@@ -75,6 +75,10 @@ installs npm/Pi: this patch does not remediate npm installations performed later
 
 ## Image scan
 
+The runtime image removes Ubuntu's bundled `/usr/bin/pebble`: Yallmo uses `tini`
+instead. This removes the vulnerable Go binary from the runtime filesystem
+without suppressing its Trivy findings.
+
 ```bash
 # Build
 docker buildx build --pull --no-cache --load --provenance=false -f docker/Dockerfile --target runtime -t yallmo:local .
@@ -82,14 +86,18 @@ docker buildx build --pull --no-cache --load --provenance=false -f docker/Docker
 ### Scan on docker vs Scan on macOS ###
 
 # Scan exactly as CI does
-mkdir -p /tmp/yallmo-scan
+mkdir -p /tmp/yallmo-scan /tmp/yallmo-trivy/tmp /tmp/yallmo-trivy/cache
 docker save --output /tmp/yallmo-scan/image.tar yallmo:local
 docker run --rm \
-  --mount type=bind,src=/tmp/yallmo-scan,dst=/scan,readonly \
-  aquasec/trivy:latest image \
-  --input /scan/image.tar \
-  --exit-code 1 \
-  --severity HIGH,CRITICAL
+     --mount type=bind,src=/tmp/yallmo-scan,dst=/scan,readonly \
+     --mount type=bind,src=/tmp/yallmo-trivy,dst=/trivy-work \
+     -e TMPDIR=/trivy-work/tmp \
+     aquasec/trivy:latest image \
+     --cache-dir /trivy-work/cache \
+     --input /scan/image.tar \
+     --exit-code 1 \
+     --severity HIGH,CRITICAL
+
 rm /tmp/yallmo-scan/image.tar; rmdir /tmp/yallmo-scan
 
 # Optional: run Trivy on macOS

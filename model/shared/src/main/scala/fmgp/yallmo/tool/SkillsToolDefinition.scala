@@ -50,20 +50,24 @@ object SkillsToolDefinition extends ToolDefinition {
 
   /** Only call after execution availability has been established by the runner/resolver. */
   def renderCatalog(skills: Iterable[Skill], definitions: Iterable[FunctionToolDefinition]): String = {
-    val catalog = if definitions.exists(_ == ReadSkillDefinition) then Skill.renderCatalog(skills) else ""
-    if catalog.isEmpty then ""
-    else {
-      val search = if definitions.exists(_ == SearchSkillsDefinition) then
-        " Search with searchSkills when the relevant skill or section is unclear. Search excerpts do not load skills; read the main instructions before following newly discovered procedural guidance."
-      else ""
+    val hasReader = definitions.exists(_ == ReadSkillDefinition)
+    val hasSearch = hasReader && definitions.exists(_ == SearchSkillsDefinition)
+    val catalog = if hasReader then Skill.renderCatalog(skills) else ""
+    if catalog.nonEmpty then {
+      val search = if hasSearch then s" $SearchGuidance" else ""
       s"$catalog\n\n$ActivationGuidance$search"
-    }
+    } else if hasSearch && skills.exists(!_.disableModelInvocation) then SearchGuidance
+    else ""
   }
 
   val ActivationGuidance: String =
     "When a task matches an available skill, follow its instructions. " +
       "If its main instructions are not already present in the current context, call readSkill with its name to load them. " +
       "Load additional supporting Markdown files only as needed, using their exact paths relative to SKILL.md " +
-      "as referenced in the instructions or returned by searchSkills. Main instructions and each supporting file are independent loads. " +
+      "as referenced in the instructions. Main instructions and each supporting file are independent loads. " +
       "Reuse previously loaded instructions across turns; a new user message alone does not require reloading."
+
+  private val SearchGuidance: String =
+    "Search with searchSkills when the relevant skill or section is unclear. Search excerpts do not load skills; " +
+      "use readSkill to load the main instructions before following newly discovered procedural guidance."
 }

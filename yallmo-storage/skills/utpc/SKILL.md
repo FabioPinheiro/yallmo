@@ -1,6 +1,7 @@
 ---
 name: utpc
 description: "Use when creating, reviewing or updating UTCP (UTPC in this project) JSON manuals for HTTP APIs: tool descriptions, input/output schemas, parameter mappings and authentication placeholders."
+hide-from-catalog: true
 ---
 
 # Writing UTCP manuals

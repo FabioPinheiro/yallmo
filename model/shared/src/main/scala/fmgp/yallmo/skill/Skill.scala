@@ -11,6 +11,8 @@ package fmgp.yallmo.skill
   * @param metadata
   *   Application-only structured data from SKILL.metadata.yaml, empty when absent. Never included in model-facing
   *   catalogs or readSkill results; it does not affect instructions, invocation policy or permissions.
+  * @param hideFromCatalog
+  *   Whether to omit the skill from the model's available-skills list without affecting search or reads.
   */
 final case class Skill(
     name: String,
@@ -18,7 +20,8 @@ final case class Skill(
     instructions: SkillContent,
     disableModelInvocation: Boolean = false,
     sections: Map[String, SkillContent] = Map.empty,
-    metadata: SkillMetadata = SkillMetadata.empty
+    metadata: SkillMetadata = SkillMetadata.empty,
+    hideFromCatalog: Boolean = false
 ) {
 
   /** Canonical reference for the main instructions. */
@@ -42,7 +45,8 @@ object Skill {
 
   /** Advertise visible skills in supplied order, without an empty wrapper when none can be advertised. */
   def renderCatalog(skills: Iterable[Skill]): String = {
-    val entries = skills.iterator.filterNot(_.disableModelInvocation).map(_.renderCatalogEntry).toVector
+    val entries =
+      skills.iterator.filterNot(s => s.disableModelInvocation || s.hideFromCatalog).map(_.renderCatalogEntry).toVector
     if entries.isEmpty then ""
     else
       entries

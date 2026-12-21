@@ -1,6 +1,7 @@
 ---
 name: fabiopinheiro-portfolio
 description: "Use when designing, implementing, reviewing or moving Fábio Pinheiro's personal CV website. The user-reviewed bridge covering architecture, logic flows, visible output, decisions and validation."
+hide-from-catalog: true
 ---
 
 # Fábio Pinheiro website

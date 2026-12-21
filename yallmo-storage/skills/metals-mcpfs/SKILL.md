@@ -1,6 +1,7 @@
 ---
 name: metals-mcpfs
 description: "Use when exploring Scala code with Metals MCP through MCPFS: mount setup, tool discovery, module/symbol/type/source inspection, build readiness, timeout diagnosis, and safe unmounting. Also use when troubleshooting this bridge in Yallmo's sandbox."
+hide-from-catalog: true
 ---
 
 # Metals MCP through MCPFS

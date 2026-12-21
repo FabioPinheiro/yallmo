@@ -23,12 +23,13 @@ final class SkilSuite extends FunSuite {
     )
   }
 
-  test("renderCatalog preserves order and omits disabled skills and empty wrappers") {
+  test("renderCatalog preserves order and omits search-only and disabled skills") {
     val last = Skill("z", "Last alphabetically", SkillContent("PRIVATE BODY"))
     val first = Skill("a", "First alphabetically", SkillContent("PRIVATE BODY"))
     val disabled = Skill("hidden", "PRIVATE METADATA", SkillContent("PRIVATE BODY"), disableModelInvocation = true)
+    val searchOnly = Skill("search-only", "NOT ADVERTISED", SkillContent("BODY"), hideFromCatalog = true)
     assertEquals(
-      Skill.renderCatalog(Seq(last, disabled, first)),
+      Skill.renderCatalog(Seq(last, disabled, searchOnly, first)),
       """<available_skills>
         |  <skill>
         |    <name>z</name>
@@ -41,7 +42,7 @@ final class SkilSuite extends FunSuite {
         |</available_skills>""".stripMargin
     )
     assertEquals(Skill.renderCatalog(Seq.empty), "")
-    assertEquals(Skill.renderCatalog(Seq(disabled)), "")
+    assertEquals(Skill.renderCatalog(Seq(disabled, searchOnly)), "")
   }
 
   test("canonical references identify exactly one main body or supporting section") {
@@ -70,7 +71,7 @@ final class SkilSuite extends FunSuite {
     assertEquals(context.skills.head, skill)
     assertEquals(
       skill.productElementNames.toVector,
-      Vector("name", "description", "instructions", "disableModelInvocation", "sections", "metadata")
+      Vector("name", "description", "instructions", "disableModelInvocation", "sections", "metadata", "hideFromCatalog")
     )
     assertEquals(Skill("brief", "Be brief", SkillContent("Use few words")).sections, Map.empty[String, SkillContent])
     assert(!Skill("brief", "Be brief", SkillContent("Use few words")).disableModelInvocation)

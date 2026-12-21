@@ -56,6 +56,23 @@ final class FileSkillServiceSuite extends FunSuite {
     }
   }
 
+  test("hide-from-catalog is an independent, optional boolean in SKILL.md") {
+    withRoot { root =>
+      def skill(name: String, flags: String): String = s"---\nname: $name\ndescription: Guide\n$flags---\nBody\n"
+      write(root, "search-only", skill("search-only", "hide-from-catalog: true\n"))
+      write(root, "advertised", skill("advertised", "hide-from-catalog: false\n"))
+      write(root, "default", skill("default", ""))
+      write(root, "invalid", skill("invalid", "hide-from-catalog: 'true'\n"))
+      val service = run(FileSkillService.make(Some(root)))
+      assertEquals(
+        service.catalog.map(s => s.name -> s.hideFromCatalog).toMap,
+        Map("search-only" -> true, "advertised" -> false, "default" -> false)
+      )
+      assert(service.catalog.forall(!_.disableModelInvocation))
+      assertEquals(service.diagnostics.map(_.entry), Vector("invalid"))
+    }
+  }
+
   test("optional sidecar retains structured unknown fields and is cached independently of instructions and policy") {
     withRoot { root =>
       write(root, "guide", document("guide"))

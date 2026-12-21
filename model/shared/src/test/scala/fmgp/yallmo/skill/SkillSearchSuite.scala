@@ -56,4 +56,14 @@ final class SkillSearchSuite extends FunSuite {
     val both = SkillsToolDefinition.renderCatalog(skills, SkillsToolDefinition.functions)
     assert(both.contains("searchSkills") && both.contains("readSkill"))
   }
+
+  test("search-only skills get guidance without a catalog only when the reader and search are executable") {
+    val skill = Skill("guide", "Guide", SkillContent("body"), hideFromCatalog = true)
+    val both = SkillsToolDefinition.functions
+    val guidance = SkillsToolDefinition.renderCatalog(Seq(skill), both)
+    assert(guidance.contains("searchSkills") && guidance.contains("readSkill"))
+    assert(!guidance.contains("<available_skills>"))
+    for unavailable <- both do assertEquals(SkillsToolDefinition.renderCatalog(Seq(skill), both - unavailable), "")
+    assertEquals(SkillsToolDefinition.renderCatalog(Seq(skill.copy(disableModelInvocation = true)), both), "")
+  }
 }

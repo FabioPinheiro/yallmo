@@ -1,6 +1,7 @@
 ---
 name: reflection-interviewer
 description: Interview the user to capture project experience, practical knowledge, reasoning, and open questions in a reusable document. Use when asked to interview, document learnings, capture a personal reflection, or turn that reflection into a first-person story or LinkedIn post.
+hide-from-catalog: true
 ---
 
 # Reflection interviewer

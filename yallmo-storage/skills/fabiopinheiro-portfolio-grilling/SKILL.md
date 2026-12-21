@@ -1,6 +1,7 @@
 ---
 name: fabiopinheiro-portfolio-grilling
 description: "Use when Fábio wants to be grilled about his experience or improve his portfolio evidence. Review available conversations with the portfolio agent to find unanswered visitor questions, then interview Fábio and update fabiopinheiro-portfolio-experiences from confirmed answers."
+hide-from-catalog: true
 ---
 
 # Fábio Pinheiro — portfolio grilling

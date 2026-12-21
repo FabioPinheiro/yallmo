@@ -1,6 +1,7 @@
 ---
 name: rpi3
 description: "Operate, document, restore, or troubleshoot Fábio's Raspberry Pi 3 Google Photos slideshow: headless Debian, direct HDMI framebuffer rendering on tty7, Python program, systemd services, album caching, Wi-Fi/SSH recovery, and HDMI/EDID or undervoltage problems. Use for rpi3, slideshow settings, album changes, display or keyboard issues, and this Pi's setup."
+hide-from-catalog: true
 ---
 
 # rpi3 — Raspberry Pi Google Photos frame

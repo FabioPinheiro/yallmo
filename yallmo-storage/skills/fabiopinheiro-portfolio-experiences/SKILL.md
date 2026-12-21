@@ -1,6 +1,7 @@
 ---
 name: fabiopinheiro-portfolio-experiences
 description: "Use when answering questions about Fábio Pinheiro's experience, projects and engineering contributions, or preparing evidence-led CVs, cover letters and interview answers. Contains draft evidence; not blanket publication approval."
+hide-from-catalog: true
 ---
 
 # Fábio Pinheiro — experience evidence

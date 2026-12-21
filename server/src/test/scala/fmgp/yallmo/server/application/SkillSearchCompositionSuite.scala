@@ -1,6 +1,7 @@
 package fmgp.yallmo.server.application
 
 import fmgp.yallmo.model.*
+import fmgp.yallmo.model.llm.AgentTurnRequest
 import fmgp.yallmo.orchestration.*
 import fmgp.yallmo.orchestration.config.{
   AgentCapabilities,
@@ -22,8 +23,13 @@ import zio.json.ast.Json
 final class SkillSearchCompositionSuite extends ZSuite {
   private val id = AgentId("search-composition")
   private val provider = ProviderId.unsafe("local")
-  private val skill =
-    Skill("guide", "Guide", SkillContent("MAIN GUIDANCE"), sections = Map("a.md" -> SkillContent("SECTION")))
+  private val skill = Skill(
+    "guide",
+    "Guide",
+    SkillContent("MAIN GUIDANCE"),
+    sections = Map("a.md" -> SkillContent("SECTION")),
+    hideFromCatalog = true
+  )
   private val skills = new SkillService {
     val catalog = Seq(skill)
     val diagnostics = Seq.empty
@@ -65,7 +71,7 @@ final class SkillSearchCompositionSuite extends ZSuite {
   }
 
   testZ(
-    "prepared real RAG search survives selected filesystem overrides, caches generations, and uses ordinary correlated search/read outputs"
+    "prepared search finds a skill omitted from the prompt catalog and readSkill loads it"
   ) {
     (for {
       imp <- SkillSearchImp.make(embedding, Config.SkillSearchSettings())
@@ -95,6 +101,16 @@ final class SkillSearchCompositionSuite extends ZSuite {
       assert(resolved eq cached)
       assertEquals(resolved.functions.map(_.definition.name).toSet, SkillsToolDefinition.ProtectedFunctions)
       assertEquals(application.availability.availableFunctions.count(_ == SkillsToolDefinition.SearchSkills), 1)
+      val request = AgentTurnRequest(
+        "offline",
+        Seq(MessagePayload.Instructions("System")),
+        tools = resolved.context.functions,
+        skills = resolved.context.skills
+      )
+      val instructions = request.modelInput.last.contentStr
+      assert(instructions.contains("searchSkills"))
+      assert(!instructions.contains("<available_skills>"))
+      assert(!instructions.contains(skill.description))
       assertEquals(hit.name, skill.name)
       assert(found.payload match {
         case MessagePayload.ToolOutput(output: FunctionGenericOutput) => output.callId.value == "find"

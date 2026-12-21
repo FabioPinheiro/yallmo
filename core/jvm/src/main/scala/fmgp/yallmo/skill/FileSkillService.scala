@@ -280,7 +280,7 @@ object FileSkillService {
     val description = string("description")
     if name.length > 64 || !name.matches("[a-z0-9]+(?:-[a-z0-9]+)*") then invalid()
     if description.trim.isEmpty || description.length > 1024 then invalid()
-    val disabled = fields.get("disable-model-invocation") match {
+    def flag(key: String): Boolean = fields.get(key) match {
       case None                                                => false
       case Some(value: ScalarNode) if value.getTag == Tag.BOOL =>
         value.getValue.toLowerCase(java.util.Locale.ROOT) match {
@@ -294,7 +294,13 @@ object FileSkillService {
     val lineBreak = "\r\n|\n|\r".r
     val breaks = lineBreak.findAllMatchIn(text).take(end + 1).toVector
     val body = if breaks.size > end then text.substring(breaks(end).end) else ""
-    Skill(name, description, SkillContent(body), disabled)
+    Skill(
+      name,
+      description,
+      SkillContent(body),
+      disableModelInvocation = flag("disable-model-invocation"),
+      hideFromCatalog = flag("hide-from-catalog")
+    )
   }.toEither.left.map(_ =>
     "Invalid SKILL.md frontmatter: require a kebab-case name (1–64), description (1–1024), and valid bounded YAML"
   )

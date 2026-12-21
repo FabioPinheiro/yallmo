@@ -55,7 +55,7 @@ final class ScalamodeServiceSuite extends FunSuite {
   }
   private def catalog(functions: Chunk[AgentFunction[Any]], executor: ScalaExecutor): Chunk[AgentTool[RunContext]] =
     AgentTool.group(
-      Chunk(FilesystemToolDefinition, ScalamodeToolDefinition),
+      Chunk(ToolDefinition(ToolKey.Filesystem, functions.map(_.definition).toSet), ScalamodeToolDefinition),
       functions :+ AgentFunction.provideEnvironment(new ScalamodeTool(), ZEnvironment(executor))
     )
 
@@ -256,7 +256,7 @@ final class ScalamodeServiceSuite extends FunSuite {
         }
         wire = AgentToolWirings.withFilesystem(executor, route, "ws://localhost:1/rpc")
         outputs <- ZIO.foreach(List("agent-a", "agent-b"))(label =>
-          wire(catalog(Chunk(native(ReadFileTool.definition, label)), executor))
+          wire(catalog(Chunk(native(FilesystemToolDefinition.ReadFileDefinition, label)), executor))
         )
         _ <- ZIO.foreachDiscard(outputs)(tools =>
           tools
@@ -371,7 +371,7 @@ final class ScalamodeServiceSuite extends FunSuite {
           route <- RpcWebSocket.route()
           executor <- ZIO.service[ScalaExecutor].provide(ScalaCodeExecutors.layer(executable.toString))
           service = AgentToolWirings.readService(
-            Chunk(native(ReadFileTool.definition, "selected")),
+            Chunk(native(FilesystemToolDefinition.ReadFileDefinition, "selected")),
             route,
             "ws://localhost:1/rpc"
           )
@@ -391,7 +391,11 @@ final class ScalamodeServiceSuite extends FunSuite {
             )
           ) { endpoint =>
             val invalid =
-              AgentToolWirings.readService(Chunk(native(ReadFileTool.definition, "selected")), route, endpoint)
+              AgentToolWirings.readService(
+                Chunk(native(FilesystemToolDefinition.ReadFileDefinition, "selected")),
+                route,
+                endpoint
+              )
             executor
               .executeWithServices("42", invalid, 2.seconds, 1024)
               .either
@@ -416,7 +420,7 @@ final class ScalamodeServiceSuite extends FunSuite {
         for {
           route <- RpcWebSocket.route(auth = RpcWebSocket.AuthConfig(maxPendingTickets = 1))
           service = AgentToolWirings.readService(
-            Chunk(native(ReadFileTool.definition, "selected")),
+            Chunk(native(FilesystemToolDefinition.ReadFileDefinition, "selected")),
             route,
             // Exercise the full bootstrap byte bound even when the child never consumes stdin.
             "ws://localhost/" + "x" * (2048 - "ws://localhost/".length)
@@ -694,7 +698,7 @@ final class ScalamodeServiceSuite extends FunSuite {
         for {
           route <- RpcWebSocket.route()
           service = AgentToolWirings.readService(
-            Chunk(native(ReadFileTool.definition, "selected")),
+            Chunk(native(FilesystemToolDefinition.ReadFileDefinition, "selected")),
             route,
             "ws://localhost:1/rpc"
           )
@@ -765,12 +769,17 @@ final class ScalamodeServiceSuite extends FunSuite {
           route <- RpcWebSocket.route()
           server <- Server.defaultWith(_.binding("127.0.0.1", 0)).build
           port <- Server.install(route.routes).provideEnvironment(server)
-          reads = Chunk[AgentFunction[FsRead]](new ReadFileTool, new ListFilesTool).map { function =>
-            new AgentFunction[Any] {
-              val definition = function.definition
-              def execute(call: ExternalFunctionCall) =
-                function.execute(call).provideEnvironment(ZEnvironment[FsRead](fs))
-            }
+          reads = Chunk(FilesystemToolDefinition.ReadFileDefinition, FilesystemToolDefinition.ListFilesDefinition).map {
+            schema =>
+              new AgentFunction[Any] {
+                val definition = schema
+                def execute(call: ExternalFunctionCall) = {
+                  val path = ujson.read(call.argumentsJson)("path").str
+                  val result = if definition.name == FilesystemToolDefinition.ReadFile then fs.readUtf8(path)
+                  else fs.list(path).map(_.mkString("\n"))
+                  result.mapError(WorkspaceFileTool.failure(definition.name, _)).map(ExternalFunctionResult(_))
+                }
+              }
           }
           service = AgentToolWirings.readService(reads, route, s"ws://127.0.0.1:$port/rpc")
           wired <- AgentToolWirings.withFilesystem(executor, route, s"ws://127.0.0.1:$port/rpc")(
@@ -805,7 +814,7 @@ final class ScalamodeServiceSuite extends FunSuite {
           entered <- Promise.make[Nothing, Unit]
           finalized <- Promise.make[Nothing, Unit]
           blocking = new AgentFunction[Any] {
-            val definition = ReadFileTool.definition
+            val definition = FilesystemToolDefinition.ReadFileDefinition
             def execute(call: ExternalFunctionCall) = (entered.succeed(()) *> ZIO.never).ensuring(finalized.succeed(()))
           }
           waiting = AgentToolWirings.readService(Chunk(blocking), route, s"ws://127.0.0.1:$port/rpc")
@@ -868,7 +877,10 @@ final class ScalamodeServiceSuite extends FunSuite {
               )
         }
         tools <- AgentToolWirings.withFilesystem(executor, route, "ws://localhost:1/rpc")(
-          AgentTool.group(Chunk(ScalamodeToolDefinition, FilesystemToolDefinition), Chunk(provided, native))
+          AgentTool.group(
+            Chunk(ScalamodeToolDefinition, ToolDefinition(ToolKey.Filesystem, Set(native.definition))),
+            Chunk(provided, native)
+          )
         )
         wired = ScalamodeFunction.from(tools.find(_.name == ToolKey.Scalamode).get.functions.head).get
         rebound = wired.withExecutor(executor).get.withExecutionEnvironment(ScalaExecutionEnvironment.Jvm, executor).get

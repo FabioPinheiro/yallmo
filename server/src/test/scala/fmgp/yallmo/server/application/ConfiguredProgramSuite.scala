@@ -9,7 +9,8 @@ import fmgp.yallmo.tool.{
   FunctionCallId,
   FunctionKey,
   FunctionToolDefinition,
-  ReadFileTool,
+  LocalWorkspaceFiles,
+  ReadTool,
   ScalaModeResult
 }
 
@@ -110,7 +111,7 @@ final class ConfiguredProgramSuite extends ZSuite {
   }
 
   testZ(
-    "provider-free direct scalamode and readFile invocations deny inherited and explicit tools before capability use"
+    "provider-free direct scalamode and read invocations deny inherited and explicit tools before capability use"
   ) {
     ZIO.scoped {
       for {
@@ -132,7 +133,7 @@ final class ConfiguredProgramSuite extends ZSuite {
         }
         scalaTool = new ScalamodeTool()
         tools = Chunk[AgentFunction[Any]](
-          ApplicationTools.bindFilesystem(new ReadFileTool, fs),
+          AgentFunction.provideEnvironment(new ReadTool, ZEnvironment(LocalWorkspaceFiles.rooted(Some(fs), None))),
           new AgentFunction[Any] {
             val definition = scalaTool.definition
             def execute(call: ExternalFunctionCall): IO[YallmoError, ExternalFunctionResult] =
@@ -149,7 +150,7 @@ final class ConfiguredProgramSuite extends ZSuite {
         _ <- ZIO.foreachDiscard(
           List(
             AgentCapabilities(),
-            AgentCapabilities(functions = Some(Set(ScalamodeToolDefinition.Execute, FilesystemToolDefinition.ReadFile)))
+            AgentCapabilities(functions = Some(Set(ScalamodeToolDefinition.Execute, FilesystemToolDefinition.Read)))
           )
         ) { policy =>
           val binding = ProviderFreeAgentProgram(adapter, policy, readBlob)
@@ -168,7 +169,7 @@ final class ConfiguredProgramSuite extends ZSuite {
             _ <- ZIO.foreachDiscard(
               List(
                 ScalamodeToolDefinition.Execute -> """{"code":"1 + 1"}""",
-                FilesystemToolDefinition.ReadFile -> """{"path":"notes.txt"}"""
+                FilesystemToolDefinition.Read -> """{"path":"notes.txt"}"""
               )
             ) { (key, arguments) =>
               invoke(

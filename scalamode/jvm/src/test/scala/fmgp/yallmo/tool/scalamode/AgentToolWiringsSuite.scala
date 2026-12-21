@@ -192,15 +192,14 @@ final class AgentToolWiringsSuite extends FunSuite {
     }))
   }
 
-  test("default services bind filesystem plus hello only for the complete permitted filesystem view") {
+  test("default filesystem services require read and both mutation permissions for write access") {
     val fs = run(FileSystem.open("."))
-    val filesystem = tool(
-      ToolKey.Filesystem,
-      function(FilesystemToolDefinition.ReadFileDefinition),
-      function(FilesystemToolDefinition.ListFilesDefinition)
-    )
+    val filesystem = tool(ToolKey.Filesystem, function(FilesystemToolDefinition.ReadDefinition))
+    val write = function(FilesystemWriteToolDefinition.WriteDefinition)
+    val edit = function(FilesystemWriteToolDefinition.EditDefinition)
+    val mutations = tool(ToolKey.FilesystemWrite, write, edit)
     val defaults = AgentToolWirings.withDefaults(executor, Some(fs), Some(fs))
-    val input = Seq(other, filesystem, scalamode)
+    val input = Seq(other, filesystem, mutations, scalamode)
     val wired = run(defaults(input))
     val services = wired.last.functions.head.definition.scalamode.get.services
     assertEquals(services.map(_.parameter), List("fs", "hello"))
@@ -213,11 +212,17 @@ final class AgentToolWiringsSuite extends FunSuite {
     assert(run(defaults(custom)) eq custom)
     val missing = Seq(other, filesystem)
     assert(run(defaults(missing)) eq missing)
-    for partial <- List(Seq(scalamode), Seq(reads, scalamode)) do {
+    for partial <- List(Seq(scalamode), Seq(reads, mutations, scalamode), Seq(mutations, scalamode)) do {
       val selected = run(defaults(partial)).last.functions.head.definition.scalamode.get.services
       assertEquals(selected, List(HelloWorldService.inspection))
     }
-    val noRoot = run(AgentToolWirings.withDefaults(executor)(input))
+    for partial <- List(Seq.empty, Seq(write), Seq(edit)) do {
+      val selected = run(defaults(Seq(filesystem, tool(ToolKey.FilesystemWrite, partial*), scalamode)))
+      val services = selected.last.functions.head.definition.scalamode.get.services
+      assertEquals(services.head.apiTypes, List("fmgp.yallmo.fs.FsRead"))
+      assertEquals(services.last, HelloWorldService.inspection)
+    }
+    val noRoot = run(AgentToolWirings.withDefaults(executor, None, Some(fs))(input))
     assertEquals(noRoot.last.functions.head.definition.scalamode.get.services, List(HelloWorldService.inspection))
     val readOnly = run(AgentToolWirings.withDefaults(executor, Some(fs))(input))
     assertEquals(

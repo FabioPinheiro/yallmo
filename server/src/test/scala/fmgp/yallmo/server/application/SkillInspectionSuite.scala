@@ -159,9 +159,9 @@ final class SkillInspectionSuite extends ZSuite {
     }).provideLayer(Client.default)
   }
 
-  testZ("application-selected function removal controls model discovery, not raw capability allowlists") {
+  testZ("a filesystem-only application catalog disables model discovery despite inherited capabilities") {
     val file = new AgentFunction[Any] {
-      val definition = FilesystemToolDefinition.ReadFileDefinition
+      val definition = FilesystemToolDefinition.ReadDefinition
       def execute(call: ExternalFunctionCall): IO[YallmoError, ExternalFunctionResult] =
         ZIO.dieMessage("Inspection cannot execute tools")
     }
@@ -170,7 +170,7 @@ final class SkillInspectionSuite extends ZSuite {
         ConfigService.fixed(config),
         Chunk.empty,
         availableFunctions = Chunk(file),
-        selectedFunctions = _ => Chunk(file),
+        toolDefinitions = Chunk(FilesystemToolDefinition),
         skillService = Some(service)
       )
       skills <- new SkillInspection(application).agentsSkills(inherited)

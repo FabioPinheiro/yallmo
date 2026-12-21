@@ -15,7 +15,7 @@ The first command builds `yallmo-ssh:local` if the container doesn't exist, star
 
 Start or restart Yallmo from the repository root using `--config ./yallmo.yaml` so its relative key paths resolve correctly. Choose **sol** or **astra** in a conversation. Ask it to connect to the **docker-ssh** target, then run `whoami; hostname; pwd`. Expected: `runner`, `yallmo-ssh`, `/workspace`.
 
-Both agents inherit `remote` and `bash` because their tool allowlists are omitted. `remoteConnect({"target":"docker-ssh"})` selects the container for ordinary Bash. `remoteStatus` inspects routing; `remoteDisconnect` returns to local execution. **Bash is local before selection and after disconnect**; the agent prompt is not a security boundary. Use explicit tool allowlists for restricted agents. Yallmo needs to share the Docker host's loopback interface; `127.0.0.1` in another container points to that container instead.
+Both agents inherit `remoteWorkspace` and `bash` because their tool allowlists are omitted. `remoteConnect({"target":"docker-ssh"})` selects the container for ordinary Bash. `remoteStatus` inspects routing; `remoteDisconnect` returns to local execution. **Bash is local before selection and after disconnect**; the agent prompt is not a security boundary. Use explicit tool allowlists for restricted agents. Yallmo needs to share the Docker host's loopback interface; `127.0.0.1` in another container points to that container instead.
 
 ## Lifecycle
 

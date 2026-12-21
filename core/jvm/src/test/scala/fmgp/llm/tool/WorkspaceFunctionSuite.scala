@@ -78,12 +78,8 @@ final class WorkspaceFunctionSuite extends FunSuite {
     assertEquals(recorded, Vector(original, original, original, directory, directory, directory))
   }
 
-  test("the common seam blocks unsupported Git and rooted reads before parsing or touching local capabilities") {
+  test("the common seam blocks unsupported Git before parsing or touching local capabilities") {
     val workspace = CapturedWorkspace(remote)
-    val fs = new fmgp.yallmo.fs.FsRead {
-      def readBytes(path: String) = zio.stream.ZStream.dieMessage("Must not read host files")
-      def list(path: String) = ZIO.dieMessage("Must not list host files")
-    }
     val git = new GitClient {
       def isAvailable = ZIO.dieMessage("Must not probe host Git")
       def isWorkTree(workspace: Path) = ZIO.dieMessage("Must not probe host Git")
@@ -93,14 +89,6 @@ final class WorkspaceFunctionSuite extends FunSuite {
       def commitSigned(workspace: Path, message: String) = ZIO.dieMessage("Must not run host Git")
     }
     val effects = List(
-      new ReadFileTool()
-        .inWorkspace(workspace)
-        .execute(ExternalFunctionCall(FilesystemToolDefinition.ReadFile, "{}"))
-        .provideEnvironment(ZEnvironment[fmgp.yallmo.fs.FsRead](fs)),
-      new ListFilesTool()
-        .inWorkspace(workspace)
-        .execute(ExternalFunctionCall(FilesystemToolDefinition.ListFiles, "{}"))
-        .provideEnvironment(ZEnvironment[fmgp.yallmo.fs.FsRead](fs)),
       new RepositoryChangesTool()
         .inWorkspace(workspace)
         .execute(ExternalFunctionCall(RepositoryChangesToolDefinition.Inspect, "{}"))
@@ -115,7 +103,7 @@ final class WorkspaceFunctionSuite extends FunSuite {
     }
   }
 
-  test("environment-bound file tools keep their injected capability for Local and reject SSH before local I/O") {
+  test("environment-bound rooted reads keep their injected capability for Local and reject SSH before local I/O") {
     val result = run {
       for {
         calls <- Ref.make(Vector.empty[String])
@@ -124,23 +112,18 @@ final class WorkspaceFunctionSuite extends FunSuite {
             zio.stream.ZStream.fromIterable("bound".getBytes(java.nio.charset.StandardCharsets.UTF_8))
           def list(path: String) = calls.update(_ :+ s"list:$path").as(Chunk("bound.txt"))
         }
-        functions = Chunk(new ReadFileTool, new ListFilesTool).map { tool =>
-          val bound = AgentFunction.provideEnvironment(tool, ZEnvironment[fmgp.yallmo.fs.FsRead](fs))
-          AgentFunction.provideEnvironment(bound, ZEnvironment.empty)
-        }
-        local <- ZIO.foreach(functions) { tool =>
-          val call = ExternalFunctionCall(tool.definition.name, """{"path":"relative/path"}""")
-          tool.executeAt(call, WorkspaceContext.Local("not\u0000a-host-path"))
-        }
-        rejected <- ZIO.foreach(functions) { tool =>
-          tool.executeAt(ExternalFunctionCall(tool.definition.name, "not json"), remote).either
-        }
+        files = LocalWorkspaceFiles.rooted(Some(fs), None)
+        bound = AgentFunction.provideEnvironment(new ReadTool, ZEnvironment(files))
+        tool = AgentFunction.provideEnvironment(WorkspaceFunction.localOnly(bound), ZEnvironment.empty)
+        call = ExternalFunctionCall(tool.definition.name, """{"path":"relative/path"}""")
+        local <- tool.executeAt(call, WorkspaceContext.Local("not\u0000a-host-path"))
+        rejected <- tool.executeAt(ExternalFunctionCall(tool.definition.name, "not json"), remote).either
         recorded <- calls.get
-      } yield (local.map(_.text), rejected, recorded)
+      } yield (local.text, rejected, recorded)
     }
-    assertEquals(result._1, Chunk("bound", "bound.txt"))
-    assert(result._2.forall(_.left.exists(_.getMessage.contains("unavailable in an SSH workspace"))))
-    assertEquals(result._3, Vector("read:relative/path", "list:relative/path"))
+    assertEquals(result._1, "bound")
+    assert(result._2.left.exists(_.getMessage.contains("unavailable in an SSH workspace")))
+    assertEquals(result._3, Vector("read:relative/path"))
   }
 
   test("custom local-only implementations retain their guards, never becoming unrestricted remote Bash") {

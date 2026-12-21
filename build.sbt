@@ -210,6 +210,7 @@ lazy val core = crossProject(JSPlatform, JVMPlatform)
       "org.yaml" % "snakeyaml" % "2.4",
       "com.hierynomus" % "sshj" % "0.40.0",
       "org.apache.sshd" % "sshd-core" % "2.17.1" % Test,
+      "org.apache.sshd" % "sshd-sftp" % "2.17.1" % Test,
       "com.microsoft.onnxruntime" % "onnxruntime" % "1.22.0",
       // 1.53.0 pulled Jackson 2.17.2 with the reported DoS/deserialization CVEs; 1.80.0 uses fixed 2.18.11.
       // Stay on the compatible 1.x SDK, retaining its aligned Jackson modules instead of forcing individual JARs.
@@ -374,6 +375,7 @@ lazy val server = project
     Compile / mainClass := Some("fmgp.yallmo.server.MainServer"),
     Compile / run / fork := true,
     libraryDependencies ++= Seq(
+      "org.apache.sshd" % "sshd-sftp" % "2.17.1" % Test,
       "org.scalameta" %% "munit" % "1.2.4" % Test,
       "com.github.poslegm" %% "munit-zio" % "0.4.1" % Test,
     ),

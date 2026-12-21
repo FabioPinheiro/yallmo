@@ -76,7 +76,7 @@ final class SkillSearchCompositionSuite extends ZSuite {
     (for {
       imp <- SkillSearchImp.make(embedding, Config.SkillSearchSettings())
       file = new AgentFunction[Any] {
-        val definition = FilesystemToolDefinition.ReadFileDefinition
+        val definition = FilesystemToolDefinition.ReadDefinition
         def execute(call: ExternalFunctionCall) = ZIO.dieMessage("no filesystem access needed")
       }
       application <- ServerApplication.make(

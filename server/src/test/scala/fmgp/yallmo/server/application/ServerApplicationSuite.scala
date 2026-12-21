@@ -285,8 +285,11 @@ final class ServerApplicationSuite extends FunSuite {
         assertEquals(
           application.application.context(None).functions.map(_.name).toSet,
           Set(
-            FilesystemToolDefinition.ReadFile,
-            FilesystemToolDefinition.ListFiles,
+            FilesystemToolDefinition.Read,
+            FilesystemToolDefinition.Ls,
+            FilesystemWriteToolDefinition.Write,
+            FilesystemWriteToolDefinition.Edit,
+            WorkspaceToolDefinition.Cwd,
             BashToolDefinition.Execute,
             RepositoryChangesToolDefinition.Inspect,
             RepositoryChangesToolDefinition.Commit,
@@ -379,8 +382,11 @@ final class ServerApplicationSuite extends FunSuite {
         assertEquals(
           application.application.context(None).functions.map(_.name).toSet,
           Set(
-            FilesystemToolDefinition.ReadFile,
-            FilesystemToolDefinition.ListFiles,
+            FilesystemToolDefinition.Read,
+            FilesystemToolDefinition.Ls,
+            FilesystemWriteToolDefinition.Write,
+            FilesystemWriteToolDefinition.Edit,
+            WorkspaceToolDefinition.Cwd,
             SdlcToolDefinition.SetTasks,
             SdlcToolDefinition.ReadTask,
             SdlcToolDefinition.SetIntents,
@@ -406,8 +412,11 @@ final class ServerApplicationSuite extends FunSuite {
       } yield assertEquals(
         application.application.context(None).functions.map(_.name).toSet,
         Set(
-          FilesystemToolDefinition.ReadFile,
-          FilesystemToolDefinition.ListFiles,
+          FilesystemToolDefinition.Read,
+          FilesystemToolDefinition.Ls,
+          FilesystemWriteToolDefinition.Write,
+          FilesystemWriteToolDefinition.Edit,
+          WorkspaceToolDefinition.Cwd,
           BashToolDefinition.Execute,
           ScalamodeToolDefinition.Execute,
           SdlcToolDefinition.SetTasks,

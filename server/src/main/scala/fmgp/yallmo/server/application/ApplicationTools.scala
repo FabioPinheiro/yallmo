@@ -53,7 +53,7 @@ object ToolAvailability {
   )
 }
 
-/** Core tool composition: process tools use the workspace; reads retain its configured root; SDLC uses server storage.
+/** Core tool composition: project files and processes use the workspace; SDLC uses server storage.
   */
 object ApplicationTools {
   type Environment = BashExecutor & GitClient & ScalaExecutor
@@ -61,9 +61,12 @@ object ApplicationTools {
   val Definitions: Chunk[FunctionToolDefinition] =
     Chunk.empty
       ++ Chunk(
-        ReadFileTool.definition,
-        ListFilesTool.definition,
-        BashTool.definition,
+        FilesystemToolDefinition.ReadDefinition,
+        FilesystemToolDefinition.LsDefinition,
+        FilesystemWriteToolDefinition.WriteDefinition,
+        FilesystemWriteToolDefinition.EditDefinition,
+        WorkspaceToolDefinition.CwdDefinition,
+        BashToolDefinition.ExecuteDefinition,
         RepositoryChangesTool.definition,
         RepositoryChangesToolDefinition.CommitDefinition,
         ScalamodeTool.definition
@@ -78,6 +81,8 @@ object ApplicationTools {
 
   val ToolDefinitions: Chunk[ToolDefinition] = Chunk(
     FilesystemToolDefinition,
+    FilesystemWriteToolDefinition,
+    WorkspaceToolDefinition,
     BashToolDefinition,
     RepositoryChangesToolDefinition,
     ScalamodeToolDefinition,
@@ -102,7 +107,7 @@ object ApplicationTools {
   ): URIO[Environment, StartupTools] =
     for {
       filesystem <- FileSystem.open(workspace.toString).option
-      hasWorkspace = filesystem.nonEmpty
+      files = filesystem.map(_ => LocalWorkspaceFiles.at(workspace))
       storage <- ZIO.foreach(storageRoot)(root => FileSystem.open(root.toString).option).map(_.flatten)
       service <- sharedSdlc match {
         case Some(value) => ZIO.some(value)
@@ -121,14 +126,11 @@ object ApplicationTools {
         }
       }
       hasScala <- ZIO.serviceWithZIO[ScalaExecutor](_.isAvailable)
-      unavailable = Chunk.fromIterable(
+      fileTools = Chunk(new ReadTool, new LsTool, new WriteTool, new EditTool)
+      unavailable = (if files.isEmpty then
+                       fileTools.map(_.definition.name -> Chunk("workspace is not an accessible directory"))
+                     else Chunk.empty) ++ Chunk.fromIterable(
         List(
-          Option.unless(hasWorkspace)(
-            FilesystemToolDefinition.ReadFile -> Chunk("workspace is not an accessible directory")
-          ),
-          Option.unless(hasWorkspace)(
-            FilesystemToolDefinition.ListFiles -> Chunk("workspace is not an accessible directory")
-          ),
           Option.unless(hasBash)(BashToolDefinition.Execute -> Chunk("bash is not available on PATH")),
           gitStatus.left.toOption.map(reason => RepositoryChangesToolDefinition.Inspect -> Chunk(reason)),
           Option
@@ -144,20 +146,19 @@ object ApplicationTools {
         ).flatten
       ) ++ (if service.isEmpty then SdlcTools.Definitions.map(definition => definition.name -> Chunk(storageReason))
             else Chunk.empty)
-      available = Chunk.fromIterable(
-        List[Option[AgentFunction[Environment]]](
-          filesystem.map(fs => bindFilesystem(new ReadFileTool, fs)),
-          filesystem.map(fs => bindFilesystem(new ListFilesTool, fs)),
-          Option.when(hasBash)(new BashTool(workspace)),
-          gitStatus.toOption.map(_ => new RepositoryChangesTool(workspace)),
-          Option.when(includeGitCommit && gitStatus.isRight)(new GitCommitTool(workspace)),
-          Option.when(hasScala)(new ScalamodeTool()),
-        ).flatten
-      )
+      available = Chunk.fromIterable(files).flatMap(adapter => fileTools.map(bindFilesystem(_, adapter))) ++
+        Chunk(WorkspaceBindings.cwd) ++ Chunk.fromIterable(
+          List[Option[AgentFunction[Environment]]](
+            Option.when(hasBash)(new BashTool(workspace)),
+            gitStatus.toOption.map(_ => new RepositoryChangesTool(workspace)),
+            Option.when(includeGitCommit && gitStatus.isRight)(new GitCommitTool(workspace)),
+            Option.when(hasScala)(new ScalamodeTool()),
+          ).flatten
+        )
       reader =
         if skills.catalog.exists(!_.disableModelInvocation) then Chunk(ReadSkillTool(skills.catalog)) else Chunk.empty
       allAvailable = available ++ sdlc.fold(Chunk.empty[AgentFunction[Any]])(_.functions) ++ reader ++ Chunk
-        .fromIterable(utpc) ++ (if hasRemotes then WorkspaceBindings.unbound else Chunk.empty)
+        .fromIterable(utpc) ++ (if hasRemotes then WorkspaceBindings.remoteControls else Chunk.empty)
       startupTools = StartupTools(
         allAvailable,
         ToolAvailability.from(allAvailable.map(_.definition), unavailable, ToolDefinitions),
@@ -175,29 +176,31 @@ object ApplicationTools {
       )
     } yield startupTools
 
-  /** Reads use the selected private root. Process tools retain the workspace. */
+  /** Only stock files can be rebound to a private root. Keep the binding local-only even after a cwd change. */
   private[application] def selected(
       tools: Chunk[AgentFunction[RunContext]],
-      filesystem: Option[FsRead]
+      filesystem: Option[FsRead],
+      filesystemWrite: Option[FsWrite] = None
   ): Chunk[AgentFunction[RunContext]] = tools.map { tool =>
-    (tool, filesystem) match {
-      case (bound: WorkspaceFunction.Bound[?], Some(fs)) =>
+    tool match {
+      case bound: WorkspaceFunction.Bound[?] if filesystem.nonEmpty || filesystemWrite.nonEmpty =>
         bound.original match {
-          case _: ReadFileTool  => bindFilesystem(new ReadFileTool, fs)
-          case _: ListFilesTool => bindFilesystem(new ListFilesTool, fs)
-          case _                => tool
+          case stock: WorkspaceFileTool[?] =>
+            WorkspaceFunction.localOnly(bindFilesystem(stock, LocalWorkspaceFiles.rooted(filesystem, filesystemWrite)))
+          case _ => tool
         }
       case _ => workspaceAware(tool)
     }
   }
 
+  private[application] val fileFunctions =
+    (FilesystemToolDefinition.functions ++ FilesystemWriteToolDefinition.functions).map(_.name)
+
   /** Opaque project-tool replacements remain local-only; never reconstruct them from a function key. */
   private[application] def workspaceAware(tool: AgentFunction[RunContext]): AgentFunction[RunContext] = tool match {
     case aware: WorkspaceFunction[RunContext] @unchecked => aware
     case other
-        if Set(
-          FilesystemToolDefinition.ReadFile,
-          FilesystemToolDefinition.ListFiles,
+        if fileFunctions.contains(other.definition.name) || Set(
           RepositoryChangesToolDefinition.Inspect,
           RepositoryChangesToolDefinition.Commit,
           BashToolDefinition.Execute
@@ -206,6 +209,6 @@ object ApplicationTools {
     case other => other
   }
 
-  private[application] def bindFilesystem(tool: AgentFunction[FsRead], fs: FsRead): AgentFunction[Any] =
-    AgentFunction.provideEnvironment(tool, ZEnvironment[FsRead](fs))
+  private def bindFilesystem(tool: WorkspaceFileTool[?], files: WorkspaceFiles): AgentFunction[Any] =
+    AgentFunction.provideEnvironment(tool, ZEnvironment(files))
 }

@@ -16,7 +16,7 @@ V1 read/list tools currently pass relative paths through their configured local 
 
 ## V2.1 decision: project paths versus rooted capabilities
 
-Review [FileSystemTools.scala](../core/jvm/src/main/scala/fmgp/yallmo/tool/FileSystemTools.scala), [WorkspaceFunction.scala](../core/jvm/src/main/scala/fmgp/yallmo/tool/WorkspaceFunction.scala), [WorkspaceBindings.scala](../server/src/main/scala/fmgp/yallmo/server/application/WorkspaceBindings.scala) and [Fs.scala](../filesystem/shared/src/main/scala/fmgp/yallmo/fs/Fs.scala) before selecting an adapter.
+Review [WorkspaceFileTools.scala](../core/jvm/src/main/scala/fmgp/yallmo/tool/WorkspaceFileTools.scala), [WorkspaceFunction.scala](../core/jvm/src/main/scala/fmgp/yallmo/tool/WorkspaceFunction.scala), [WorkspaceBindings.scala](../server/src/main/scala/fmgp/yallmo/server/application/WorkspaceBindings.scala) and [Fs.scala](../filesystem/shared/src/main/scala/fmgp/yallmo/fs/Fs.scala) before selecting an adapter.
 
 - Proposed project navigation, subject to V2 review: a project cwd is a starting point. `/home/dev/project` plus `../notes.txt` can reach `/home/dev/notes.txt`. An absolute path starts at the selected machine's root. Validate components in order: `missing/../file` must not bypass a missing component or symlink check.
 - An explicitly rooted capability has a different contract: relative paths only, no parent traversal or symlinks. Never replace a private root with unrestricted SFTP. If its restrictions cannot be enforced remotely, deny the operation.
@@ -90,7 +90,7 @@ These are conceptual working-function names. Current Yallmo exposes `readFile` a
 
 Current code already separates some behavior from execution:
 
-- `core/jvm/src/main/scala/fmgp/yallmo/tool/FileSystemTools.scala`: `ReadFileTool` and `ListFilesTool` depend on `FsRead`.
+- `core/jvm/src/main/scala/fmgp/yallmo/tool/WorkspaceFileTools.scala`: `ReadTool`, `LsTool`, `WriteTool` and `EditTool` use `WorkspaceFiles`.
 - `filesystem/shared/src/main/scala/fmgp/yallmo/fs/Fs.scala`: filesystem operation interfaces.
 - `core/jvm/src/main/scala/fmgp/yallmo/tool/BashTool.scala`: argument parsing and result rendering around `BashExecutor`.
 - `core/jvm/src/main/scala/fmgp/yallmo/tool/ToolServices.scala`: `BashExecutor` currently accepts a local `Path` for each invocation.

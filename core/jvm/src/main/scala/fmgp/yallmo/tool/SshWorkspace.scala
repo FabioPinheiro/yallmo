@@ -1,5 +1,6 @@
 package fmgp.yallmo.tool
 
+import fmgp.yallmo.fs.FsError
 import fmgp.yallmo.model.MachineId
 import fmgp.yallmo.orchestration.config.RemoteTargetConfig
 import zio.*
@@ -40,14 +41,50 @@ final class SshWorkspace private (
       executeIn(cwd, command, timeout, maxOutputBytes)
   }
 
-  def validate(cwd: String): IO[Failure, Unit] =
-    if !RemoteTargetConfig.validDirectory(cwd) then ZIO.fail(Failure.Directory)
+  /** Only transport readiness may retry. The captured POSIX directory and the entire file callback belong to one SFTP
+    * channel, including any edit validation and publication.
+    */
+  def filesAt(cwd: String): WorkspaceFiles = new WorkspaceFiles {
+    def withFile[A](path: String)(use: WorkspaceFiles.File => IO[FsError, A]): IO[FsError, A] =
+      if !RemoteTargetConfig.validDirectory(cwd) then ZIO.fail(FsError.InvalidArgument("Invalid SSH directory"))
+      else if path.isEmpty || path.contains('\u0000') || !UTF_8.newEncoder().canEncode(path) then
+        ZIO.fail(FsError.InvalidPath(path, "Invalid remote path"))
+      else {
+        val unavailable = FsError.IoFailure(path, "SSH workspace unavailable")
+        ZIO
+          .acquireReleaseWith(beginCall.mapError(_ => unavailable))(_ => endCall) { _ =>
+            ready.mapError(_ => unavailable).timeoutFail(unavailable)(15.seconds).flatMap { client =>
+              SftpWorkspaceFiles
+                .withFile(client, cwd, path)(use)
+                .timeoutFail(FsError.IoFailure(path, "SFTP deadline exceeded; remote outcome may be unknown"))(1.minute)
+                .ensuring(ZIO.unless(healthy(client))(invalidate(client)))
+            }
+          }
+      }
+  }
+
+  def validate(cwd: String): IO[Failure, Unit] = validatedDirectory(cwd).unit
+
+  /** Resolve on the target, not with host Path semantics. Check the actual traversal before recording a physical cwd.
+    */
+  def resolveCwd(cwd: String, path: String): IO[Failure, String] =
+    if path.isEmpty || !RemoteTargetConfig.validDirectory(cwd) then ZIO.fail(Failure.Directory)
+    else validatedDirectory(if path.startsWith("/") then path else s"${cwd.stripSuffix("/")}/$path")
+
+  private def validatedDirectory(directory: String): IO[Failure, String] =
+    if !RemoteTargetConfig.validDirectory(directory) || !UTF_8.newEncoder().canEncode(directory) then
+      ZIO.fail(Failure.Directory)
     else
       ZIO
         .acquireReleaseWith(beginCall)(_ => endCall) { _ =>
-          ready
-            .flatMap(client => run(client, validationCommand(cwd), 1024))
-            .flatMap(output => ZIO.fail(Failure.Directory).unless(output.exitCode == 0).unit)
+          for {
+            client <- ready
+            output <- run(client, validationCommand(directory) + " && pwd -P", 16384)
+            resolved = output.output.stripSuffix("\n")
+            _ <- ZIO
+              .fail(Failure.Directory)
+              .unless(output.exitCode == 0 && !output.truncated && RemoteTargetConfig.validDirectory(resolved))
+          } yield resolved
         }
         .timeoutFail(Failure.Unavailable)(15.seconds)
 
@@ -281,11 +318,11 @@ object SshWorkspace {
 
   private[tool] def wrap(directory: String, command: String, timeout: Duration): String = {
     val seconds = BigDecimal(timeout.toNanos) / BigDecimal(1000000000)
-    s"cd -- ${quote(directory)} && exec timeout --signal=TERM --kill-after=5s ${seconds.bigDecimal.toPlainString}s bash -c ${quote(command)}"
+    s"cd -P -- ${quote(directory)} && exec timeout --signal=TERM --kill-after=5s ${seconds.bigDecimal.toPlainString}s bash -c ${quote(command)}"
   }
 
   private def validationCommand(directory: String): String =
-    s"cd -- ${quote(directory)} && test -d . && command -v bash >/dev/null && timeout --version >/dev/null 2>&1"
+    s"cd -P -- ${quote(directory)} && test -d . && command -v bash >/dev/null && timeout --version >/dev/null 2>&1"
 
   private final class OutputBuffer(limit: Int) {
     private val bytes = new ByteArrayOutputStream(math.min(limit, 8192))

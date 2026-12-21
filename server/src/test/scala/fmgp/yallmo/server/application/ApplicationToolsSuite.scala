@@ -18,8 +18,11 @@ final class ApplicationToolsSuite extends FunSuite {
   private val ownership =
     ApplicationTools.ToolDefinitions.flatMap(tool => tool.functions.map(function => function.name -> tool.name)).toMap
   private val allKeys = Chunk(
-    FilesystemToolDefinition.ReadFile,
-    FilesystemToolDefinition.ListFiles,
+    FilesystemToolDefinition.Read,
+    FilesystemToolDefinition.Ls,
+    FilesystemWriteToolDefinition.Write,
+    FilesystemWriteToolDefinition.Edit,
+    WorkspaceToolDefinition.Cwd,
     BashToolDefinition.Execute,
     RepositoryChangesToolDefinition.Inspect,
     ScalamodeToolDefinition.Execute,
@@ -40,8 +43,11 @@ final class ApplicationToolsSuite extends FunSuite {
         } yield (tools, calls)
       }
       val expected = Chunk(
-        FilesystemToolDefinition.ReadFile,
-        FilesystemToolDefinition.ListFiles,
+        FilesystemToolDefinition.Read,
+        FilesystemToolDefinition.Ls,
+        FilesystemWriteToolDefinition.Write,
+        FilesystemWriteToolDefinition.Edit,
+        WorkspaceToolDefinition.Cwd,
         BashToolDefinition.Execute,
         ScalamodeToolDefinition.Execute,
         SdlcToolDefinition.SetTasks,
@@ -53,12 +59,23 @@ final class ApplicationToolsSuite extends FunSuite {
       assertEquals(tools.functions.map(_.definition.name), expected)
       assertEquals(
         tools.tools.map(_.name),
-        Chunk(ToolKey.Filesystem, ToolKey.Bash, ToolKey.Scalamode, ToolKey.Sdlc)
+        Chunk(
+          ToolKey.Filesystem,
+          ToolKey.FilesystemWrite,
+          ToolKey.Workspace,
+          ToolKey.Bash,
+          ToolKey.Scalamode,
+          ToolKey.Sdlc
+        )
       )
       assertEquals(tools.tools.find(_.name == ToolKey.Sdlc).get.functions.size, 5)
       assertEquals(
         tools.availability.availableTools.find(_._1 == ToolKey.Filesystem).get._2,
-        Chunk(FilesystemToolDefinition.ReadFile, FilesystemToolDefinition.ListFiles)
+        Chunk(FilesystemToolDefinition.Read, FilesystemToolDefinition.Ls)
+      )
+      assertEquals(
+        tools.availability.availableTools.toMap.apply(ToolKey.FilesystemWrite),
+        Chunk(FilesystemWriteToolDefinition.Write, FilesystemWriteToolDefinition.Edit)
       )
       assertEquals(
         tools.availability,
@@ -100,15 +117,18 @@ final class ApplicationToolsSuite extends FunSuite {
   }
 
   test("partial tool availability preserves per-function diagnostics and explicit ownership") {
-    val reasons = Chunk("listing is disabled")
+    val reasons = Chunk("editing is disabled")
     val availability = ToolAvailability.from(
-      Chunk(ReadFileTool.definition),
-      Chunk(FilesystemToolDefinition.ListFiles -> reasons),
-      Chunk(FilesystemToolDefinition)
+      Chunk(FilesystemWriteToolDefinition.WriteDefinition),
+      Chunk(FilesystemWriteToolDefinition.Edit -> reasons),
+      Chunk(FilesystemWriteToolDefinition)
     )
-    assertEquals(availability.availableTools, Chunk(ToolKey.Filesystem -> Chunk(FilesystemToolDefinition.ReadFile)))
-    assertEquals(availability.unavailableFunctions, Chunk(FilesystemToolDefinition.ListFiles -> reasons))
-    assertEquals(availability.ownership(FilesystemToolDefinition.ListFiles), ToolKey.Filesystem)
+    assertEquals(
+      availability.availableTools,
+      Chunk(ToolKey.FilesystemWrite -> Chunk(FilesystemWriteToolDefinition.Write))
+    )
+    assertEquals(availability.unavailableFunctions, Chunk(FilesystemWriteToolDefinition.Edit -> reasons))
+    assertEquals(availability.ownership(FilesystemWriteToolDefinition.Edit), ToolKey.FilesystemWrite)
   }
 
   test("explicit workspaces reach work-tree probes in startup order") {
@@ -153,6 +173,7 @@ final class ApplicationToolsSuite extends FunSuite {
         assertEquals(
           tools.functions.map(_.definition.name),
           Chunk(
+            WorkspaceToolDefinition.Cwd,
             SdlcToolDefinition.SetTasks,
             SdlcToolDefinition.ReadTask,
             SdlcToolDefinition.SetIntents,
@@ -163,8 +184,10 @@ final class ApplicationToolsSuite extends FunSuite {
         assertEquals(
           tools.availability.unavailableFunctions,
           Chunk(
-            FilesystemToolDefinition.ReadFile -> Chunk("workspace is not an accessible directory"),
-            FilesystemToolDefinition.ListFiles -> Chunk("workspace is not an accessible directory"),
+            FilesystemToolDefinition.Read -> Chunk("workspace is not an accessible directory"),
+            FilesystemToolDefinition.Ls -> Chunk("workspace is not an accessible directory"),
+            FilesystemWriteToolDefinition.Write -> Chunk("workspace is not an accessible directory"),
+            FilesystemWriteToolDefinition.Edit -> Chunk("workspace is not an accessible directory"),
             BashToolDefinition.Execute -> Chunk("bash is not available on PATH"),
             RepositoryChangesToolDefinition.Inspect -> Chunk("git is not available on PATH"),
             ScalamodeToolDefinition.Execute -> Chunk("Scala CLI (scala-cli) is not available on PATH"),
@@ -186,8 +209,11 @@ final class ApplicationToolsSuite extends FunSuite {
       assertEquals(
         tools.functions.map(_.definition.name),
         Chunk(
-          FilesystemToolDefinition.ReadFile,
-          FilesystemToolDefinition.ListFiles,
+          FilesystemToolDefinition.Read,
+          FilesystemToolDefinition.Ls,
+          FilesystemWriteToolDefinition.Write,
+          FilesystemWriteToolDefinition.Edit,
+          WorkspaceToolDefinition.Cwd,
           BashToolDefinition.Execute,
           ScalamodeToolDefinition.Execute,
           SdlcToolDefinition.SetTasks,
@@ -214,8 +240,16 @@ final class ApplicationToolsSuite extends FunSuite {
           results <- ZIO
             .foreach(
               Chunk(
-                ExternalFunctionCall(FilesystemToolDefinition.ReadFile, """{"path":"notes.txt"}"""),
-                ExternalFunctionCall(FilesystemToolDefinition.ListFiles, """{"path":"src"}"""),
+                ExternalFunctionCall(FilesystemToolDefinition.Read, """{"path":"notes.txt"}"""),
+                ExternalFunctionCall(
+                  FilesystemWriteToolDefinition.Write,
+                  """{"path":"src/example.txt","content":"first"}"""
+                ),
+                ExternalFunctionCall(
+                  FilesystemWriteToolDefinition.Edit,
+                  """{"path":"src/example.txt","edits":[{"oldText":"first","newText":"second"}]}"""
+                ),
+                readCall("src/example.txt"),
                 ExternalFunctionCall(BashToolDefinition.Execute, """{"command":"echo fake"}"""),
                 ExternalFunctionCall(RepositoryChangesToolDefinition.Inspect, """{"view":"status"}""")
               )
@@ -225,7 +259,7 @@ final class ApplicationToolsSuite extends FunSuite {
         } yield (results, calls)
       }
       assertEquals(results(0).text, "workspace content")
-      assertEquals(results(1).text, "example.txt")
+      assertEquals(results(3).text, "second")
       assertEquals(calls, Vector(s"bash:$workspace", s"git.status:$workspace"))
     }
   }
@@ -241,9 +275,9 @@ final class ApplicationToolsSuite extends FunSuite {
             two <- ApplicationTools.evaluate(second, Some(second)).provideLayer(services.layer)
             results <- ZIO.foreach(Chunk(one, two)) { tools =>
               tools.functions
-                .find(_.definition.name == FilesystemToolDefinition.ReadFile)
+                .find(_.definition.name == FilesystemToolDefinition.Read)
                 .get
-                .execute(ExternalFunctionCall(FilesystemToolDefinition.ReadFile, """{"path":"notes.txt"}"""))
+                .execute(ExternalFunctionCall(FilesystemToolDefinition.Read, """{"path":"notes.txt"}"""))
                 .provideLayer(services.layer)
             }
           } yield results.map(_.text)
@@ -253,18 +287,14 @@ final class ApplicationToolsSuite extends FunSuite {
     }
   }
 
-  test("startup reads and listings retain configured and private roots for Here and explicit Local contexts") {
+  test("startup files follow captured Local directories without relocating private roots or host Scalamode") {
     withWorkspace { parent =>
       val project = Files.createDirectory(parent.resolve("project"))
       Files.writeString(project.resolve("inside.txt"), "inside")
-      val docs = Files.createDirectory(project.resolve("docs"))
-      Files.writeString(docs.resolve("project.txt"), "project")
+      Files.writeString(parent.resolve("inside.txt"), "selected")
       val privateDirectory = Files.createDirectory(parent.resolve("private"))
       Files.writeString(privateDirectory.resolve("inside.txt"), "private")
-      val privateDocs = Files.createDirectory(privateDirectory.resolve("docs"))
-      Files.writeString(privateDocs.resolve("private.txt"), "private")
       val sibling = Files.writeString(parent.resolve("outside.txt"), "outside")
-      Files.createSymbolicLink(project.resolve("link"), parent)
       val results = run(
         ZIO
           .scoped {
@@ -276,47 +306,35 @@ final class ApplicationToolsSuite extends FunSuite {
               privateRoot <- fmgp.yallmo.fs.FileSystem.open(privateDirectory.toString)
               results <- ZIO.foreach(Chunk(None, Some(privateRoot))) { root =>
                 val selected = ApplicationTools.selected(functions, root)
-                ZIO.foreach(Chunk(WorkspaceContext.Here, WorkspaceContext.Local(parent.toString))) { context =>
-                  val workspace = CapturedWorkspace(context)
-                  def execute(call: ExternalFunctionCall) = selected
-                    .find(_.definition.name == call.functionKey)
-                    .get
-                    .asInstanceOf[WorkspaceFunction[RunContext]]
-                    .inWorkspace(workspace)
-                    .execute(call)
-                  for {
-                    read <- execute(readCall("inside.txt"))
-                    listing <- execute(listCall("docs"))
-                    rejected <- ZIO.foreach(
-                      Chunk(
-                        "../outside.txt",
-                        sibling.toString,
-                        parent.toString,
-                        "docs/../inside.txt",
-                        "link/../inside.txt",
-                        ""
-                      )
-                    ) { path =>
-                      for {
-                        read <- execute(readCall(path)).either
-                        list <- execute(listCall(path)).either
-                      } yield read.isLeft && list.isLeft
-                    }
-                  } yield (read.text, listing.text, rejected)
-                }
+                val read = selected
+                  .find(_.definition.name == FilesystemToolDefinition.Read)
+                  .get
+                  .asInstanceOf[WorkspaceFunction[RunContext]]
+                val here = read.inWorkspace(CapturedWorkspace(WorkspaceContext.Here))
+                val local = read.inWorkspace(
+                  CapturedWorkspace(
+                    WorkspaceContext.Local(parent.toString),
+                    files = Some(LocalWorkspaceFiles.at(parent))
+                  )
+                )
+                for {
+                  initial <- here.execute(readCall("inside.txt"))
+                  moved <- local.execute(readCall("inside.txt"))
+                  outside <- here.execute(readCall("../outside.txt")).either
+                  absolute <- local.execute(readCall(sibling.toString)).either
+                } yield (initial.text, moved.text, outside.map(_.text).toOption, absolute.map(_.text).toOption)
               }
               scalamodeRoot <- startup.filesystem.get.readUtf8("../outside.txt").either
             } yield (results, scalamodeRoot)
           }
           .provideEnvironment(ZEnvironment(RunContext(Chunk.empty, executionId = None)))
       )
-      assertEquals(results._1(0).map(result => (result._1, result._2)), Chunk.fill(2)(("inside", "project.txt")))
-      assertEquals(results._1(1).map(result => (result._1, result._2)), Chunk.fill(2)(("private", "private.txt")))
-      assert(results._1.flatten.forall(_._3.forall(identity)))
+      assertEquals(results._1(0), ("inside", "selected", Some("outside"), Some("outside")))
+      assertEquals(results._1(1), ("private", "private", None, None))
       assert(results._2.isLeft, "Startup FsRead remains rooted for host Scalamode too")
 
       val custom = new AgentFunction[Any] {
-        val definition = ReadFileTool.definition
+        val definition = FilesystemToolDefinition.ReadDefinition
         def execute(call: ExternalFunctionCall) = ZIO.succeed(ExternalFunctionResult("custom permission"))
       }
       val fs = run(fmgp.yallmo.fs.FileSystem.open(project.toString))
@@ -339,10 +357,7 @@ final class ApplicationToolsSuite extends FunSuite {
   }
 
   private def readCall(path: String): ExternalFunctionCall =
-    ExternalFunctionCall(FilesystemToolDefinition.ReadFile, ujson.Obj("path" -> path).render())
-
-  private def listCall(path: String): ExternalFunctionCall =
-    ExternalFunctionCall(FilesystemToolDefinition.ListFiles, ujson.Obj("path" -> path).render())
+    ExternalFunctionCall(FilesystemToolDefinition.Read, ujson.Obj("path" -> path).render())
 
   test("startup registers and executes restricted Scala") {
     withWorkspace { workspace =>

@@ -1,5 +1,6 @@
 package fmgp.yallmo.tool
 
+import fmgp.yallmo.model.{MachineId, WorkspaceContext, YallmoError}
 import fmgp.yallmo.orchestration.ExternalFunctionCall
 import munit.FunSuite
 import zio.*
@@ -28,6 +29,61 @@ final class BashToolSuite extends FunSuite {
       run(tool.execute(ExternalFunctionCall(BashToolDefinition.Execute, "{}")).either.provide(BashExecutor.live))
 
     assert(result.isLeft)
+  }
+
+  test("local and captured SSH Bash apply timeout seconds per call without changing configured limits") {
+    val configured = new BashTool(timeout = 7.seconds, maxOutputBytes = 123)
+    val calls = run(Ref.make(Vector.empty[(String, String, Duration, Int)]))
+    val local = new BashExecutor {
+      def isAvailable = ZIO.succeed(true)
+      def execute(command: String, workspace: Path, timeout: Duration, maxOutputBytes: Int) =
+        calls.update(_ :+ ("local", command, timeout, maxOutputBytes)).as(CommandOutput(0, false, "", false))
+    }
+    val ssh = new BashExecutor.Workspace {
+      def execute(command: String, timeout: Duration, maxOutputBytes: Int) =
+        calls.update(_ :+ ("ssh", command, timeout, maxOutputBytes)).as(CommandOutput(0, false, "", false))
+    }
+    val remote = CapturedWorkspace(WorkspaceContext.SSH(MachineId("fixture"), "/selected"), Some(ssh))
+    for captured <- List(CapturedWorkspace(WorkspaceContext.Local("selected")), remote) do {
+      val bound = configured.inWorkspace(captured)
+      def invoke(json: String): Unit = {
+        val call = ExternalFunctionCall(BashToolDefinition.Execute, json)
+        run(bound.execute(call).provideEnvironment(ZEnvironment[BashExecutor](local)).unit)
+      }
+      invoke("""{"command":"fraction","timeout":0.125000001}""")
+      invoke("""{"command":"longer","timeout":9}""")
+      invoke("""{"command":"default"}""")
+    }
+    assertEquals(
+      run(calls.get),
+      Vector("local", "ssh").flatMap { destination =>
+        Vector(
+          (destination, "fraction", 125000001.nanos, 123),
+          (destination, "longer", 9.seconds, 123),
+          (destination, "default", 7.seconds, 123)
+        )
+      }
+    )
+  }
+
+  test("invalid timeouts fail before local or captured SSH dispatch") {
+    val local = new BashExecutor {
+      def isAvailable = ZIO.succeed(true)
+      def execute(command: String, workspace: Path, timeout: Duration, maxOutputBytes: Int) =
+        ZIO.dieMessage("Unexpected local command")
+    }
+    val ssh = new BashExecutor.Workspace {
+      def execute(command: String, timeout: Duration, maxOutputBytes: Int) = ZIO.dieMessage("Unexpected SSH command")
+    }
+    val remote = CapturedWorkspace(WorkspaceContext.SSH(MachineId("fixture"), "/selected"), Some(ssh))
+    for {
+      bound <- List(tool, tool.inWorkspace(remote))
+      value <- List("0", "-0.1", "null", "false", "\"1\"", "1e309", "1e20", "NaN", "Infinity", "0,\"timeout\":1")
+    } {
+      val call = ExternalFunctionCall(BashToolDefinition.Execute, s"""{"command":"ignored","timeout":$value}""")
+      val result = run(bound.execute(call).either.provideEnvironment(ZEnvironment[BashExecutor](local)))
+      assert(result.left.exists(_.isInstanceOf[YallmoError.InvalidToolArguments]), clues(value, result))
+    }
   }
 
   test("local command failures, output limits and timeouts retain the ordinary result shape") {

@@ -17,7 +17,7 @@ import java.nio.file.{
   StandardCopyOption,
   StandardOpenOption
 }
-import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.{BasicFileAttributes, PosixFileAttributeView}
 import scala.jdk.CollectionConverters.*
 import zio.*
 import zio.stream.ZStream
@@ -41,12 +41,19 @@ final class FileSystem private (rootPath: Path) extends FsJsonlRead with FsJsonl
     }
 
   override def list(path: String): IO[FsError, Chunk[String]] =
+    listWithTypes(path).map(entries => entries.map(_._1).sorted)
+
+  private[yallmo] def listWithTypes(path: String): IO[FsError, Chunk[(String, Boolean)]] =
     for {
       target <- resolve(path)
       _ <- requireDirectory(target, path)
       entries <- directoryEntries(target, path)
-      _ <- ZIO.foreachDiscard(entries)(entry => attributes(entry, path).flatMap(rejectSymlink(_, path)))
-    } yield Chunk.fromIterable(entries.map(_.getFileName.toString).sorted)
+      typed <- ZIO.foreach(entries) { entry =>
+        attributes(entry, path).flatMap(attrs =>
+          rejectSymlink(attrs, path).as((entry.getFileName.toString, attrs.isDirectory))
+        )
+      }
+    } yield Chunk.fromIterable(typed)
 
   override def writeBytes[R, E](path: String, bytes: ZStream[R, E, Byte], mode: WriteMode): ZIO[R, E | FsError, Unit] =
     ZIO.scoped[R] {
@@ -62,6 +69,43 @@ final class FileSystem private (rootPath: Path) extends FsJsonlRead with FsJsonl
         _ <- blocking(path)(channel.close())
       } yield ()
     }
+
+  /** Publish a complete sibling file, never truncating the destination or falling back to a non-atomic move. Unlike
+    * streaming writeBytes, an edit (createParents = false) must find an existing regular file.
+    */
+  private[yallmo] def replaceFile(path: String, bytes: Chunk[Byte], createParents: Boolean): IO[FsError, Unit] =
+    for {
+      target <- resolve(path)
+      existing <- attributesIfExists(target, path)
+      _ <- ensure(createParents || existing.isDefined, FsError.NotFound(path))
+      _ <- ZIO.foreachDiscard(existing) { attrs =>
+        for {
+          _ <- ensure(attrs.isRegularFile, FsError.WrongType(path, "regular file"))
+          writable <- blocking(path)(Files.isWritable(target))
+          _ <- ensure(writable, FsError.IoFailure(path, "File is not writable"))
+        } yield ()
+      }
+      parent = target.getParent
+      _ <- blocking(path)(Files.createDirectories(parent)).when(createParents)
+      _ <- blocking(path) {
+        val permissions = existing.flatMap { _ =>
+          Option(Files.getFileAttributeView(target, classOf[PosixFileAttributeView], LinkOption.NOFOLLOW_LINKS))
+            .map(_.readAttributes().permissions())
+        }
+        val staged = Files.createTempFile(parent, ".yallmo-", ".tmp")
+        var published = false
+        try {
+          Files.write(staged, bytes.toArray, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
+          permissions.foreach { mode =>
+            Files
+              .getFileAttributeView(staged, classOf[PosixFileAttributeView], LinkOption.NOFOLLOW_LINKS)
+              .setPermissions(mode)
+          }
+          Files.move(staged, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+          published = true
+        } finally if !published then Files.deleteIfExists(staged)
+      }
+    } yield ()
 
   override def openUtf8Writer(path: String, mode: WriteMode): ZIO[Scope, FsError, FsUtf8Writer] =
     for {

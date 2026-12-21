@@ -31,7 +31,7 @@ private[yallmo] object FunctionToolDefinition {
   ): Either[String, Unit] =
     argumentsJson.fromJson[Json].flatMap(value => validateAt(value, schema, "$"))
 
-  private def validateAt(
+  private[tool] def validateAt(
       value: Json,
       schema: JsonSchema,
       path: String
@@ -55,7 +55,9 @@ private[yallmo] object FunctionToolDefinition {
         val fields = entries.toMap
         val missing = required.diff(fields.keySet)
         val unexpected = fields.keySet.diff(properties.keySet)
-        if missing.nonEmpty then Left(s"$path is missing required properties: ${missing.toSeq.sorted.mkString(", ")}")
+        if entries.size != fields.size then Left(s"$path contains duplicate properties")
+        else if missing.nonEmpty then
+          Left(s"$path is missing required properties: ${missing.toSeq.sorted.mkString(", ")}")
         else if !additionalProperties && unexpected.nonEmpty then
           Left(s"$path contains unsupported properties: ${unexpected.toSeq.sorted.mkString(", ")}")
         else

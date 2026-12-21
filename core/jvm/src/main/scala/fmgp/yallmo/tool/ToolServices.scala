@@ -157,7 +157,7 @@ private[tool] object LocalProcess {
           .start()
         process = Some(started)
 
-        val completed = started.waitFor(timeout.toMillis, TimeUnit.MILLISECONDS)
+        val completed = started.waitFor(TimeUnit.NANOSECONDS.convert(timeout), TimeUnit.NANOSECONDS)
         if !completed then {
           started.destroyForcibly()
           started.waitFor()

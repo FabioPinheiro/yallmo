@@ -88,7 +88,10 @@ final class ScalamodeInspectionSuite extends FunSuite {
     run(ZIO.scoped(for {
       route <- RpcWebSocket.route()
       original = AgentTool.group(
-        Chunk(FilesystemToolDefinition, ScalamodeToolDefinition),
+        Chunk(
+          ToolDefinition(ToolKey.Filesystem, Set(FilesystemToolDefinition.ReadFileDefinition)),
+          ScalamodeToolDefinition
+        ),
         Chunk(
           function(FilesystemToolDefinition.ReadFileDefinition),
           AgentFunction.provideEnvironment(new ScalamodeTool(), ZEnvironment(executor))

@@ -25,7 +25,7 @@ agents:
     capabilities:
       # Tool groups and individual functions are separate, conjunctive allowlists.
       tools: [filesystem, scalamode]
-      functions: [readFile, listFiles, scalamode]
+      functions: [read, ls, scalamode]
     config:
       model: chat-model
       systemPrompt: |-

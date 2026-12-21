@@ -3,7 +3,13 @@ package fmgp.yallmo.orchestration
 import fmgp.yallmo.skill.{ReadSkillTool, SkillSearchTool}
 import fmgp.yallmo.model.{AgentId, YallmoError}
 import fmgp.yallmo.orchestration.config.AgentCapabilities
-import fmgp.yallmo.tool.{FunctionToolDefinition, SkillsToolDefinition, RemoteToolDefinition, ToolDefinition}
+import fmgp.yallmo.tool.{
+  FunctionToolDefinition,
+  SkillsToolDefinition,
+  RemoteToolDefinition,
+  WorkspaceToolDefinition,
+  ToolDefinition
+}
 import zio.*
 
 /** The resolution boundary, shared by the catalog and focused offline composition tests. */
@@ -20,10 +26,11 @@ private[orchestration] object ToolWiringResolver {
   ): IO[YallmoError, Result] = {
     val protectedPolicy = declaredPolicies.foldLeft(policy)((effective, declared) => effective.intersect(declared))
 
-    // Trusted wiring additions remain unrestricted except for protected skill and remote permissions.
+    // Trusted wiring additions remain unrestricted except for protected skill and workspace control permissions.
     def restrictProtected(current: StaticContext[Any]): StaticContext[Any] = {
       val permitted = current.functions.filter(function =>
         (!SkillsToolDefinition.isProtected(function.name) &&
+          function.name != WorkspaceToolDefinition.Cwd &&
           !RemoteToolDefinition.functions.exists(_.name == function.name)) ||
           protectedPolicy.allowsFunction(function.name, current.tools)
       )

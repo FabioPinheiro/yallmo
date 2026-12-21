@@ -3,13 +3,16 @@ package fmgp.yallmo.model
 import fmgp.yallmo.tool.{
   BashToolDefinition,
   FilesystemToolDefinition,
+  FilesystemWriteToolDefinition,
   FunctionCall,
   FunctionCallId,
   FunctionCallOutput,
   FunctionGenericOutput,
   FunctionKey,
+  RemoteToolDefinition,
   RepositoryChangesToolDefinition,
-  SdlcToolDefinition
+  SdlcToolDefinition,
+  WorkspaceToolDefinition
 }
 
 import munit.FunSuite
@@ -17,8 +20,14 @@ import scala.compiletime.testing.typeChecks
 import zio.json.*
 final class FunctionKeySuite extends FunSuite {
   private val builtins = List(
-    FilesystemToolDefinition.ReadFile -> "readFile",
-    FilesystemToolDefinition.ListFiles -> "listFiles",
+    FilesystemToolDefinition.Read -> "read",
+    FilesystemToolDefinition.Ls -> "ls",
+    FilesystemWriteToolDefinition.Write -> "write",
+    FilesystemWriteToolDefinition.Edit -> "edit",
+    WorkspaceToolDefinition.Cwd -> "cwd",
+    RemoteToolDefinition.Connect -> "remoteConnect",
+    RemoteToolDefinition.Status -> "remoteStatus",
+    RemoteToolDefinition.Disconnect -> "remoteDisconnect",
     BashToolDefinition.Execute -> "bash",
     RepositoryChangesToolDefinition.Inspect -> "repositoryChanges",
     RepositoryChangesToolDefinition.Commit -> "gitCommit",
@@ -49,7 +58,7 @@ final class FunctionKeySuite extends FunSuite {
   }
 
   test("collection and map-key codecs preserve strings and reject blank keys") {
-    val keys = Set(FilesystemToolDefinition.ReadFile, FunctionKey.scalamode)
+    val keys = Set(FilesystemToolDefinition.Read, FunctionKey.scalamode)
     assertEquals(keys.toJson.fromJson[Set[FunctionKey]], Right(keys))
     assertEquals("[\"clock\"]".fromJson[Set[FunctionKey]], Right(Set(FunctionKey.unsafe("clock"))))
     val catalog = Map(FunctionKey.scalamode -> "available")

@@ -143,17 +143,10 @@ final class ScalamodeRebindingSuite extends FunSuite {
     val builtin =
       AgentFunction.provideEnvironment(new ScalamodeTool(7.seconds, 1234, Seq.empty), ZEnvironment(executor))
     val read = new AgentFunction[Any] {
-      val definition = FilesystemToolDefinition.ReadFileDefinition
+      val definition = FilesystemToolDefinition.ReadDefinition
       def execute(call: ExternalFunctionCall) = ZIO.dieMessage("No service execution")
     }
-    val list = new AgentFunction[Any] {
-      val definition = FilesystemToolDefinition.ListFilesDefinition
-      def execute(call: ExternalFunctionCall) = ZIO.dieMessage("No service execution")
-    }
-    val input = Seq(
-      tool(ToolKey.Scalamode, builtin),
-      AgentTool(ToolDefinition(ToolKey.Filesystem, Set(read.definition, list.definition)), Chunk(read, list))
-    )
+    val input = Seq(tool(ToolKey.Scalamode, builtin), tool(ToolKey.Filesystem, read))
     var original: Option[ScalamodeService] = None
     val alternate = new ScalaExecutor with ScalaCodeExecutorServices {
       def isAvailable = ZIO.succeed(true)
@@ -177,6 +170,7 @@ final class ScalamodeRebindingSuite extends FunSuite {
     }
     val wired = run(AgentToolWirings.withDefaults(alternate, Some(fs), Some(fs))(input)).head.functions.head
     assertEquals(wired.definition.scalamode.get.services.map(_.parameter), List("fs", "hello"))
+    assertEquals(wired.definition.scalamode.get.services.head.apiTypes, List("fmgp.yallmo.fs.FsRead"))
     run(wired.execute(ExternalFunctionCall(FunctionKey.scalamode, """{"code":"42"}""")))
     val rebound = ScalamodeFunction.from(wired).get.withExecutor(alternate).get
     val result = run(rebound.execute(ExternalFunctionCall(FunctionKey.scalamode, """{"code":"42"}""")))

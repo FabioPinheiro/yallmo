@@ -7,6 +7,7 @@ import fmgp.yallmo.orchestration.config.{
   AgentConfig,
   Config,
   ConfigService,
+  FileSystemConfig,
   ProviderConfig,
   ProviderId,
   RemoteTargetConfig
@@ -30,13 +31,14 @@ final class ConversationWorkspacesSuite extends FunSuite {
   private val controlsOnly = AgentId("controls-only")
   private val workOnly = AgentId("remote-without-controls")
   private val projectFunctions = Set(
-    FilesystemToolDefinition.ReadFile,
-    FilesystemToolDefinition.ListFiles,
+    FilesystemToolDefinition.Read,
+    FilesystemWriteToolDefinition.Write,
+    FilesystemWriteToolDefinition.Edit,
     RepositoryChangesToolDefinition.Inspect
   )
-  private val remotePolicy = AgentCapabilities(tools =
-    Some(Set(RemoteToolDefinition.name, ToolKey.Bash, ToolKey.Filesystem, ToolKey.RepositoryChanges))
-  )
+  private val codingTools = Set(ToolKey.Filesystem, ToolKey.FilesystemWrite, ToolKey.Workspace, ToolKey.Bash)
+  private val remotePolicy =
+    AgentCapabilities(tools = Some(codingTools + ToolKey.RemoteWorkspace + ToolKey.RepositoryChanges))
   private val provider = ProviderId.unsafe("fixture")
   private val human = AgentId("user-fixture")
   private val definition = AgentConfig("OAIAgent", Seq(provider), Json.Obj("model" -> Json.Str("fixture")))
@@ -68,14 +70,29 @@ final class ConversationWorkspacesSuite extends FunSuite {
           .provideSomeLayer[Scope](ZLayer.succeed(fakeClient(_ => ZIO.dieMessage("Unexpected provider request"))))
         bound <- app.resolve(inherited).flatMap(agent => app.bindAccepted(agent, WorkspaceContext.Here))
       } yield {
-        assert(!bound.systemPrompt.contains("Workspace:"))
+        assert(bound.systemPrompt.contains(s"Workspace: local, cwd=$root"))
+        assert(bound.context.tools.exists(_.name == ToolKey.Workspace))
         assert(!bound.context.tools.exists(_.name == RemoteToolDefinition.name))
         assert(!app.availability.availableTools.exists(_._1 == RemoteToolDefinition.name))
       }
     })
   }
 
-  test("remote is inherited unless excluded; controls require accepted binding and do not grant Bash") {
+  test("retired stock allowlists explain migration without banning explicitly declared custom functions") {
+    val catalog =
+      StaticContext[Any]("system", functions = ApplicationTools.Definitions, tools = ApplicationTools.ToolDefinitions)
+    val oldGroup = AgentCapabilities(tools = Some(Set(ToolKey.unsafe("remote"))))
+    assert(oldGroup.validateIds(inherited, catalog).left.exists(_.getMessage.contains("remoteWorkspace")))
+    for (name, hint) <- List("readFile" -> "[read]", "listFiles" -> "[ls]", "remoteChdir" -> "[cwd]") do {
+      val key = FunctionKey.unsafe(name)
+      val policy = AgentCapabilities(functions = Some(Set(key)))
+      assert(policy.validateIds(inherited, catalog).left.exists(_.getMessage.contains(hint)))
+      val custom = StaticContext[Any]("system", functions = Chunk(FunctionToolDefinition(key, "custom")))
+      assert(policy.validateIds(inherited, custom).isRight)
+    }
+  }
+
+  test("remoteWorkspace is inherited unless excluded; controls require accepted binding and do not grant Bash") {
     run(ZIO.scoped {
       for {
         root <- temporaryRoot
@@ -158,43 +175,58 @@ final class ConversationWorkspacesSuite extends FunSuite {
       })
     }
 
-  test("embedded startup applies private roots to publicly environment-bound stock reads and listings") {
+  test("embedded startup applies private roots to publicly environment-bound stock file operations") {
     run(ZIO.scoped {
       for {
         parent <- temporaryRoot
         root <- ZIO.attempt(Files.createDirectory(parent.resolve("private")))
         _ <- ZIO.attempt(Files.writeString(parent.resolve("outside.txt"), "outside"))
         _ <- ZIO.attempt(Files.writeString(root.resolve("inside.txt"), "inside"))
-        broad <- fmgp.yallmo.fs.FileSystem.open(parent.toString)
-        environment = ZEnvironment[fmgp.yallmo.fs.FsRead](broad)
-        reads = Chunk(
-          AgentFunction.provideEnvironment(new ReadFileTool, environment),
-          AgentFunction.provideEnvironment(new ListFilesTool, environment)
-        )
+        environment = ZEnvironment(LocalWorkspaceFiles.at(parent))
+        files = Chunk(new ReadTool, new WriteTool, new EditTool).map(AgentFunction.provideEnvironment(_, environment))
         initial = config(Map.empty)
         configured = initial.copy(agents =
           Map(
             inherited -> definition.copy(
-              filesystem = Some(fmgp.yallmo.orchestration.config.FileSystemConfig(root.toString))
+              filesystem = Some(FileSystemConfig(root.toString))
             )
           )
         )
         app <- ServerApplication
-          .make(ConfigService.fixed(configured), Chunk.empty, availableFunctions = reads)
+          .make(ConfigService.fixed(configured), Chunk.empty, availableFunctions = files)
           .provideLayer(ZLayer.succeed(fakeClient(_ => ZIO.dieMessage("Unexpected provider request"))))
         binding <- app.resolve(inherited)
-        blocked <- invoke(binding, FilesystemToolDefinition.ReadFile, "path" -> "outside.txt").either
-        allowed <- invoke(binding, FilesystemToolDefinition.ReadFile, "path" -> "inside.txt")
-        listing <- invoke(binding, FilesystemToolDefinition.ListFiles, "path" -> ".")
+        blocked <- invoke(binding, FilesystemToolDefinition.Read, "path" -> "outside.txt").either
+        allowed <- invoke(binding, FilesystemToolDefinition.Read, "path" -> "inside.txt")
+        _ <- invoke(binding, FilesystemWriteToolDefinition.Write, "path" -> "written.txt", "content" -> "private")
       } yield {
         assert(blocked.isLeft)
         assertEquals(allowed.text, "inside")
-        assertEquals(listing.text, "inside.txt")
+        assertEquals(Files.readString(root.resolve("written.txt")), "private")
+        assert(!Files.exists(parent.resolve("written.txt")))
       }
     })
   }
 
-  test("live local selection retains startup and explicit per-agent filesystem roots") {
+  test("legacy filesystem-only grants require an explicit choice of read scope") {
+    run(ZIO.scoped {
+      for {
+        root <- temporaryRoot
+        legacy = definition.copy(capabilities = AgentCapabilities(tools = Some(Set(ToolKey.Filesystem))))
+        settings = config(Map.empty).copy(agents = Map(inherited -> legacy))
+        result <- ServerApplication
+          .workspace(ConfigService.fixed(settings), Chunk.empty, None, root, tools)
+          .provideSomeLayer[Scope](ZLayer.succeed(fakeClient(_ => ZIO.dieMessage("Unexpected provider request"))))
+          .either
+      } yield assert(
+        result.left.exists(error =>
+          error.getMessage.contains("filesystem.root") && error.getMessage.contains("capabilities.functions")
+        )
+      )
+    })
+  }
+
+  test("local files follow selection and allow absolute and parent paths unless explicitly rooted") {
     run(ZIO.scoped {
       for {
         parent <- temporaryRoot
@@ -208,7 +240,7 @@ final class ConversationWorkspacesSuite extends FunSuite {
             rooted,
             definition.copy(
               capabilities = remotePolicy,
-              filesystem = Some(fmgp.yallmo.orchestration.config.FileSystemConfig(root.toString))
+              filesystem = Some(FileSystemConfig(root.toString))
             )
           )
         )
@@ -219,40 +251,45 @@ final class ConversationWorkspacesSuite extends FunSuite {
         selection = WorkspaceContext.Local(parent.toString)
         local <- app.resolve(enabled).flatMap(agent => app.bindAccepted(agent, selection))
         privateAgent <- app.resolve(rooted).flatMap(agent => app.bindAccepted(agent, selection))
-        outside <- invoke(local, FilesystemToolDefinition.ReadFile, "path" -> "../outside.txt").either
-        defaultLocal <- invoke(
-          ordinary,
-          FilesystemToolDefinition.ReadFile,
-          "path" -> parent.resolve("outside.txt").toString
-        ).either
-        inside <- invoke(privateAgent, FilesystemToolDefinition.ReadFile, "path" -> "inside.txt")
-        blocked <- invoke(privateAgent, FilesystemToolDefinition.ReadFile, "path" -> "../outside.txt").either
-        absolute <- invoke(
+        selected <- invoke(local, FilesystemToolDefinition.Read, "path" -> "outside.txt")
+        outside <- invoke(ordinary, FilesystemToolDefinition.Read, "path" -> "../outside.txt")
+        absolute <- invoke(ordinary, FilesystemToolDefinition.Read, "path" -> parent.resolve("outside.txt").toString)
+        inside <- invoke(privateAgent, FilesystemToolDefinition.Read, "path" -> "inside.txt")
+        blocked <- invoke(privateAgent, FilesystemToolDefinition.Read, "path" -> "../outside.txt").either
+        privateAbsolute <- invoke(
           privateAgent,
-          FilesystemToolDefinition.ReadFile,
+          FilesystemToolDefinition.Read,
           "path" -> root.resolve("inside.txt").toString
         ).either
-        listing <- invoke(local, FilesystemToolDefinition.ListFiles, "path" -> "..").either
-        absoluteList <- invoke(local, FilesystemToolDefinition.ListFiles, "path" -> parent.toString).either
-        _ <- ZIO.attempt(Files.createDirectory(root.resolve("subdir")))
-        valid <- invoke(local, FilesystemToolDefinition.ReadFile, "path" -> "inside.txt")
-        validList <- invoke(local, FilesystemToolDefinition.ListFiles, "path" -> ".")
-        _ <- ZIO.foreachDiscard(List("missing", "inside.txt", "subdir")) { prefix =>
-          for {
-            read <- invoke(local, FilesystemToolDefinition.ReadFile, "path" -> s"$prefix/../inside.txt").either
-            list <- invoke(local, FilesystemToolDefinition.ListFiles, "path" -> s"$prefix/..").either
-          } yield assert(read.isLeft && list.isLeft, s"Must reject parent traversal after $prefix")
-        }
+        escaped <- invoke(
+          privateAgent,
+          FilesystemWriteToolDefinition.Write,
+          "path" -> "../outside.txt",
+          "content" -> "bad"
+        ).either
+        moved <- invoke(ordinary, WorkspaceToolDefinition.Cwd, "path" -> parent.toString)
+        unusual <- ZIO.attempt(Files.createDirectory(root.resolve("one\ntwo")))
+        changed <- invoke(ordinary, WorkspaceToolDefinition.Cwd, "path" -> unusual.toString)
+        resumed <- app
+          .resolve(inherited)
+          .flatMap(agent => app.bindAccepted(agent, WorkspaceContext.Local(unusual.toString)))
+        invalid <- ZIO.foreach(List("inside.txt", "missing"))(path =>
+          invoke(ordinary, WorkspaceToolDefinition.Cwd, "path" -> path).either
+        )
+        legacy <- invoke(ordinary, WorkspaceToolDefinition.Cwd, "directory" -> parent.toString).either
       } yield {
-        assert(local.systemPrompt.contains(s"Bash cwd=$parent"))
-        assert(local.systemPrompt.contains("readFile/listFiles retain their configured local roots"))
-        assertEquals(valid.text, "inside")
-        assert(validList.text.contains("inside.txt"))
-        assert(outside.isLeft)
-        assert(defaultLocal.isLeft)
+        assert(local.systemPrompt.contains(s"Workspace: local, cwd=$parent"))
+        assertEquals(moved.asInstanceOf[ExternalFunctionResult.WorkspaceChanged].workspace, selection)
+        assertEquals(
+          changed.asInstanceOf[ExternalFunctionResult.WorkspaceChanged].workspace,
+          WorkspaceContext.Local(unusual.toString)
+        )
+        assert(!changed.text.contains("one\ntwo") && !resumed.systemPrompt.contains("one\ntwo"))
+        assert(invalid.forall(_.isLeft) && legacy.left.exists(_.isInstanceOf[YallmoError.InvalidToolArguments]))
+        assertEquals(List(selected.text, outside.text, absolute.text), List.fill(3)("outside"))
         assertEquals(inside.text, "inside")
-        assert(blocked.isLeft && absolute.isLeft)
-        assert(listing.isLeft && absoluteList.isLeft)
+        assert(blocked.isLeft && privateAbsolute.isLeft && escaped.isLeft)
+        assertEquals(Files.readString(parent.resolve("outside.txt")), "outside")
       }
     })
   }
@@ -275,39 +312,272 @@ final class ConversationWorkspacesSuite extends FunSuite {
     }
   }
 
-  test("direct calls honor local Bash cwd but retain filesystem roots, and SSH never falls back locally") {
+  private val writeNote = FilesystemWriteToolDefinition.Write -> """{"path":"note","content":"first\nbefore"}"""
+  private val editNote =
+    FilesystemWriteToolDefinition.Edit -> """{"path":"note","edits":[{"oldText":"before","newText":"after"}]}"""
+  private val readNote = FilesystemToolDefinition.Read -> """{"path":"note","offset":2,"limit":1}"""
+  private val pwd = BashToolDefinition.Execute -> """{"command":"pwd","timeout":5}"""
+  private val operations = List(writeNote, editNote, readNote, pwd)
+
+  private def directOperations(service: ServerExecutionService, agent: AgentId, workspace: WorkspaceContext) =
+    ZIO.foreach(operations) { case (key, arguments) => direct(service, agent, key, arguments, workspace) }
+
+  private def assertOperations(outputs: List[String], directory: Path): Unit = {
+    assert(outputs.head.startsWith("Wrote "), outputs.toString)
+    assert(outputs(1).contains("+ after"), outputs.toString)
+    assertEquals(outputs(2), "after")
+    assertEquals(ujson.read(outputs(3))("output").str.trim, directory.toString)
+    assertEquals(Files.readString(directory.resolve("note")), "first\nafter")
+  }
+
+  test("direct files and Bash share local cwd, preserve private roots and fail closed for missing SSH targets") {
     run(ZIO.scoped {
       for {
         root <- temporaryRoot
         cwd <- ZIO.attempt(Files.createDirectory(root.resolve("other")))
-        _ <- ZIO.attempt(Files.writeString(cwd.resolve("note"), "from-other"))
+        privateRoot <- ZIO.attempt(Files.createDirectory(root.resolve("private")))
+        rooted = AgentId("rooted")
+        settings = withTarget.copy(agents =
+          withTarget.agents.updated(rooted, definition.copy(filesystem = Some(FileSystemConfig(privateRoot.toString))))
+        )
         _ <- ZIO.attempt(Files.writeString(root.resolve("note"), "from-root"))
-        path <- ZIO.attempt(Files.writeString(root.resolve("config.json"), withTarget.toJson))
+        path <- ZIO.attempt(Files.writeString(root.resolve("config.json"), settings.toJson))
         service <- ServerApplication
           .open(root, path, Some(root))
           .provideSomeLayer[Scope](
             ZLayer.succeed(fakeClient(_ => ZIO.dieMessage("Unexpected provider request"))) ++ tools
           )
         location = WorkspaceContext.Local(cwd.toString)
-        pwd <- direct(service, enabled, BashToolDefinition.Execute, """{"command":"pwd"}""", location)
-        read <- direct(service, enabled, FilesystemToolDefinition.ReadFile, """{"path":"note"}""", location)
-        list <- direct(service, enabled, FilesystemToolDefinition.ListFiles, """{"path":"."}""", location)
-        ssh = WorkspaceContext.SSH(MachineId("fixture"), "/workspace")
-        denied <- ZIO.foreach(List(localOnly, workOnly))(agent =>
-          direct(service, agent, BashToolDefinition.Execute, """{"command":"touch wrong-host"}""", ssh)
-        )
-        blocked <- direct(service, enabled, FilesystemToolDefinition.ReadFile, """{"path":"note"}""", ssh)
-        blockedList <- direct(service, enabled, FilesystemToolDefinition.ListFiles, """{"path":"."}""", ssh)
+        local <- directOperations(service, enabled, location)
+        privateFiles <- directOperations(service, rooted, location)
+        ssh = WorkspaceContext.SSH(MachineId("removed"), "/workspace")
+        blocked <- directOperations(service, enabled, ssh)
+        denied <- directOperations(service, workOnly, ssh)
+        noTools <- directOperations(service, controlsOnly, location)
+        unbound <- direct(service, enabled, WorkspaceToolDefinition.Cwd, """{"path":".."}""", location)
       } yield {
-        assertEquals(ujson.read(pwd)("output").str.trim, cwd.toString)
-        assertEquals(read, "from-root")
-        assert(list.contains("note") && list.contains("other") && list.contains("config.json"))
-        assert(denied.forall(_.contains("error")))
-        assert(!Files.exists(root.resolve("wrong-host")))
-        assert(blocked.contains("unavailable in an SSH workspace"))
-        assert(blockedList.contains("unavailable in an SSH workspace"))
+        assertOperations(local, cwd)
+        assertEquals(privateFiles, local)
+        assertEquals(Files.readString(privateRoot.resolve("note")), "first\nafter")
+        assertEquals(Files.readString(root.resolve("note")), "from-root")
+        assert(blocked.forall(_.contains("Unknown or unavailable remote target")))
+        assert(denied.forall(_.contains("Remote connect permission required")))
+        assert(noTools.forall(_.contains("ToolUnavailableToAgent")))
+        assertEquals(ujson.read(unbound)("error")("kind").str, "InvalidToolArguments")
       }
     })
+  }
+
+  for ssh <- List(false, true) do
+    test(s"cwd records only validated changes and captures subsequent files and Bash on ${
+        if ssh then "loopback SSH" else "local without remotes"
+      }") {
+      run(ZIO.scoped {
+        for {
+          root <- temporaryRoot
+          base <- if ssh then temporaryRoot else ZIO.succeed(root)
+          child <- ZIO.attempt(Files.createDirectory(base.resolve("child")))
+          machine = MachineId("fixture")
+          targets <-
+            if ssh then
+              for {
+                link <- ZIO.attempt(Files.createSymbolicLink(root.resolve("alias"), child))
+                target <- loopbackTarget(link.resolve(".."))
+              } yield Map(machine -> target)
+            else ZIO.succeed(Map.empty[MachineId, RemoteTargetConfig])
+          agent = if ssh then enabled else localOnly
+          settings = config(targets).copy(agents =
+            Map(
+              agent -> definition.copy(capabilities =
+                if ssh then remotePolicy else AgentCapabilities(tools = Some(codingTools))
+              )
+            )
+          )
+          path <- ZIO.attempt(Files.writeString(root.resolve("config.json"), settings.toJson))
+          connect = Option.when(ssh)(toolResponse(RemoteToolDefinition.Connect -> """{"target":"fixture"}""")).toList
+          responses <- Ref.make(
+            connect ++ List(
+              toolResponse(WorkspaceToolDefinition.Cwd -> """{"path":"missing"}""", writeNote),
+              toolResponse(WorkspaceToolDefinition.Cwd -> """{"path":"child"}""", writeNote),
+              toolResponse(operations*),
+              answer
+            )
+          )
+          service <- ServerApplication
+            .open(root, path, Some(root))
+            .provideSomeLayer[Scope](
+              ZLayer.succeed(fakeClient(_ => responses.modify(xs => (xs.head, xs.tail)))) ++ tools
+            )
+          id = SessionId.unsafe("cwd-history")
+          outcome <- service.submit(human, TurnSubmit.Target.New(Some(id)), agent, "work in child")
+          history <- service.application.master.loadSession(id)
+        } yield {
+          val payloads = history.messages.map(_.payload)
+          val calls = payloads.collect { case MessagePayload.ToolCall(call) => call }
+          val results = payloads.collect { case MessagePayload.ToolOutput(output) => output }
+          val initial =
+            if ssh then WorkspaceContext.SSH(machine, base.toString) else WorkspaceContext.Local(root.toString)
+          val moved =
+            if ssh then WorkspaceContext.SSH(machine, child.toString) else WorkspaceContext.Local(child.toString)
+          assert(outcome.isInstanceOf[TurnOutcome.Succeeded], results.toString)
+          assertEquals(
+            payloads.collect { case MessagePayload.Workspace(context) => context }.toList,
+            Option.when(ssh)(initial).toList :+ moved
+          )
+          assertEquals(WorkspaceContext.fromHistory(payloads), moved)
+          assertEquals(
+            calls.map(_.workspace).toList,
+            Option.when(ssh)(WorkspaceContext.Local(root.toString)).toList ++ List.fill(4)(initial) ++ List.fill(4)(
+              moved
+            )
+          )
+          assertEquals(results.map(o => (o.callId, o.workspace)), calls.map(c => (c.id, c.workspace)))
+          assertEquals(results.count(_.output.contains("Skipped after attempted workspace change")), 2)
+          assert(!Files.exists(root.resolve("note")) && !Files.exists(base.resolve("note")))
+          assertOperations(results.takeRight(4).map(_.output).toList, child)
+        }
+      })
+    }
+
+  test("direct SSH needs connect and non-default cwd grants; rooted files and opted-out agents stay local") {
+    run(ZIO.scoped {
+      for {
+        root <- temporaryRoot
+        base <- temporaryRoot
+        child <- ZIO.attempt(Files.createDirectory(base.resolve("child")))
+        remote <- loopbackTarget(base)
+        machine = MachineId("fixture")
+        initial = WorkspaceContext.SSH(machine, base.toString)
+        moved = WorkspaceContext.SSH(machine, child.toString)
+        noCwd = AgentId("no-cwd")
+        rooted = AgentId("private-files")
+        reader = AgentId("read-only")
+        original = config(Map(machine -> remote))
+        settings = original.copy(agents =
+          original.agents ++ Map(
+            noCwd -> definition.copy(capabilities =
+              AgentCapabilities(functions = Some(operations.map(_._1).toSet + RemoteToolDefinition.Connect))
+            ),
+            rooted -> definition.copy(filesystem = Some(FileSystemConfig(root.toString))),
+            reader -> definition.copy(capabilities =
+              AgentCapabilities(tools = Some(Set(ToolKey.Filesystem, ToolKey.RemoteWorkspace, ToolKey.Workspace)))
+            ),
+            localOnly -> definition.copy(capabilities = AgentCapabilities(tools = Some(codingTools)))
+          )
+        )
+        path <- ZIO.attempt(Files.writeString(root.resolve("config.json"), settings.toJson))
+        _ <- ZIO.attempt(Files.writeString(root.resolve("note"), "local"))
+        service <- ServerApplication
+          .open(root, path, Some(root))
+          .provideSomeLayer[Scope](
+            ZLayer.succeed(fakeClient(_ => ZIO.dieMessage("Unexpected provider request"))) ++ tools
+          )
+        denied <- directOperations(service, workOnly, initial)
+        deniedMove <- directOperations(service, noCwd, moved)
+        privateFiles <- ZIO.foreach(operations.take(3)) { case (key, arguments) =>
+          direct(service, rooted, key, arguments, moved)
+        }
+        _ <- ZIO.succeed {
+          assert(denied.forall(_.contains("Remote connect permission required")))
+          assert(deniedMove.forall(_.contains("Changing remote directory is not permitted")))
+          assert(privateFiles.forall(_.contains("unavailable in an SSH workspace")))
+          assert(!Files.exists(base.resolve("note")) && !Files.exists(child.resolve("note")))
+        }
+        allowed <- directOperations(service, noCwd, initial)
+        results <- directOperations(service, enabled, moved)
+        readOnly <- directOperations(service, reader, moved)
+        _ <- ZIO.attempt(Files.writeString(base.resolve(".hidden"), ""))
+        remoteList <- direct(service, reader, FilesystemToolDefinition.Ls, "{}", initial)
+        remoteChild <- direct(service, reader, FilesystemToolDefinition.Ls, """{"path":"child"}""", initial)
+        remoteMoved <- direct(service, reader, FilesystemToolDefinition.Ls, "{}", moved)
+        localList <- direct(service, reader, FilesystemToolDefinition.Ls, """{"limit":1}""", WorkspaceContext.Here)
+        restricted <- direct(service, rooted, FilesystemToolDefinition.Ls, "{}", moved)
+        missingList <- direct(service, reader, FilesystemToolDefinition.Ls, """{"path":"absent"}""", moved)
+        app = service.application
+        local <- app.resolve(localOnly).flatMap(agent => app.bindAccepted(agent, moved))
+        localText <- invoke(local, FilesystemToolDefinition.Read, "path" -> "note")
+        change <- invoke(local, WorkspaceToolDefinition.Cwd, "path" -> "..").either
+        remoteAgent <- app.resolve(workOnly).flatMap(agent => app.bindAccepted(agent, moved))
+        _ <- invokeAt(
+          remoteAgent,
+          initial,
+          FilesystemWriteToolDefinition.Write,
+          "path" -> "captured",
+          "content" -> "original cwd"
+        )
+        captured <- invokeAt(remoteAgent, initial, FilesystemToolDefinition.Read, "path" -> "captured")
+        git <- invokeAt(remoteAgent, moved, RepositoryChangesToolDefinition.Inspect).either
+        missing <- direct(service, enabled, FilesystemToolDefinition.Read, """{"path":"config.json"}""", moved)
+      } yield {
+        assertOperations(allowed, base)
+        assertOperations(results, child)
+        assertEquals(readOnly(2), "after")
+        assertEquals(remoteList, ".hidden\nchild/\nnote")
+        assertEquals(remoteChild, "note")
+        assertEquals(remoteMoved, "note")
+        assert(localList.contains("limit=2") && !localList.contains(".hidden"), localList)
+        assert(restricted.contains("unavailable in an SSH workspace"), restricted)
+        assert(missingList.contains("NotFound"), missingList)
+        assertEquals(readOnly.count(_.contains("ToolUnavailableToAgent")), 3)
+        assertEquals(localText.text, "local")
+        assert(change.left.exists(_.getMessage.contains("without remote permission")))
+        assert(!local.systemPrompt.contains("target=fixture"))
+        assertEquals(captured.text, "original cwd")
+        assertEquals(Files.readString(base.resolve("captured")), "original cwd")
+        assert(!Files.exists(child.resolve("captured")))
+        assert(git.left.exists(_.getMessage.contains("unavailable in an SSH workspace")))
+        assert(missing.contains("NotFound"), missing)
+        assertEquals(Files.readString(root.resolve("note")), "local")
+      }
+    })
+  }
+
+  // Disposable loopback only. No user SSH configuration, credentials or external target is needed.
+  private def loopbackTarget(directory: Path): ZIO[Scope, Throwable, RemoteTargetConfig] = {
+    import org.apache.sshd.common.config.keys.PublicKeyEntry
+    import org.apache.sshd.common.keyprovider.KeyPairProvider
+    import org.apache.sshd.server.SshServer
+    import org.apache.sshd.server.shell.ProcessShellFactory
+    import org.apache.sshd.sftp.server.SftpSubsystemFactory
+    for {
+      keys <- temporaryRoot
+      server <- ZIO.acquireRelease(ZIO.attempt(SshServer.setUpDefaultServer()))(s =>
+        ZIO.attemptBlocking(s.stop(true)).orDie
+      )
+      target <- ZIO.attemptBlocking {
+        val generator = java.security.KeyPairGenerator.getInstance("RSA")
+        generator.initialize(2048)
+        val host = generator.generateKeyPair()
+        val client = generator.generateKeyPair()
+        server.setHost("127.0.0.1")
+        server.setPort(0)
+        server.setKeyPairProvider(KeyPairProvider.wrap(host))
+        server.setPublickeyAuthenticator((user, key, _) => user == "fixture" && key == client.getPublic)
+        server.setSubsystemFactories(java.util.List.of(new SftpSubsystemFactory()))
+        server.setCommandFactory((channel, command) =>
+          new ProcessShellFactory("/bin/sh", "/bin/sh", "-c", command).createShell(channel)
+        )
+        server.start()
+        val encoded = java.util.Base64.getMimeEncoder(64, "\n".getBytes).encodeToString(client.getPrivate.getEncoded)
+        val identity = Files.writeString(
+          keys.resolve("identity"),
+          s"-----BEGIN PRIVATE KEY-----\n$encoded\n-----END PRIVATE KEY-----\n"
+        )
+        Files.setPosixFilePermissions(identity, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"))
+        val hosts = Files.writeString(
+          keys.resolve("known_hosts"),
+          s"[127.0.0.1]:${server.getPort} ${PublicKeyEntry.toString(host.getPublic)}\n"
+        )
+        RemoteTargetConfig(
+          "127.0.0.1",
+          "fixture",
+          identity.toString,
+          hosts.toString,
+          directory.toString,
+          server.getPort
+        )
+      }
+    } yield target
   }
 
   test("failed remote selection skips dependent Bash in the same batch, not the next batch") {
@@ -366,11 +636,11 @@ final class ConversationWorkspacesSuite extends FunSuite {
             ),
             toolResponse(
               BashToolDefinition.Execute -> """{"command":"pwd"}""",
-              RemoteToolDefinition.Chdir -> """{"directory":"/tmp"}"""
+              WorkspaceToolDefinition.Cwd -> """{"path":"/tmp"}"""
             ),
             toolResponse(
               BashToolDefinition.Execute -> """{"command":"pwd"}""",
-              FilesystemToolDefinition.ReadFile -> """{"path":"config.json"}""",
+              FilesystemToolDefinition.Read -> """{"path":"config.json"}""",
               RemoteToolDefinition.Disconnect -> "{}"
             ),
             toolResponse(BashToolDefinition.Execute -> """{"command":"pwd"}"""),
@@ -414,7 +684,7 @@ final class ConversationWorkspacesSuite extends FunSuite {
           List(root.toString, "/workspace", "/tmp", root.toString)
         )
         assert(results(2).output.contains("fresh tool batch"))
-        assert(results(6).output.contains("unavailable in an SSH workspace"))
+        assert(results(6).output.contains("NotFound"), results(6).output)
         assertEquals(history.messages.count(_.payload.isInstanceOf[MessagePayload.Workspace]), 3)
       }
     })
@@ -722,13 +992,20 @@ final class ConversationWorkspacesSuite extends FunSuite {
         failedDirectory <- invokeAt(
           selected,
           remote,
-          RemoteToolDefinition.Chdir,
-          "directory" -> "/absent-directory"
+          WorkspaceToolDefinition.Cwd,
+          "path" -> "/absent-directory"
         ).either
         unavailable <- invokeAt(selected, remote, RemoteToolDefinition.Connect, "target" -> "unavailable").either
         unchanged <- invokeAt(selected, remote, RemoteToolDefinition.Status)
         narrowed <- app.resolve(workOnly).flatMap(agent => app.bindAccepted(agent, remote))
-        blocked <- ZIO.foreach(projectFunctions.toList)(key => invokeAt(narrowed, remote, key).either)
+        blocked <- invokeAt(narrowed, remote, RepositoryChangesToolDefinition.Inspect).either
+        _ <- invokeAt(
+          narrowed,
+          remote,
+          FilesystemWriteToolDefinition.Write,
+          "path" -> "captured-note",
+          "content" -> "old directory"
+        )
         running <- invokeAt(
           selected,
           remote,
@@ -742,11 +1019,12 @@ final class ConversationWorkspacesSuite extends FunSuite {
           "command" -> "test -f /workspace/captured-started && printf started"
         )
           .repeat(Schedule.spaced(20.millis).whileInput[ExternalFunctionResult](!_.text.contains("started")))
-        changed <- invokeAt(selected, remote, RemoteToolDefinition.Chdir, "directory" -> "/workspace/second quoted")
+        changed <- invokeAt(selected, remote, WorkspaceToolDefinition.Cwd, "path" -> "/workspace/second quoted")
         next = changed.asInstanceOf[ExternalFunctionResult.WorkspaceChanged].workspace
         // The recorded destination stays valid even after another call selects a new directory.
         recorded <- invokeAt(selected, remote, BashToolDefinition.Execute, "command" -> "pwd")
         current <- invokeAt(selected, next, BashToolDefinition.Execute, "command" -> "pwd")
+        capturedFile <- invokeAt(selected, remote, FilesystemToolDefinition.Read, "path" -> "captured-note")
         disconnected <- invokeAt(selected, next, RemoteToolDefinition.Disconnect)
         completed <- running.join
         local <- invokeAt(
@@ -769,7 +1047,8 @@ final class ConversationWorkspacesSuite extends FunSuite {
         assert(closed.isLeft, "Closed remote workspace must not fall back locally")
         assert(closedStatus.text.contains("transport=Closed"))
         assertEquals(unchanged, previous)
-        assert(blocked.forall(_.left.exists(_.getMessage.contains("unavailable in an SSH workspace"))))
+        assert(blocked.left.exists(_.getMessage.contains("unavailable in an SSH workspace")))
+        assertEquals(capturedFile.text, "old directory")
         assert(recorded.text.contains("/workspace"))
         assert(changed.text.contains("cwd=/workspace/second quoted"))
         assert(current.text.contains("/workspace/second quoted"))
@@ -850,7 +1129,7 @@ final class ConversationWorkspacesSuite extends FunSuite {
     BashExecutor.live ++ ZLayer.succeed[GitClient](git) ++ ZLayer.succeed[ScalaExecutor](scala)
   }
   private def temporaryRoot: ZIO[Scope, Throwable, Path] =
-    ZIO.acquireRelease(ZIO.attempt(Files.createTempDirectory("yallmo-conversation-workspaces-"))) { root =>
+    ZIO.acquireRelease(ZIO.attempt(Files.createTempDirectory("yallmo-conversation-workspaces-").toRealPath())) { root =>
       ZIO.attempt {
         val paths = Files.walk(root)
         try paths.sorted(Comparator.reverseOrder()).forEach(path => Files.deleteIfExists(path))

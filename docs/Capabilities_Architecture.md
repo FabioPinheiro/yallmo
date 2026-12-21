@@ -21,7 +21,7 @@ An audio-capable agent is not automatically a transcription agent. An agent usin
 
 ## 2. Configuration structure
 
-Capabilities belong to an agent definition, alongside—not inside—its model/prompt `config` object. For example, this **agent-definition fragment** permits the filesystem tool and its two read functions and disables skills:
+Capabilities belong to an agent definition, alongside—not inside—its model/prompt `config` object. For example, this **agent-definition fragment** permits directory listing and file reads without shell or write access, and disables skills:
 
 ```json
 {
@@ -34,7 +34,7 @@ Capabilities belong to an agent definition, alongside—not inside—its model/p
   },
   "capabilities": {
     "tools": ["filesystem"],
-    "functions": ["readFile", "listFiles"],
+    "functions": ["read", "ls"],
     "skills": []
   }
 }
@@ -50,13 +50,16 @@ The shared tool API lives in `fmgp.yallmo.tool`: built-in declarations, `Functio
 
 | Tool key | Callable function names |
 | --- | --- |
-| `filesystem` | `readFile`, `listFiles` |
+| `filesystem` | `read`, `ls` |
+| `filesystemWrite` | `write`, `edit` |
+| `workspace` | `cwd` |
+| `remoteWorkspace` | `remoteConnect`, `remoteStatus`, `remoteDisconnect` |
 | `bash` | `bash` |
 | `repositoryChanges` | `repositoryChanges`, `gitCommit` |
 | `scalamode` | `scalamode` |
 | `sdlc` | `sdlc_set`, `sdlc_read_task`, `sdlc_set_intents`, `sdlc_read_intent`, `sdlc_list` |
 
-**Migration:** old per-operation `capabilities.tools` lists must move unchanged to `capabilities.functions` to preserve their exact restrictions. Alternatively, use `tools` with the group keys above to allow all available operations in a group. Existing `tools: []` still disables all functions. Persisted call names and provider-visible function names are unchanged. Unknown old keys in `tools` fail validation; there is no automatic broadening.
+**Migration:** Rename `remote` to `remoteWorkspace` in `capabilities.tools`. The function names `remoteConnect`, `remoteStatus` and `remoteDisconnect` are unchanged. Use `functions` for operation names. The stock `readFile`, `listFiles` and `remoteChdir` functions have retired. Replace `readFile` with `read`, replace `listFiles` with `ls`, and use `cwd` with `path` instead of `remoteChdir` with `directory`. A legacy filesystem-only tool grant needs a private `filesystem.root` or explicit `read` and/or `ls` function grants; see [scope and examples](SERVICE_TOOLS_WIRING.md#what-configuration-controls). Stored calls are not rewritten.
 
 Both restrictions must pass. For example, `tools: [sdlc]` with `functions: [sdlc_read_task, sdlc_read_intent, sdlc_list]` grants read-only SDLC access. A function allowlist cannot re-enable a disabled tool. `gitCommit` additionally requires `users.<username>.enableGitCommit: true` for the authenticated account; neither agent capabilities nor administrator status can replace that grant.
 
@@ -66,7 +69,7 @@ Both restrictions must pass. For example, `tools: [sdlc]` with `functions: [sdlc
 | Field omitted from a partial object | That field is `None` | Inherit that category only |
 | `"tools": []` | `Some(Set.empty)` | Disable tools; do not inherit them |
 | `"tools": ["sdlc"]` | `Some(Set(ToolKey.Sdlc))` | Permit the available SDLC functions |
-| `"functions": ["readFile"]` | `Some(Set(FilesystemToolDefinition.ReadFile))` | Permit only this function, subject to the tool restriction |
+| `"functions": ["read"]` | `Some(Set(FilesystemToolDefinition.Read))` | Permit only this function, subject to the tool restriction |
 | `"functions": []` | `Some(Set.empty)` | Disable every function |
 
 These semantics apply independently to tools, functions and skills. In particular, `{"tools": []}` does **not** disable inherited skills. Unknown capability fields are rejected, including the removed `retrievers` and `extensions` fields; delete those fields from older configurations.
@@ -189,14 +192,9 @@ Both use the ordinary runner action budget, timeout and matching trusted tool ca
 
 ### Native read roots and default Scalamode services
 
-Configured `readFile`/`listFiles` bind to agent `FsRead` when present, else workspace, for both managed submissions and
-direct invocations. Bash/Git keep workspace policy; SDLC uses the shared yallmo-storage service. ChatGPT defaults
-expose hello plus rooted filesystem reads/mutations when both native read/list functions and Scalamode survive
-filtering. Private roots override workspace for both reads and writes; read-only embedded roots remain read-only.
-**Supplying rooted `FsWrite` intentionally grants mutations in the read/list-qualified default service.** Trusted wiring
-owns this derived API; there is no separate write allowlist or post-wiring permission filter. Custom Scalamode bindings and partial
-native grants are preserved. The executor owns the filesystem invocation's scoped loopback listener. Explicit
-`withFilesystem` remains available for exact delegation of selected native functions through a caller-owned listener.
+Coding agents can use relative, parent and absolute paths. `read`, `ls`, `write`, `edit` and `bash` follow the workspace captured on each call. `cwd` changes directory on that machine, not machines. SSH access still requires `remoteWorkspace`. The SFTP adapter does not grant Bash. Private `filesystem.root` overrides native file access with a fixed, local-only root; it does not sandbox Bash. Git remains local-only and SDLC uses shared storage.
+
+Default ChatGPT Scalamode services run on the host. Rooted reads require `read` and an injected `FsRead`; mutations additionally require both `write` and `edit` and an injected `FsWrite`. Explicit trusted `withFilesystem` wiring retains its independent native `readFile`/`listFiles` RPC methods, not advertised as stock tools.
 Folder programs advertise/execute no tools, including direct invocation.
 
 ## 5. Combining program and configured restrictions
@@ -210,7 +208,7 @@ Folder programs advertise/execute no tools, including direct invocation.
 | Omitted | Explicit set | Adapter set |
 | Explicit set A | Explicit set B | Intersection of A and B |
 
-An explicit empty set therefore wins over any broader set. For example, if the adapter permits `readFile` and `listFiles`, but the program permits only `readFile`, the effective context contains only `readFile`.
+An explicit empty set therefore wins over any broader set. For example, if the adapter permits `write` and `edit`, but the program permits only `edit`, the effective context contains only `edit`.
 
 Both original policies are validated against the available catalog, not just their intersection. A typo in the adapter configuration is not hidden just because the program's empty allowlist would remove it. Catalog resolution applies the intersection only before trusted wiring and then performs validation-only ID checks once the complete base/final available-ID catalog is known; the server's earlier startup check remains in place. Ordinary standalone native programs validate against their supplied context.
 

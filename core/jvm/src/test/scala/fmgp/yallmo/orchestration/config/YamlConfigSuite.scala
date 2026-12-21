@@ -32,7 +32,8 @@ agents:
     filesystem:
       root: ./workspace # relative to process directory
     capabilities:
-      tools: [readFile, listFiles, scalamode]
+      tools: [filesystem, scalamode]
+      functions: [read, scalamode]
     config:
       model: synthetic
       systemPrompt: |

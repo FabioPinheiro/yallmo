@@ -1,12 +1,11 @@
 package fmgp.yallmo.tool
 
 import fmgp.yallmo.model.{WorkspaceContext, YallmoError}
-
-import fmgp.yallmo.orchestration.*
+import fmgp.yallmo.orchestration.{AgentFunction, ExternalFunctionCall}
+import fmgp.yallmo.tool.BashToolDefinition.{Arguments, Result}
 import zio.*
 
 import java.nio.file.Path
-import fmgp.yallmo.orchestration.{ExternalFunctionCall, ExternalFunctionResult}
 
 /** Executes a Bash command in one configured workspace directory.
   *
@@ -18,18 +17,19 @@ final class BashTool(
     workspace: Path = Path.of("").toAbsolutePath.normalize,
     timeout: Duration = 30.seconds,
     maxOutputBytes: Int = BashTool.DefaultMaxOutputBytes
-) extends WorkspaceFunction[BashExecutor] {
+) extends TypedAgentFunction[BashExecutor, Arguments, Result]
+    with WorkspaceFunction[BashExecutor] {
   require(timeout > Duration.Zero, "timeout must be positive")
   require(maxOutputBytes > 0, "maxOutputBytes must be positive")
 
-  override val definition: FunctionToolDefinition = BashTool.definition
+  val contract = BashToolDefinition.bash
 
   /** Bind the ordinary Bash function to a captured workspace; parsing and rendering remain identical. */
-  def inWorkspace(operations: BashExecutor.Workspace): AgentFunction[Any] = new AgentFunction[Any] {
-    override val definition: FunctionToolDefinition = BashTool.definition
-    override def execute(call: ExternalFunctionCall): IO[YallmoError, ExternalFunctionResult] =
-      executeWith(call)(value => operations.execute(value, timeout, maxOutputBytes))
-  }
+  def inWorkspace(operations: BashExecutor.Workspace): AgentFunction[Any] =
+    new TypedAgentFunction[Any, Arguments, Result] {
+      val contract = BashToolDefinition.bash
+      protected def run(args: Arguments) = executeWith(args)(operations.execute)
+    }
 
   override def inWorkspace(captured: CapturedWorkspace): AgentFunction[BashExecutor] =
     captured.context match {
@@ -53,39 +53,18 @@ final class BashTool(
         }
     }
 
-  override def execute(call: ExternalFunctionCall): ZIO[BashExecutor, YallmoError, ExternalFunctionResult] =
-    executeWith(call)(value => BashExecutor.execute(value, workspace, timeout, maxOutputBytes))
+  protected def run(args: Arguments): ZIO[BashExecutor, YallmoError, Result] =
+    executeWith(args)((command, duration, limit) => BashExecutor.execute(command, workspace, duration, limit))
 
-  private def executeWith[R](call: ExternalFunctionCall)(
-      run: String => ZIO[R, Throwable, CommandOutput]
-  ): ZIO[R, YallmoError, ExternalFunctionResult] =
-    command(call).flatMap { value =>
-      run(value)
-        .mapError(error => YallmoError.ToolExecutionFailed(definition.name, error.getMessage, error))
-        .map(BashTool.render)
-        .map(text => ExternalFunctionResult(text))
-    }
-
-  private def command(call: ExternalFunctionCall): IO[YallmoError, String] =
-    ZIO
-      .fromEither(
-        scala.util.Try(ujson.read(call.argumentsJson)("command").str).toEither.left.map(_.getMessage)
-      )
-      .mapError(YallmoError.InvalidToolArguments(call.functionKey, _))
+  private def executeWith[R](args: Arguments)(
+      execute: (String, Duration, Int) => ZIO[R, Throwable, CommandOutput]
+  ): ZIO[R, YallmoError, Result] =
+    execute(args.command, args.durationOr(timeout), maxOutputBytes)
+      .mapError(error => YallmoError.ToolExecutionFailed(definition.name, error.getMessage, error))
+      .map(out => Result(out.exitCode, out.timedOut, out.output, out.truncated))
 }
 
 object BashTool {
   val DefaultMaxOutputBytes: Int = 64 * 1024
-
   val definition: FunctionToolDefinition = BashToolDefinition.ExecuteDefinition
-
-  private[tool] def render(result: CommandOutput): String =
-    ujson.write(
-      ujson.Obj(
-        "exitCode" -> ujson.Num(result.exitCode),
-        "timedOut" -> ujson.Bool(result.timedOut),
-        "output" -> ujson.Str(result.output),
-        "truncated" -> ujson.Bool(result.truncated)
-      )
-    )
 }

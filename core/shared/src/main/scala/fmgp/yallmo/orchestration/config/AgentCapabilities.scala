@@ -1,7 +1,14 @@
 package fmgp.yallmo.orchestration.config
 
 import fmgp.yallmo.model.{AgentId, YallmoError}
-import fmgp.yallmo.tool.{ToolDefinition, FunctionKey, ToolKey, SkillsToolDefinition, RemoteToolDefinition}
+import fmgp.yallmo.tool.{
+  ToolDefinition,
+  FunctionKey,
+  ToolKey,
+  SkillsToolDefinition,
+  RemoteToolDefinition,
+  WorkspaceToolDefinition
+}
 
 import fmgp.yallmo.model.llm.AgentTurnRequest
 import fmgp.yallmo.orchestration.{StaticContext}
@@ -23,6 +30,7 @@ final case class AgentCapabilities(
 
   def allowsFunction(functionKey: FunctionKey, catalog: Chunk[ToolDefinition]): Boolean =
     (!RemoteToolDefinition.functions.exists(_.name == functionKey) || allowsTool(RemoteToolDefinition.name)) &&
+      (functionKey != WorkspaceToolDefinition.Cwd || allowsTool(WorkspaceToolDefinition.name)) &&
       (!SkillsToolDefinition.isProtected(functionKey) || allowsTool(SkillsToolDefinition.name)) &&
       functions.forall(_.contains(functionKey)) && tools.forall { allowed =>
         catalog.exists(tool => allowed.contains(tool.name) && tool.functions.exists(_.name == functionKey))
@@ -35,12 +43,28 @@ final case class AgentCapabilities(
   /** Validate explicit IDs and catalog uniqueness without restricting the context or trusted wiring output. */
   def validateIds[R](id: AgentId, available: StaticContext[R]): Either[YallmoError, Unit] = {
     def check[A](kind: String, allowed: Option[Set[A]], known: Set[A]): Either[YallmoError, Unit] =
-      val unknown = allowed.getOrElse(Set.empty) -- known
+      val unknown = (allowed.getOrElse(Set.empty) -- known).toList.map(_.toString).sorted
+      val migration = if kind == "skills" then ""
+      else
+        unknown
+          .flatMap {
+            case "readFile" =>
+              Some("Use functions: [read] with tool filesystem; configure a private root to retain containment.")
+            case "listFiles" =>
+              Some("Use functions: [ls] with tool filesystem; configure a private root to retain containment.")
+            case "remote" if kind == "tools" =>
+              Some("Rename the remote tool group to remoteWorkspace in capabilities.tools.")
+            case "remoteChdir" =>
+              Some("Use functions: [cwd] with tool workspace and argument path; SSH still requires remoteWorkspace.")
+            case _ => None
+          }
+          .map(" " + _)
+          .mkString
       Either.cond(
         unknown.isEmpty,
         (),
         YallmoError.InvalidConfig(
-          s"Agent '${AgentId.value(id)}' capabilities.$kind contains unknown IDs: ${unknown.toList.map(_.toString).sorted.mkString(", ")}; check the available $kind catalog"
+          s"Agent '${AgentId.value(id)}' capabilities.$kind contains unknown IDs: ${unknown.mkString(", ")}; check the available $kind catalog.$migration"
         )
       )
     val duplicateFunctions = available.functions.map(_.name).groupBy(identity).collect {

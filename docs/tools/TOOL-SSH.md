@@ -1,4 +1,10 @@
-# SSH Remote Workspace Tool — Architecture
+# SSH workspaces
+
+**Current implementation:** See [workspace tool contracts and permissions](../SERVICE_TOOLS_WIRING.md#tool-groups-functions-and-dependencies). The `remoteWorkspace` group exposes `remoteConnect({target})`, `remoteStatus({})` and `remoteDisconnect({})`. The `workspace` group exposes `cwd({path})`. Local and SSH workspaces share `read`, `ls`, `write`, `edit` and `bash`. File access uses SFTP, commands use SSH exec, and the application owns the authenticated connection. Git remains local-only. There is no separate remote command tool.
+
+---
+
+# Historical design proposal (not the current API)
 
 ## Goal
 
@@ -268,7 +274,7 @@ are modified rather than duplicated when they already own the public API.
 ```text
 core/src/main/scala/fmgp/yallmo/tool/
 ├── ToolServices.scala                  # Modify: local implementations remain behind routed services
-├── FileSystemTools.scala               # Modify startup binding: route the existing FsRead capability
+├── WorkspaceFileTools.scala            # Workspace-aware file tools
 ├── BashTool.scala                      # Modify: remove fixed local workspace capture
 ├── RepositoryChangesTool.scala         # Modify: use routed Git/cwd
 └── remote/                             # New: remote-workspace tool implementation

@@ -34,22 +34,20 @@ object AgentToolWirings {
           }
     }
 
-  /** Default agent services: hello plus the rooted filesystem when both native reads are permitted. Supplying FsWrite
-    * intentionally grants rooted mutations with that read/list-qualified service; trusted wiring owns the derived API,
-    * without a separate write allowlist. No listener or filesystem operation runs at resolution.
+  /** Default services remain host-side. Read and full mutation APIs each require both the corresponding native
+    * permissions and explicit rooted capabilities. The trusted native readFile/listFiles wiring below is independent.
     */
   def withDefaults(
       executor: ScalaExecutor,
       filesystem: Option[FsRead] = None,
       filesystemWrite: Option[FsWrite] = None
   ): ToolWiring = tools => {
-    val permitted = tools.filter(_.name == ToolKey.Filesystem).flatMap(_.functions.map(_.definition.name)).toSet
+    def permitted(group: ToolKey) = tools.filter(_.name == group).flatMap(_.functions.map(_.definition.name)).toSet
     filesystem match {
-      case Some(read)
-          if Set(FilesystemToolDefinition.ReadFile, FilesystemToolDefinition.ListFiles).subsetOf(permitted) =>
-        withServiceInternal(FilesystemService.default(read, filesystemWrite), executor)(
-          tools
-        )
+      case Some(read) if permitted(ToolKey.Filesystem).contains(FilesystemToolDefinition.Read) =>
+        val mutations = Set(FilesystemWriteToolDefinition.Write, FilesystemWriteToolDefinition.Edit)
+        val write = filesystemWrite.filter(_ => mutations.subsetOf(permitted(ToolKey.FilesystemWrite)))
+        withServiceInternal(FilesystemService.default(read, write), executor)(tools)
       case _ => withHelloWorld(executor)(tools)
     }
   }

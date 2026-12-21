@@ -21,6 +21,8 @@ trait ToolDefinition {
 | `FunctionKey` | Opaque identifier for one callable operation, such as `sdlc_read_task`. |
 | `ToolDefinition` | Declares a tool's name and the functions it exposes. Contains no execution logic. |
 | `FunctionToolDefinition` | A function's name, description and input schema. The same type is used in declarations, orchestration and native model requests. |
+| [`FunctionContract[A, B]`][contract] | Associates a schema with typed arguments, decoding, validation and the result returned to the runner. |
+| `TypedAgentFunction[R, A, B]` | Implements `run` on validated arguments. Its final `execute` delegates decoding and result formatting to the contract. |
 | `AgentFunction[R]` | Binds one `FunctionToolDefinition` to an `execute` implementation and its required environment. |
 | `ScalamodeFunction[R]` | Scalamode-specific subtype owning explicit default-binding and executor-rebinding opt-in hooks. |
 | `AgentTool[R]` | Groups bound `AgentFunction[R]` implementations under a `ToolDefinition`. |
@@ -31,6 +33,8 @@ trait ToolDefinition {
 `AgentFunction` exposes only `definition` and `execute`. Scalamode integration lives in `fmgp.yallmo.tool.scalamode.ScalamodeFunction` in shared `model`, with explicit `withExecutor` and default-binding opt-in hooks. Environment binding and approval guards preserve that explicit integration; opaque wrappers do not acquire it from a matching name or schema.
 
 The built-in objects in [the model's tool declarations][declarations] implement `ToolDefinition` and own their function keys and schemas. `FunctionKey` itself contains no built-in catalog or tool back-reference. Membership comes from `ToolDefinition.functions`, never from parsing a name prefix.
+
+Workspace functions use shared contracts in `model` on both JVM and Scala.js. For example, `FilesystemToolDefinition.read.decode(json)` returns `Either[String, ReadArguments]`. Both the local and SSH adapters receive the same arguments. `core` owns I/O, output bounds and file-dependent edit checks. `server` owns authorization, directory validation and selection changes. Neither live transports nor host paths are part of the shared contract.
 
 The former `AgentToolDefinition` and `AgentFunctionDefinition` types have been removed.
 
@@ -55,7 +59,7 @@ flowchart TD
 
 1. **Declare:** each `ToolDefinition` exposes a set of complete `FunctionToolDefinition`s. For example, `SdlcToolDefinition` exposes the five planning operations.
 2. **Register:** [`ApplicationTools.evaluate`][registration] probes dependencies and supplies available shared `AgentFunction`s. `ApplicationTools.ToolDefinitions` is the shared declaration catalog.
-3. **Bind:** [`ApplicationTools.selected`][registration] binds read functions to the agent filesystem, otherwise the workspace. Bash/Git keep the workspace; SDLC keeps server storage. A binding can also select API descriptions, such as a code-only compiled Scala service.
+3. **Bind:** [`ApplicationTools.selected`][registration] binds file functions to an explicit agent root or the captured workspace. Bash/Git keep the workspace; SDLC keeps server storage. A binding can also select API descriptions, such as a code-only compiled Scala service.
 4. **Wire:** [`AgentCatalog.resolve`][catalog] validates base keys/memberships, filters the base catalog by effective policy, then calls `adapter.toolWirings(filteredTools)` once. The returned catalog is validated but **not filtered again**. Wiring owns additions and internal composition order. Duplicate tool/function keys or mismatched declarations/implementations fail with `InvalidConfig`; replacement is explicit, never a silent merge.
 5. **Keep definitions aligned:** [`ToolDefinition.available`][tool-definition] selects available base implementations and their bound schema variants. Wiring must return matching declarations and implementations. A separate available-ID catalog remembers base and final output IDs (including denied base IDs); `AgentCapabilities.validateIds` checks explicit policies after wiring so local IDs work and typos/unavailable IDs still fail, without constructing a restricted output context. Internal intermediate catalogs are not inspected by the resolver.
 6. **Expose:** `ResolvedAgent.context.functions` contains the permitted flat `FunctionToolDefinition` list; `context.tools` contains the matching `ToolDefinition`s. `ResolvedAgent.functions` carries the bound implementations, and `.tools` provides their `AgentTool` grouping. Registration alone does not grant permission.
@@ -96,14 +100,14 @@ The default method preserves the permitted base catalog. Factories can add, remo
 
 ### What configuration controls
 
-An agent-definition fragment can restrict tools and choose a read root:
+An agent-definition fragment can restrict tools and choose a private local root:
 
 ```yaml
 filesystem:
   root: /srv/private/reader
 capabilities:
   tools: [filesystem]
-  functions: [readFile, listFiles]
+  functions: [read, ls]
 ```
 
 `capabilities.tools` names `ToolKey`s; `capabilities.functions` names `FunctionKey`s. Both restrictions must pass. A function allowlist can narrow a tool's available operations, but cannot re-enable a disabled tool.
@@ -113,25 +117,29 @@ This **selects existing capabilities**, not new implementations or dependencies.
 | Configuration / agent | Result |
 | --- | --- |
 | `tools` and `functions` omitted | Inherit available functions, subject to the agent's built-in restrictions. |
-| `tools: [filesystem]` | Permit the filesystem tool's available functions. |
-| `functions: [readFile]` | Permit only this function, subject to any tool-group restriction. |
+| `tools: [filesystem]` | Allow rooted reads with `filesystem.root`; see migration below for unrestricted reads. |
+| `functions: [read]` | Permit only this function, subject to any tool-group restriction. |
 | `tools: []` or `functions: []` | Disable all callable functions. Other capability categories remain independent. |
 | `EchoAgent` | No callable functions, including direct tool-call invocation. |
 
-Old per-operation `capabilities.tools` lists must move to `capabilities.functions` to preserve their exact restrictions. For the full enforcement flow, see [Capabilities architecture](Capabilities_Architecture.md).
+**Migration:** replace stock `readFile` with `read`, replace `listFiles` with `ls`, and replace `remoteChdir(directory)` with `cwd(path)`. A legacy explicit `filesystem` tool grant without `bash`, `workspace` or `filesystemWrite` and without a function allowlist must select `filesystem.root` for containment or explicitly allow `read` and/or `ls` in `capabilities.functions` for unrestricted paths. Keep all other intended function grants in that allowlist. Omitted tool and function restrictions inherit the available tools, including mutations. For the full enforcement flow, see [Capabilities architecture](Capabilities_Architecture.md).
 
 ## Tool groups, functions and dependencies
 
-Each row below is one callable function. A function must be both available and permitted by the selected agent.
+A function must be both available and permitted by the selected agent.
 
 | Tool group | Function | Description | Dependencies |
 | --- | --- | --- | --- |
-| `filesystem` | `readFile` | Read a UTF-8 file. | `FsRead`: agent root, otherwise workspace. Registration requires an accessible workspace. |
-| `filesystem` | `listFiles` | List sorted direct directory entries. | Same `FsRead` binding and registration requirement as `readFile`. |
-| `bash` | `bash` | Run a shell command and return bounded output/status. | `BashExecutor`, Bash on `PATH`, workspace working directory. |
+| `filesystem` | `read` | `path`, optional 1-based `offset` and line `limit`. | UTF-8, up to 2,000 lines or 50 KiB per page. |
+| `filesystem` | `ls` | Optional `path` (default current directory) and `limit` (default 500). Sorted names include dotfiles and `/` after directories. | Local or SFTP. No Bash or mutation grant needed. Up to 50 KiB. |
+| `filesystemWrite` | `write` | `path`, `content`. Create parent directories and replace the file. | Local or SSH workspace, or writable private root. |
+| `filesystemWrite` | `edit` | `path`, `edits: [{oldText, newText}]`. Validate all unique, non-overlapping matches in the original before replacing. | Readable and writable file, up to 4 MiB. |
+| `bash` | `bash` | `command`, optional positive `timeout` in seconds (fractions allowed). | Local Bash or SSH exec; configured timeout if omitted. |
+| `workspace` | `cwd` | `path`: validate and select a relative or absolute directory. | Captured local or authorized SSH workspace. |
+| `remoteWorkspace` | `remoteConnect`, `remoteStatus`, `remoteDisconnect` | Select a configured `target`, inspect status, or return to local routing. | Configured SSH targets. |
 | `repositoryChanges` | `repositoryChanges` | Inspect Git status or fetch the staged or unstaged patch, optionally filtered by path. | `GitClient`, Git on `PATH`, workspace that is a Git work tree. |
 | `repositoryChanges` | `gitCommit` | Create a signed commit from the current index. | Same local Git requirements, an authenticated account grant, and a working Git signer at invocation. |
-| `scalamode` | `scalamode` | Evaluate restricted Scala code. | `ScalaExecutor`, Scala CLI and provisioned compiler/runtime dependencies. ChatGPT defaults include hello plus rooted filesystem reads/mutations when both native read/list functions are permitted; the executor owns invocation-scoped local RPC. |
+| `scalamode` | `scalamode` | Evaluate restricted Scala code. | `ScalaExecutor`, Scala CLI and provisioned compiler/runtime dependencies. ChatGPT defaults include hello and permission-dependent host filesystem services; the executor owns invocation-scoped local RPC. |
 | `sdlc` | `sdlc_list` | Search/page task and intent summaries. | Shared `SdlcService`, backed by yallmo-storage `FsRead` / `FsWrite`. |
 | `sdlc` | `sdlc_read_task` | Read task snapshots by ID. | Same shared `SdlcService`; task journal. |
 | `sdlc` | `sdlc_set` | Create/update task snapshots with revision checks. | Same shared `SdlcService`; task journal and reference validation. |
@@ -140,9 +148,10 @@ Each row below is one callable function. A function must be both available and p
 
 ### Scope matters
 
-- **Read functions:** paths are relative to the selected root; the filesystem rejects absolute paths, parent traversal and symlinks. Selecting a private root works independently of Scalamode service opt-in.
+- **Workspace files:** relative paths start in the captured cwd. Absolute paths and `..` are allowed. A configured `filesystem.root` instead binds local files to that root, rejecting absolute paths, parent traversal, symlinks and remote file operations.
+- **SSH:** `read`, `ls`, `write`, and `edit` use SFTP over the same authenticated transport as Bash without needing the Bash grant. Existing-file replacement needs `posix-rename@openssh.com`. Failures never fall back to local files or replay mutations. A successful `cwd` or connect/disconnect updates accepted history. Request dependent operations in a fresh batch.
 - **Bash/Git:** the workspace is their working directory. An agent's read root does not relocate them or sandbox Bash. The native Git functions do not run in SSH workspaces.
-- **Scala:** the base executor is code-only. ChatGPT defaults expose hello and rooted filesystem reads/mutations for a complete native read/list grant, using executor-owned scoped local RPC. Custom bindings and partial grants are preserved. All bindings use the same `scalamode` name and code-only schema; explicit native exact-delegation wiring captures only filtered functions. See [Scala tool restrictions](tools/TOOL-SCALA-SCRIPT.md).
+- **Scala:** the base executor is code-only. ChatGPT defaults expose hello and rooted host services using executor-owned scoped local RPC. Custom bindings and partial grants are preserved. All bindings use the same `scalamode` name and code-only schema; explicit native exact-delegation wiring captures only filtered functions. See [Scala tool restrictions](tools/TOOL-SCALA-SCRIPT.md).
 - **SDLC:** all five functions share yallmo-storage journals at `sdlc/tasks.jsonl` and `sdlc/intents.jsonl`. They need no Bash/Git/Scala dependency. See [SDLC tools](sdlc/README-SDLC.md).
 
 ## Show a file patch
@@ -164,10 +173,11 @@ This requirement covers `gitCommit`, not Git run independently (for example via 
 - [ToolDefinition contract and availability filtering][tool-definition] · [FunctionToolDefinition schema][function-definition] · [built-in declarations][declarations].
 - [AgentFunction and AgentTool execution types][execution-types] · [registration and selected-function binding][registration] · [agent selection][catalog].
 - [Capability filtering][policy] · [native request assembly][native] · [runner permission/schema checks][runner].
-- [Read/list implementations][filesystem] · [Bash][bash] · [Git inspection][git] · [Scala][scala].
+- [Workspace file implementations][filesystem] · [Bash][bash] · [Git inspection][git] · [Scala][scala].
 - [SDLC implementation][sdlc] · [shared planning service][sdlc-service].
 
 [tool-definition]: ../model/shared/src/main/scala/fmgp/yallmo/tool/ToolDefinition.scala
+[contract]: ../model/shared/src/main/scala/fmgp/yallmo/tool/FunctionContract.scala
 [function-definition]: ../model/shared/src/main/scala/fmgp/yallmo/tool/FunctionToolDefinition.scala
 [declarations]: ../model/shared/src/main/scala/fmgp/yallmo/tool/
 [execution-types]: ../model/shared/src/main/scala/fmgp/yallmo/orchestration/AgentTool.scala
@@ -176,7 +186,7 @@ This requirement covers `gitCommit`, not Git run independently (for example via 
 [policy]: ../core/shared/src/main/scala/fmgp/yallmo/orchestration/config/AgentCapabilities.scala
 [native]: ../core/shared/src/main/scala/fmgp/yallmo/orchestration/NativeFunctionAgent.scala
 [runner]: ../core/shared/src/main/scala/fmgp/yallmo/orchestration/AgentRunner.scala
-[filesystem]: ../core/jvm/src/main/scala/fmgp/yallmo/tool/FileSystemTools.scala
+[filesystem]: ../core/jvm/src/main/scala/fmgp/yallmo/tool/WorkspaceFileTools.scala
 [bash]: ../core/jvm/src/main/scala/fmgp/yallmo/tool/BashTool.scala
 [git]: ../core/jvm/src/main/scala/fmgp/yallmo/tool/RepositoryChangesTool.scala
 [scala]: ../scalamode/shared/src/main/scala/fmgp/yallmo/tool/scalamode/ScalamodeTool.scala
@@ -228,9 +238,7 @@ Catalog-created ChatGPT agents, including `sol`, receive this wiring. Server wor
 already-configured `ScalaExecutor` through the catalog; direct construction defaults to a resource-free live
 executor description and can explicitly supply `scalaCodeExecutor`. No compilation occurs at construction or
 resolution. `AgentToolWirings.withService(service, executor)` supports explicitly selecting another compiled service;
-`withDefaults` automatically includes fs alongside hello for permitted filesystem tools; private roots override workspace
-for reads and writes. Supplying rooted `FsWrite` intentionally grants mutations in this read/list-qualified default service;
-trusted wiring owns the derived API, with no separate write allowlist or post-wiring permission filter.
+`withDefaults` exposes rooted host `fs` alongside hello when both `read` and `FsRead` are available. Mutations also require both `write` and `edit` and an injected `FsWrite`. Private roots override the host workspace; selecting SSH does not move Scalamode.
 `withFilesystem` remains an explicit caller-owned-listener exact-delegation choice. Existing resolved
 generations remain cached: restart the application to observe new code/wiring.
 

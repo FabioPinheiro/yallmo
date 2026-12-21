@@ -28,7 +28,7 @@ final class ReadSkillCompositionSuite extends ZSuite {
     val diagnostics = Seq.empty
   }
   private val file = new AgentFunction[Any] {
-    val definition = FilesystemToolDefinition.ReadFileDefinition
+    val definition = FilesystemToolDefinition.ReadDefinition
     def execute(call: ExternalFunctionCall): IO[YallmoError, ExternalFunctionResult] =
       ZIO.dieMessage("composition does not execute files")
   }

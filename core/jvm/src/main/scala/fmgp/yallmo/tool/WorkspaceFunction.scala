@@ -4,8 +4,14 @@ import fmgp.yallmo.model.{WorkspaceContext, YallmoError}
 import fmgp.yallmo.orchestration.*
 import zio.*
 
-/** One invocation's captured selection. Its owner holds any transport lease until the invocation finishes. */
-final case class CapturedWorkspace(context: WorkspaceContext, bash: Option[BashExecutor.Workspace] = None) {
+/** One invocation's captured selection. Its owner holds any transport lease until the invocation finishes. Missing SSH
+  * operations must fail closed, never use a local binding.
+  */
+final case class CapturedWorkspace(
+    context: WorkspaceContext,
+    bash: Option[BashExecutor.Workspace] = None,
+    files: Option[WorkspaceFiles] = None
+) {
 
   /** Local-only tools keep their original binding for Here and must never execute on the host for SSH. */
   private[tool] def localOnly[R](tool: AgentFunction[R])(at: String => AgentFunction[R]): AgentFunction[R] =

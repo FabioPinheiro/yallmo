@@ -11,6 +11,9 @@ opaque type ToolKey = String
 
 object ToolKey {
   val Filesystem: ToolKey = "filesystem"
+  val FilesystemWrite: ToolKey = "filesystemWrite"
+  val Workspace: ToolKey = "workspace"
+  val RemoteWorkspace: ToolKey = "remoteWorkspace"
   val Bash: ToolKey = "bash"
   val RepositoryChanges: ToolKey = "repositoryChanges"
   val Scalamode: ToolKey = "scalamode"

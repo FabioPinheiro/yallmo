@@ -4,7 +4,7 @@ import fmgp.yallmo.skill.{SkillSearchImp, SkillSearchTool}
 import fmgp.yallmo.orchestration.RunContext
 
 import fmgp.yallmo.model.{Agent, AgentId, AudioAgent, Message, MessageId, WorkspaceContext, User, UserId, YallmoError}
-import fmgp.yallmo.tool.{ToolDefinition, SkillsToolDefinition}
+import fmgp.yallmo.tool.{ToolDefinition, SkillsToolDefinition, ToolKey}
 import fmgp.yallmo.tool.utpc.{UTPCTool, UTPCHttpProviderImp}
 
 import fmgp.yallmo.provider.openai.OpenAiCodexAuth
@@ -271,7 +271,9 @@ object ServerApplication {
         context,
         fs => {
           val rebound = selectedFunctions(fs.orElse(workspaceFilesystem))
-          if rebound.isEmpty then ApplicationTools.selected(functions, fs.orElse(workspaceFilesystem))
+          if rebound.isEmpty then
+            if fs.nonEmpty then ApplicationTools.selected(functions, fs, fs.collect { case root: FsWrite => root })
+            else ApplicationTools.selected(functions, workspaceFilesystem, workspaceFilesystemWrite)
           else
             rebound ++ functions.filter(f =>
               SkillsToolDefinition.isProtected(f.definition.name) &&
@@ -327,7 +329,7 @@ object ServerApplication {
       providers <- ProviderCatalog.make(configPath)
     } yield (application, providers)
 
-  /** Bind startup services and selection-specific read tools once per cached agent generation. Standalone composition
+  /** Bind startup services and selection-specific file tools once per cached agent generation. Standalone composition
     * includes the signed commit candidate; ServerExecutionService narrows it per authenticated caller.
     */
   def workspace(
@@ -348,6 +350,22 @@ object ServerApplication {
           for {
             ownedConfiguration <- configuration.freeze
             snapshot <- ownedConfiguration.snapshot
+            // Old filesystem-only tool allowlists granted rooted reads. Require a deliberate migration before
+            // giving those agents access to paths outside the project. New workspaces and writers opt in directly.
+            _ <- ZIO.foreachDiscard(snapshot.agents) { case (id, agent) =>
+              val legacyRead = agent.capabilities.tools.exists { tools =>
+                tools.contains(ToolKey.Filesystem) && !tools.exists(
+                  Set(ToolKey.Workspace, ToolKey.FilesystemWrite, ToolKey.Bash)
+                )
+              }
+              ZIO
+                .fail(
+                  YallmoError.InvalidConfig(
+                    s"Agent '${AgentId.value(id)}': set filesystem.root to keep reads contained, or explicitly include read and/or ls in capabilities.functions to allow unrestricted workspace paths."
+                  )
+                )
+                .when(legacyRead && agent.filesystem.isEmpty && agent.capabilities.functions.isEmpty)
+            }
             search <- SkillSearchImp.open(snapshot.skillSearch)
             environment <- services.build
             skills <- FileSkillService.make(storageRoot)
@@ -377,8 +395,11 @@ object ServerApplication {
               storageRoot,
               tools,
               startup.filesystem,
-              // Startup already bound ordinary project reads. Only a distinct, explicit agent root overrides them.
-              fs => ApplicationTools.selected(tools, fs.filterNot(root => startup.filesystem.exists(_ eq root))),
+              // Startup already bound coding workspace files. Only an explicit agent root overrides them.
+              fs => {
+                val privateRoot = fs.filterNot(root => startup.filesystem.exists(_ eq root))
+                ApplicationTools.selected(tools, privateRoot, privateRoot.collect { case root: FsWrite => root })
+              },
               scalaCodeExecutor = environment.get[ScalaExecutor],
               workspaceFilesystemWrite = startup.filesystemWrite,
               manualJs = manualJs,

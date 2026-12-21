@@ -285,11 +285,14 @@ final class ServerCompositionSuite extends FunSuite {
               second -> chat.copy(filesystem = Some(FileSystemConfig(twoRoot.toString))),
               fallback -> chat,
               partial -> chat.copy(capabilities =
-                AgentCapabilities(functions =
-                  Some(Set(FilesystemToolDefinition.ReadFile, ScalamodeToolDefinition.Execute))
-                )
+                AgentCapabilities(functions = Some(Set(FilesystemToolDefinition.Read, ScalamodeToolDefinition.Execute)))
               ),
-              disabled -> chat.copy(capabilities = AgentCapabilities(tools = Some(Set(ToolKey.Filesystem))))
+              disabled -> chat.copy(capabilities =
+                AgentCapabilities(
+                  tools = Some(Set(ToolKey.Filesystem)),
+                  functions = Some(Set(FilesystemToolDefinition.Read))
+                )
+              )
             ),
             providers = Map(provider -> ProviderConfig.ChatGPT())
           )
@@ -316,16 +319,16 @@ final class ServerCompositionSuite extends FunSuite {
     } yield {
       assertEquals(before, 0)
       assertEquals(values.map(_.text), List("one", "two", "workspace"))
-      assertEquals(
-        narrowed.functions
-          .find(_.definition.name == ScalamodeToolDefinition.Execute)
-          .get
-          .definition
-          .scalamode
-          .get
-          .services,
-        List(HelloWorldService.inspection)
-      )
+      val restrictedServices = narrowed.functions
+        .find(_.definition.name == ScalamodeToolDefinition.Execute)
+        .get
+        .definition
+        .scalamode
+        .get
+        .services
+      assertEquals(restrictedServices.map(_.parameter), List("fs", "hello"))
+      assertEquals(restrictedServices.head.apiTypes, List("fmgp.yallmo.fs.FsRead"))
+      assertEquals(restrictedServices.last, HelloWorldService.inspection)
       assert(!noScala.functions.exists(_.definition.name == ScalamodeToolDefinition.Execute))
       assert(bindings.head eq again)
       for directory <- List(root, oneRoot, twoRoot) do
@@ -438,24 +441,27 @@ final class ServerCompositionSuite extends FunSuite {
             )
           )
           for {
-            read <- runtime.invoke(input(FilesystemToolDefinition.ReadFile, """{"path":"notes.txt"}"""), binding)
-            listing <- runtime.invoke(input(FilesystemToolDefinition.ListFiles, """{"path":"."}"""), binding)
+            read <- runtime.invoke(input(FilesystemToolDefinition.Read, """{"path":"notes.txt"}"""), binding)
+            unique <- runtime.invoke(
+              input(FilesystemToolDefinition.Read, s"""{"path":"$expected-only.txt"}"""),
+              binding
+            )
             escaped <- runtime
-              .invoke(input(FilesystemToolDefinition.ReadFile, """{"path":"../notes.txt"}"""), binding)
+              .invoke(input(FilesystemToolDefinition.Read, """{"path":"one/../notes.txt"}"""), binding)
             missing <-
               if expected == "workspace" then ZIO.none
               else
                 runtime
-                  .invoke(input(FilesystemToolDefinition.ReadFile, """{"path":"workspace-only.txt"}"""), binding)
+                  .invoke(input(FilesystemToolDefinition.Read, """{"path":"workspace-only.txt"}"""), binding)
                   .asSome
             computed <- runtime.invoke(input(ScalamodeToolDefinition.Execute, """{"code":"1 + 1"}"""), binding)
             session <- runtime.master.createSession(SessionId.unsafe(s"private-$expected"), Chunk(human.id, binding.id))
             turn <- runtime.master.submit(session.id, human.id, AgentTask("read"), AgentRunner.execution(binding))
           } yield {
             assertEquals(read.payload.contentStr, expected)
-            assert(listing.payload.contentStr.contains(s"$expected-only.txt"))
-            if expected != "workspace" then assert(!listing.payload.contentStr.contains("workspace-only.txt"))
-            assertEquals(ujson.read(escaped.payload.contentStr)("error")("kind").str, "ToolExecutionFailed")
+            assertEquals(unique.payload.contentStr, expected)
+            if expected == "workspace" then assertEquals(escaped.payload.contentStr, "workspace")
+            else assertEquals(ujson.read(escaped.payload.contentStr)("error")("kind").str, "ToolExecutionFailed")
             missing.foreach(message =>
               assertEquals(ujson.read(message.payload.contentStr)("error")("kind").str, "ToolExecutionFailed")
             )
@@ -664,8 +670,11 @@ final class ServerCompositionSuite extends FunSuite {
             assertEquals(
               availability.availableFunctions,
               Chunk(
-                FilesystemToolDefinition.ReadFile,
-                FilesystemToolDefinition.ListFiles,
+                FilesystemToolDefinition.Read,
+                FilesystemToolDefinition.Ls,
+                FilesystemWriteToolDefinition.Write,
+                FilesystemWriteToolDefinition.Edit,
+                WorkspaceToolDefinition.Cwd,
                 SdlcToolDefinition.SetTasks,
                 SdlcToolDefinition.ReadTask,
                 SdlcToolDefinition.SetIntents,
@@ -675,7 +684,13 @@ final class ServerCompositionSuite extends FunSuite {
             )
             assertEquals(
               runtime.context(None).functions,
-              Chunk(ReadFileTool.definition, ListFilesTool.definition) ++ fmgp.yallmo.tool.sdlc.SdlcTools.Definitions
+              Chunk(
+                FilesystemToolDefinition.ReadDefinition,
+                FilesystemToolDefinition.LsDefinition,
+                FilesystemWriteToolDefinition.WriteDefinition,
+                FilesystemWriteToolDefinition.EditDefinition,
+                WorkspaceToolDefinition.CwdDefinition
+              ) ++ fmgp.yallmo.tool.sdlc.SdlcTools.Definitions
             )
             assertEquals(firstTurn.result, AgentResult(first, "read successfully"))
             assertEquals(secondTurn.result, AgentResult(second, "read successfully"))
@@ -1022,22 +1037,15 @@ final class ServerCompositionSuite extends FunSuite {
           val messages = request("messages").arr
           val outputs = messages.filter(_("role").str == "tool").map(_("content").str)
           val response = if outputs.nonEmpty then {
-            assertEquals(outputs.size, 2)
-            val read = outputs(0)
-            assert(outputs(1).contains("notes.txt"))
-            ujson.Obj("role" -> "assistant", "content" -> read)
+            assertEquals(outputs.size, 1)
+            ujson.Obj("role" -> "assistant", "content" -> outputs.head)
           } else {
-            val calls = List(
-              ("readFile", ujson.Obj("path" -> "notes.txt")),
-              ("listFiles", ujson.Obj("path" -> "."))
-            ).zipWithIndex.map { case ((name, arguments), index) =>
-              ujson.Obj(
-                "id" -> s"call-$index",
-                "type" -> "function",
-                "function" -> ujson.Obj("name" -> name, "arguments" -> ujson.write(arguments))
-              )
-            }
-            ujson.Obj("role" -> "assistant", "tool_calls" -> ujson.Arr.from(calls))
+            val read = ujson.Obj(
+              "id" -> "call-0",
+              "type" -> "function",
+              "function" -> ujson.Obj("name" -> "read", "arguments" -> """{"path":"notes.txt"}""")
+            )
+            ujson.Obj("role" -> "assistant", "tool_calls" -> ujson.Arr(read))
           }
           Response.text(
             ujson.write(
@@ -1113,8 +1121,11 @@ final class ServerCompositionSuite extends FunSuite {
             assertEquals(
               request("tools").arr.map(_("function")("name").str).toSet,
               Set(
-                "readFile",
-                "listFiles",
+                "read",
+                "ls",
+                "write",
+                "edit",
+                "cwd",
                 "sdlc_set",
                 "sdlc_read_task",
                 "sdlc_set_intents",
@@ -1131,7 +1142,7 @@ final class ServerCompositionSuite extends FunSuite {
             } else
               Response.text(
                 raw"""{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"read-call-${java.util.UUID
-                    .randomUUID()}","type":"function","function":{"name":"readFile","arguments":"{\"path\":\"notes.txt\"}"}}]},"finish_reason":"tool_calls"}]}"""
+                    .randomUUID()}","type":"function","function":{"name":"read","arguments":"{\"path\":\"notes.txt\"}"}}]},"finish_reason":"tool_calls"}]}"""
               )
           }
         }

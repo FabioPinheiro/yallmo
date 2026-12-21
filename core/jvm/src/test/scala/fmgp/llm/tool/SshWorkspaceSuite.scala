@@ -1,5 +1,6 @@
 package fmgp.yallmo.tool
 
+import fmgp.yallmo.fs.FsError
 import fmgp.yallmo.orchestration.ExternalFunctionCall
 import fmgp.yallmo.orchestration.config.RemoteTargetConfig
 import munit.FunSuite
@@ -10,10 +11,13 @@ import org.apache.sshd.common.keyprovider.KeyPairProvider
 import org.apache.sshd.server.{Environment, ExitCallback, SshServer}
 import org.apache.sshd.server.channel.ChannelSession
 import org.apache.sshd.server.command.Command
+import org.apache.sshd.server.session.ServerSession
 import org.apache.sshd.server.shell.ProcessShellFactory
+import org.apache.sshd.sftp.server.{SftpEventListener, SftpSubsystemFactory}
 
 import java.io.{InputStream, OutputStream}
-import java.nio.file.{Files, Path}
+import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.{CopyOption, Files, Path}
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.KeyPairGenerator
 import java.util.Base64
@@ -44,6 +48,191 @@ final class SshWorkspaceSuite extends FunSuite {
           assertEquals(invalid, Left(SshWorkspace.Failure.Directory))
           assert(results.forall((cwd, output) => cwd == output))
           assertEquals(again.output.trim, fixture.directory.toString)
+          assertEquals(fixture.connections.get(), 1)
+        }
+      })
+    }
+  }
+
+  test("Bash uses physical traversal for a recorded directory containing a symlink followed by ..") {
+    withServer { fixture =>
+      val child = Files.createDirectory(fixture.directory.resolve("child"))
+      val alias = Files.createSymbolicLink(fixture.root.resolve("alias"), child)
+      val cwd = alias.resolve("..").toString
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target)
+          resolved <- workspace.resolveCwd("/", cwd)
+          output <- workspace.at(cwd).execute("pwd", 2.seconds, 1024)
+          _ <- workspace.filesAt(resolved).withFile("note")(_.replace(Chunk.empty, createParents = true))
+        } yield {
+          assertEquals(resolved, fixture.directory.toString)
+          assertEquals(output.output.stripSuffix("\n"), resolved)
+          assert(Files.exists(fixture.directory.resolve("note")))
+        }
+      })
+    }
+  }
+
+  test("SFTP shares Bash transport, captures POSIX paths and stages a complete edit on one channel") {
+    withServer { fixture =>
+      val path = "docs/guide ' λ.txt "
+      val target = fixture.directory.resolve(path)
+      val previous = fixture.root.resolve("previous")
+      val permissions = PosixFilePermissions.fromString("rwxr-x---")
+      val original = Chunk.fromArray(("héllo" * 20000).getBytes(UTF_8))
+      val changed = Chunk.fromArray("changed".getBytes(UTF_8))
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target)
+          files = workspace.filesAt(fixture.directory.toString)
+          _ <- files.withFile(path)(_.replace(original, createParents = true))
+          _ <- ZIO.attemptBlocking {
+            Files.createLink(previous, target)
+            Files.setPosixFilePermissions(target, permissions)
+          }
+          before <- ZIO.succeed(fixture.channels.get())
+          read <- files.withFile(path) { file =>
+            for {
+              bytes <- file.readBytes.runCollect
+              _ <- file.replace(changed, createParents = false)
+            } yield bytes
+          }
+          after <- ZIO.succeed(fixture.channels.get())
+          relative <- workspace
+            .filesAt(target.getParent.toString)
+            .withFile("../../previous")(_.readBytes.take(1).runCollect)
+          absolute <- files.withFile(target.toString)(_.readBytes.runCollect)
+          output <- workspace.execute("printf ready", 2.seconds, 1024)
+        } yield {
+          assertEquals(read, original)
+          assertEquals(after - before, 1)
+          assertEquals(relative, original.take(1))
+          assertEquals(absolute, changed)
+          assertEquals(Files.getPosixFilePermissions(target), permissions)
+          assertEquals(Chunk.fromArray(Files.readAllBytes(previous)), original)
+          assertEquals(output.output, "ready")
+          assertEquals(fixture.connections.get(), 1)
+        }
+      })
+    }
+  }
+
+  test("SFTP rejects missing cwd, missing edits and non-regular files without creating or replacing them") {
+    withServer { fixture =>
+      val absent = fixture.directory.resolve("absent")
+      val link = Files.createSymbolicLink(fixture.directory.resolve("dangling"), absent)
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target)
+          files = workspace.filesAt(fixture.directory.toString)
+          badCwd <- workspace.filesAt(absent.toString).withFile("new")(_.replace(Chunk.empty, true)).either
+          edit <- files.withFile("absent/file")(_.replace(Chunk.empty, false)).either
+          directory <- files.withFile(".")(_.readBytes.runCollect).either
+          dangling <- files.withFile("dangling")(_.replace(Chunk.empty, true)).either
+        } yield {
+          assert(badCwd.isLeft)
+          assertEquals(edit, Left(FsError.NotFound("absent/file")))
+          assertEquals(directory, Left(FsError.WrongType(".", "regular file")))
+          assert(dangling.isLeft)
+          assert(Files.isSymbolicLink(link))
+          assert(!Files.exists(absent))
+        }
+      })
+    }
+  }
+
+  test("failed SFTP rename is sanitized, not retried and removes staging without deleting the original") {
+    withServer { fixture =>
+      val target = Files.writeString(fixture.directory.resolve("file"), "original")
+      val attempts = new AtomicInteger(0)
+      fixture.sftp.addSftpEventListener(new SftpEventListener {
+        override def moving(
+            session: ServerSession,
+            source: Path,
+            dest: Path,
+            options: java.util.Collection[CopyOption]
+        ): Unit = {
+          attempts.incrementAndGet()
+          throw new java.io.IOException(s"private fixture error: $source")
+        }
+      })
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target)
+          files = workspace.filesAt(fixture.directory.toString)
+          result <- files.withFile("file")(_.replace(Chunk.empty, createParents = true)).either
+          status <- workspace.status
+        } yield {
+          assert(result.left.exists(error => !error.toString.contains(fixture.root.toString)))
+          assertEquals(attempts.get(), 1)
+          assertEquals(Files.readString(target), "original")
+          assertEquals(fixture.directory.toFile.list().toList, List("file"))
+          assertEquals(status, SshWorkspace.TransportState.Ready)
+        }
+      })
+    }
+  }
+
+  test("transport loss after SFTP publication reports uncertainty without replaying the callback or rename") {
+    withServer { fixture =>
+      val moves = new AtomicInteger(0)
+      fixture.sftp.addSftpEventListener(new SftpEventListener {
+        override def moved(
+            session: ServerSession,
+            source: Path,
+            dest: Path,
+            options: java.util.Collection[CopyOption],
+            thrown: Throwable
+        ): Unit = {
+          moves.incrementAndGet()
+          session.close(true)
+          ()
+        }
+      })
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target)
+          files = workspace.filesAt(fixture.directory.toString)
+          callbacks <- Ref.make(0)
+          result <- files
+            .withFile("file") { file =>
+              callbacks
+                .update(_ + 1) *> file.replace(Chunk.fromArray("published".getBytes(UTF_8)), createParents = true)
+            }
+            .either
+          calls <- callbacks.get
+          next <- files.withFile("file")(_.readBytes.runCollect)
+        } yield {
+          assert(result.left.exists(_.toString.contains("outcome may be unknown")))
+          assertEquals(calls, 1)
+          assertEquals(moves.get(), 1)
+          assertEquals(new String(next.toArray, UTF_8), "published")
+          assertEquals(fixture.connections.get(), 2)
+        }
+      })
+    }
+  }
+
+  test("interruption releases only the captured SFTP channel and active use prevents idle expiry") {
+    withServer { fixture =>
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.target, 200.millis)
+          files = workspace.filesAt(fixture.directory.toString)
+          entered <- Promise.make[Nothing, Unit]
+          stalled <- files.withFile("file")(_ => entered.succeed(()) *> ZIO.never).fork
+          _ <- entered.await.timeoutFail(new RuntimeException("SFTP callback not entered"))(5.seconds)
+          _ <- ZIO.sleep(400.millis)
+          _ <- files.withFile("other")(_.replace(Chunk.empty, createParents = true))
+          _ <- stalled.interrupt
+          _ <- ZIO
+            .succeed(fixture.closedChannels.get() == 2)
+            .repeat(Schedule.spaced(10.millis).whileInput[Boolean](!_))
+            .timeoutFail(new RuntimeException("SFTP channels not closed"))(2.seconds)
+          status <- workspace.status
+        } yield {
+          assertEquals(status, SshWorkspace.TransportState.Ready)
           assertEquals(fixture.connections.get(), 1)
         }
       })
@@ -403,7 +592,15 @@ final class SshWorkspaceSuite extends FunSuite {
     val rejections = new AtomicInteger(0)
     val dropValidations = new AtomicInteger(0)
     val commands = new ConcurrentLinkedQueue[String]()
+    val channels = new AtomicInteger(0)
+    val closedChannels = new AtomicInteger(0)
+    val sftp = new SftpSubsystemFactory()
+    sftp.addSftpEventListener(new SftpEventListener {
+      override def initialized(session: ServerSession, version: Int): Unit = { channels.incrementAndGet(); () }
+      override def destroying(session: ServerSession): Unit = { closedChannels.incrementAndGet(); () }
+    })
     val server: SshServer = SshServer.setUpDefaultServer()
+    server.setSubsystemFactories(java.util.List.of(sftp))
     server.addSessionListener(new org.apache.sshd.common.session.SessionListener {
       override def sessionCreated(session: org.apache.sshd.common.session.Session): Unit = {
         connections.incrementAndGet()

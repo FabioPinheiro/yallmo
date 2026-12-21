@@ -13,7 +13,8 @@ import fmgp.yallmo.tool.{
   ScalaModeOutput,
   ScalaModeResult,
   SkillLoaded,
-  SkillsToolDefinition
+  SkillsToolDefinition,
+  WorkspaceToolDefinition,
 }
 
 import fmgp.yallmo.model.YallmoError
@@ -420,6 +421,16 @@ final class AgentRunner[R](
       .flatMap {
         case _: ExternalFunctionResult.WorkspaceChanged if !RemoteToolDefinition.changesWorkspace(call.functionKey) =>
           ZIO.fail(YallmoError.InvalidAgentDecision("Only selection controls may change workspace"))
+        case output @ ExternalFunctionResult.WorkspaceChanged(_, next)
+            if call.functionKey == WorkspaceToolDefinition.Cwd =>
+          // Even a custom cwd implementation cannot connect, disconnect or switch machines.
+          (WorkspaceContext.fromHistory(current.messages), next) match {
+            case (WorkspaceContext.Here | WorkspaceContext.Local(_), WorkspaceContext.Local(_)) => ZIO.succeed(output)
+            case (WorkspaceContext.SSH(before, _), WorkspaceContext.SSH(after, _))
+                if before == after && agent.capabilities.allowsTool(RemoteToolDefinition.name) =>
+              ZIO.succeed(output)
+            case _ => ZIO.fail(YallmoError.InvalidAgentDecision("cwd cannot change workspace machine"))
+          }
         case output => ZIO.succeed(output)
       }
       .fold(

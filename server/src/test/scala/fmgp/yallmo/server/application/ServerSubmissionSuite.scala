@@ -60,7 +60,7 @@ final class ServerSubmissionSuite extends FunSuite {
       val readable = definition.copy(capabilities =
         AgentCapabilities(
           tools = Some(Set(FilesystemToolDefinition.name)),
-          functions = Some(Set(FilesystemToolDefinition.ReadFileDefinition.name))
+          functions = Some(Set(FilesystemToolDefinition.ReadDefinition.name))
         )
       )
       for {
@@ -99,7 +99,7 @@ final class ServerSubmissionSuite extends FunSuite {
         val tools = decode[JsonRpc.Success[ToolsList.Result]](effective.get).result
         assertEquals(tools, ToolsList.from(selected.context.tools))
         assertEquals(tools.map(_.name), Chunk(FilesystemToolDefinition.name))
-        assertEquals(tools.head.functions.map(_.name), Chunk(FilesystemToolDefinition.ReadFileDefinition.name))
+        assertEquals(tools.head.functions.map(_.name), Chunk(FilesystemToolDefinition.ReadDefinition.name))
         assertEquals(tools.head.functions.head.inputSchema, selected.functions.head.definition.inputSchema)
         assertEquals(messages, Chunk.empty)
         assertEquals(sessions, Chunk.empty)

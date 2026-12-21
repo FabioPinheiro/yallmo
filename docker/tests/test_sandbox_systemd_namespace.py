@@ -40,6 +40,10 @@ class NamespaceTests(unittest.TestCase):
         self.assertLess(script.index("mount --make-rprivate /"), script.index("mount --rbind / /"))
         self.assertLess(script.index("mount --bind /var/cache/coursier/1000"),
                         script.index("mount -o remount,bind,ro /\n"))
+        self.assertIn("agent_socket=/run/ssh-agent.sock", script)
+        socket_mount = 'mount --bind "$agent_socket" "$state/run/ssh-agent.sock"'
+        self.assertIn(socket_mount, script)
+        self.assertLess(script.index(socket_mount), script.index('mount --rbind "$state/run" /run'))
         for required in ('mount --rbind "$state/run" /run', 'mount --bind "$cgroup" /sys/fs/cgroup',
                          'mount --bind "$state/units" /etc/systemd/system',
                          'mount --bind "$state/console.log" /dev/console',

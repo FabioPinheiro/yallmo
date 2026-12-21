@@ -54,8 +54,9 @@ final class WorkspaceFunctionSuite extends FunSuite {
           def isAvailable = ZIO.succeed(true)
           def isWorkTree(workspace: Path) = ZIO.succeed(true)
           def status(workspace: Path) = calls.update(_ :+ workspace).as(CommandOutput(0, false, "", false))
-          def unstagedDiff(workspace: Path) = status(workspace)
-          def stagedDiff(workspace: Path) = status(workspace)
+          def unstagedDiff(workspace: Path, path: Option[GitDiffPath]) = status(workspace)
+          def stagedDiff(workspace: Path, path: Option[GitDiffPath]) = status(workspace)
+          def commitSigned(workspace: Path, message: String) = status(workspace)
         }
         _ <- ZIO.foreachDiscard(List(here, captured)) { workspace =>
           new BashTool(original)
@@ -65,12 +66,16 @@ final class WorkspaceFunctionSuite extends FunSuite {
             new RepositoryChangesTool(original)
               .inWorkspace(workspace)
               .execute(ExternalFunctionCall(RepositoryChangesToolDefinition.Inspect, """{"view":"status"}"""))
+              .provideEnvironment(ZEnvironment[GitClient](git)) *>
+            new GitCommitTool(original)
+              .inWorkspace(workspace)
+              .execute(ExternalFunctionCall(RepositoryChangesToolDefinition.Commit, """{"message":"a message"}"""))
               .provideEnvironment(ZEnvironment[GitClient](git))
         }
         recorded <- calls.get
       } yield recorded
     }
-    assertEquals(recorded, Vector(original, original, directory, directory))
+    assertEquals(recorded, Vector(original, original, original, directory, directory, directory))
   }
 
   test("the common seam blocks unsupported Git and rooted reads before parsing or touching local capabilities") {
@@ -83,8 +88,9 @@ final class WorkspaceFunctionSuite extends FunSuite {
       def isAvailable = ZIO.dieMessage("Must not probe host Git")
       def isWorkTree(workspace: Path) = ZIO.dieMessage("Must not probe host Git")
       def status(workspace: Path) = ZIO.dieMessage("Must not run host Git")
-      def unstagedDiff(workspace: Path) = ZIO.dieMessage("Must not run host Git")
-      def stagedDiff(workspace: Path) = ZIO.dieMessage("Must not run host Git")
+      def unstagedDiff(workspace: Path, path: Option[GitDiffPath]) = ZIO.dieMessage("Must not run host Git")
+      def stagedDiff(workspace: Path, path: Option[GitDiffPath]) = ZIO.dieMessage("Must not run host Git")
+      def commitSigned(workspace: Path, message: String) = ZIO.dieMessage("Must not run host Git")
     }
     val effects = List(
       new ReadFileTool()
@@ -98,6 +104,10 @@ final class WorkspaceFunctionSuite extends FunSuite {
       new RepositoryChangesTool()
         .inWorkspace(workspace)
         .execute(ExternalFunctionCall(RepositoryChangesToolDefinition.Inspect, "{}"))
+        .provideEnvironment(ZEnvironment[GitClient](git)),
+      new GitCommitTool(Path.of("configured-local"))
+        .inWorkspace(workspace)
+        .execute(ExternalFunctionCall(RepositoryChangesToolDefinition.Commit, "{}"))
         .provideEnvironment(ZEnvironment[GitClient](git))
     )
     effects.foreach { effect =>

@@ -130,7 +130,8 @@ Each row below is one callable function. A function must be both available and p
 | `filesystem` | `readFile` | Read a UTF-8 file. | `FsRead`: agent root, otherwise workspace. Registration requires an accessible workspace. |
 | `filesystem` | `listFiles` | List sorted direct directory entries. | Same `FsRead` binding and registration requirement as `readFile`. |
 | `bash` | `bash` | Run a shell command and return bounded output/status. | `BashExecutor`, Bash on `PATH`, workspace working directory. |
-| `repositoryChanges` | `repositoryChanges` | Inspect Git status, staged diff or unstaged diff. | `GitClient`, Git on `PATH`, workspace that is a Git work tree. |
+| `repositoryChanges` | `repositoryChanges` | Inspect Git status or fetch the staged or unstaged patch, optionally filtered by path. | `GitClient`, Git on `PATH`, workspace that is a Git work tree. |
+| `repositoryChanges` | `gitCommit` | Create a signed commit from the current index. | Same local Git requirements, an authenticated account grant, and a working Git signer at invocation. |
 | `scalamode` | `scalamode` | Evaluate restricted Scala code. | `ScalaExecutor`, Scala CLI and provisioned compiler/runtime dependencies. ChatGPT defaults include hello plus rooted filesystem reads/mutations when both native read/list functions are permitted; the executor owns invocation-scoped local RPC. |
 | `sdlc` | `sdlc_list` | Search/page task and intent summaries. | Shared `SdlcService`, backed by yallmo-storage `FsRead` / `FsWrite`. |
 | `sdlc` | `sdlc_read_task` | Read task snapshots by ID. | Same shared `SdlcService`; task journal. |
@@ -144,10 +145,24 @@ Each row below is one callable function. A function must be both available and p
 ### Scope matters
 
 - **Read functions:** paths are relative to the selected root; the filesystem rejects absolute paths, parent traversal and symlinks. Selecting a private root works independently of Scalamode service opt-in.
-- **Bash/Git:** the workspace is their working directory. An agent's read root does not relocate them or sandbox Bash.
+- **Bash/Git:** the workspace is their working directory. An agent's read root does not relocate them or sandbox Bash. The native Git functions do not run in SSH workspaces.
 - **Scala:** the base executor is code-only. ChatGPT defaults expose hello and rooted filesystem reads/mutations for a complete native read/list grant, using executor-owned scoped local RPC. Custom bindings and partial grants are preserved. All bindings use the same `scalamode` name and code-only schema; explicit native exact-delegation wiring captures only filtered functions. See [Scala tool restrictions](tools/TOOL-SCALA-SCRIPT.md).
 - **SDLC:** all five functions share yallmo-storage journals at `sdlc/tasks.jsonl` and `sdlc/intents.jsonl`. They need no Bash/Git/Scala dependency. See [SDLC tools](sdlc/README-SDLC.md).
 - **Coach:** only the selected Coach gets its notebook functions, backed by `applications.jsonl` under its agent root. Saving a draft does not send a message, submit an application or book an interview.
+
+## Show a file patch
+
+Call `repositoryChanges` with `{"view":"unstaged","path":"src/Example.scala"}` for working-tree edits relative to the index. Use `"staged"` to compare the index to `HEAD`. The optional path is literal, relative to the selected local workspace directory, and only supported for the diff views. Omit it for the whole patch. Untracked files are listed in status but are not part of the diff.
+
+The `output` field contains the unified patch. To show it to the user, place the patch in a Markdown `diff` code block, and say if `truncated` is true. An empty `output` means Git found no changes in that view for the selected path.
+
+## Signed commits
+
+Set `users.<username>.enableGitCommit: true` in the server configuration and restart to grant the native `gitCommit` function to that authenticated account. It is off by default and independent of `admin`. A top-level `enableGitCommit` setting is ignored. The server checks the account for tool listings and execution, including explicit invocations, continuation, regeneration and branch turns. The function also requires the selected agent's capabilities to allow it. To keep an agent read-only for Git, allow `repositoryChanges` but not `gitCommit` in `capabilities.functions`.
+
+Call `gitCommit` with `{"message":"Describe the staged changes"}`. It passes `--gpg-sign` even if `commit.gpgSign` is false, and never retries unsigned. It does not stage, amend or push. Git uses the local repository's signing configuration and ordinary commit hooks; enable the tool only for trusted local workspaces. Review `repositoryChanges` with `view: staged` before committing. A Git error is reported to the caller; after a timeout, check repository status or history before retrying.
+
+This requirement covers `gitCommit`, not Git run independently (for example via Bash). `commit.gpgSign=true` also makes signing the default for ordinary CLI commits; use repository rules requiring signed commits if you need enforcement on pushed branches. For sandbox signer setup and current limitations, see [the Git kit](../docker/yallmo-sandbox/kit-git/README.md#signature-verification-and-signing).
 
 ## Implementation references
 

@@ -542,8 +542,9 @@ final class ConnectedReplIntegrationSuite extends FunSuite {
       def isAvailable: UIO[Boolean] = ZIO.succeed(false)
       def isWorkTree(workspace: Path): UIO[Boolean] = unexpected
       def status(workspace: Path): IO[GitError, CommandOutput] = unexpected
-      def unstagedDiff(workspace: Path): IO[GitError, CommandOutput] = unexpected
-      def stagedDiff(workspace: Path): IO[GitError, CommandOutput] = unexpected
+      def unstagedDiff(workspace: Path, path: Option[GitDiffPath]): IO[GitError, CommandOutput] = unexpected
+      def stagedDiff(workspace: Path, path: Option[GitDiffPath]): IO[GitError, CommandOutput] = unexpected
+      def commitSigned(workspace: Path, message: String) = ZIO.dieMessage("Unexpected Git commit")
     }
     val scala = new ScalaExecutor {
       def isAvailable: UIO[Boolean] = ZIO.succeed(false)

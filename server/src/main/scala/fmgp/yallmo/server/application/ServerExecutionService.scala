@@ -1,6 +1,7 @@
 package fmgp.yallmo.server.application
 
 import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
+import fmgp.yallmo.tool.scalamode.execution.ScalaExecutor
 
 import fmgp.yallmo.{LlmDebugCapture, LlmProviderPayloadDebug}
 import fmgp.yallmo.model.{
@@ -17,6 +18,7 @@ import fmgp.yallmo.model.llm.ProviderContinuation
 import fmgp.yallmo.orchestration.*
 import fmgp.yallmo.server.jsonrpc.JsonRpc
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
+import fmgp.yallmo.tool.RepositoryChangesToolDefinition
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, LinkOption, NoSuchFileException, Path, StandardOpenOption}
@@ -81,6 +83,18 @@ final class ServerExecutionService private[application] (
 
   private val MaxCapturedSessions = 128
 
+  /** Apply caller policy to a copy of the cached agent selection, before advertising or binding tools. The transport
+    * supplies the grant from the authenticated account, never the claimed author or saved history.
+    */
+  private[server] def resolveForCaller(
+      agentId: AgentId,
+      allowGitCommit: Boolean,
+      scalamodeOverride: Option[ScalaExecutor] = None
+  ): IO[YallmoError, ResolvedAgent] =
+    application.resolve(agentId, scalamodeOverride).map { selection =>
+      if allowGitCommit then selection else selection.withoutFunction(RepositoryChangesToolDefinition.Commit)
+    }
+
   /** Admits a session turn, resolves its agent, checks request policy and delegates prompt acceptance to orchestration.
     *
     * The application owns execution even if the caller stops waiting. Accepted input is not rolled back on later
@@ -95,7 +109,8 @@ final class ServerExecutionService private[application] (
       expectedHead: Option[MessageId] = None,
       resetContinuation: Boolean = false,
       recoveryKey: Option[(UserId, String)] = None,
-      clientCapabilities: Option[ClientCapabilities] = None
+      clientCapabilities: Option[ClientCapabilities] = None,
+      allowGitCommit: Boolean = false
   ): IO[JsonRpc.Error, TurnOutcome] = ZIO.suspendSucceed {
     val sessionId = target match {
       case TurnSubmit.Target.Existing(id) => id
@@ -103,7 +118,7 @@ final class ServerExecutionService private[application] (
     }
     val execution = withSessions(Set(sessionId)) {
       for {
-        binding <- checked(application.resolve(agentId))
+        binding <- checked(resolveForCaller(agentId, allowGitCommit))
         _ <- ZIO
           .fail(JsonRpc.Error.InvalidParams)
           .when(target.isInstanceOf[TurnSubmit.Target.New] && expectedHead.nonEmpty)
@@ -177,7 +192,8 @@ final class ServerExecutionService private[application] (
       mode: TurnGenerate.Mode,
       expectedHead: MessageId,
       agentId: AgentId,
-      recoveryKey: Option[(UserId, String)] = None
+      recoveryKey: Option[(UserId, String)] = None,
+      allowGitCommit: Boolean = false
   ): IO[JsonRpc.Error, GenerationOutcome] = ZIO.suspendSucceed {
     val target = mode match {
       case TurnGenerate.Mode.Continue      => source
@@ -199,7 +215,7 @@ final class ServerExecutionService private[application] (
               JsonRpc.Error(ErrorCode.Rejected, "Saved history is not eligible for this generation")
             case error => checkedError(error)
           }
-        binding <- checked(application.resolve(agentId))
+        binding <- checked(resolveForCaller(agentId, allowGitCommit))
         prepared <- mode match {
           case TurnGenerate.Mode.Continue           => ZIO.succeed(previous)
           case TurnGenerate.Mode.Regenerate(answer) =>
@@ -308,11 +324,12 @@ final class ServerExecutionService private[application] (
       author: AgentId,
       parent: MessageId,
       agentId: AgentId,
-      prompt: String
+      prompt: String,
+      allowGitCommit: Boolean = false
   ): IO[JsonRpc.Error, BranchOutcome] =
     owned {
       for {
-        binding <- checked(application.resolve(agentId))
+        binding <- checked(resolveForCaller(agentId, allowGitCommit))
         _ <- ZIO.fail(JsonRpc.Error.InvalidParams).when(prompt.trim.isEmpty)
         _ <- checked(application.registerUser(author))
         result <- application
@@ -385,7 +402,8 @@ final class ServerExecutionService private[application] (
       author: AgentId,
       agentId: AgentId,
       input: Message,
-      scalamodeExecution: Option[ScalaExecutionEnvironment] = None
+      scalamodeExecution: Option[ScalaExecutionEnvironment] = None,
+      allowGitCommit: Boolean = false
   ): IO[JsonRpc.Error, Message] =
     owned {
       for {
@@ -405,7 +423,7 @@ final class ServerExecutionService private[application] (
               .orElseFail(JsonRpc.Error(ErrorCode.Rejected, application.manualJs.capabilities.reason))
           case selected => checked(application.scalamodeExecutor(selected))
         }
-        binding <- application.resolve(agentId, manual).catchAll {
+        binding <- resolveForCaller(agentId, allowGitCommit, manual).catchAll {
           case YallmoError.InvalidConfig(message)
               if manual.nonEmpty && message == "Selected Scalamode implementation does not support execution environment selection" =>
             ZIO.fail(JsonRpc.Error(ErrorCode.Rejected, message))

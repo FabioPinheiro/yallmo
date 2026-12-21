@@ -1214,8 +1214,11 @@ final class ServerCompositionSuite extends FunSuite {
       def isAvailable: UIO[Boolean] = record("git.available").as(false)
       def isWorkTree(path: Path): UIO[Boolean] = ZIO.dieMessage(s"Unexpected git probe: $path")
       def status(path: Path): IO[GitError, CommandOutput] = ZIO.dieMessage(s"Unexpected git status: $path")
-      def unstagedDiff(path: Path): IO[GitError, CommandOutput] = ZIO.dieMessage(s"Unexpected git diff: $path")
-      def stagedDiff(path: Path): IO[GitError, CommandOutput] = ZIO.dieMessage(s"Unexpected git diff: $path")
+      def unstagedDiff(workspace: Path, path: Option[GitDiffPath]): IO[GitError, CommandOutput] =
+        ZIO.dieMessage(s"Unexpected git diff: $workspace")
+      def stagedDiff(workspace: Path, path: Option[GitDiffPath]): IO[GitError, CommandOutput] =
+        ZIO.dieMessage(s"Unexpected git diff: $workspace")
+      def commitSigned(path: Path, message: String) = ZIO.dieMessage("Unexpected Git commit")
     }
     val scala = new ScalaExecutor {
       def isAvailable: UIO[Boolean] = record("scala.available").as(false)

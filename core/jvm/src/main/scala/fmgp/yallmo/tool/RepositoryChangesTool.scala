@@ -2,47 +2,62 @@ package fmgp.yallmo.tool
 
 import fmgp.yallmo.model.YallmoError
 
-import fmgp.yallmo.orchestration.*
+import fmgp.yallmo.orchestration.{AgentFunction, ExternalFunctionCall, ExternalFunctionResult}
 import zio.*
+import zio.json.*
+import zio.json.ast.Json
 
 import java.nio.file.Path
-import fmgp.yallmo.orchestration.{ExternalFunctionCall, ExternalFunctionResult}
 
 /** Inspects a Git work tree without accepting arbitrary Git arguments or mutating repository state. */
 final class RepositoryChangesTool(workspace: Path = Path.of("").toAbsolutePath.normalize)
     extends WorkspaceFunction[GitClient] {
+  import RepositoryChangesTool.*
+
   override val definition: FunctionToolDefinition = RepositoryChangesTool.definition
 
   override def execute(call: ExternalFunctionCall): ZIO[GitClient, YallmoError, ExternalFunctionResult] =
-    view(call).flatMap { selectedView =>
-      val operation = selectedView match
-        case RepositoryChangesTool.View.Status   => ZIO.serviceWithZIO[GitClient](_.status(workspace))
-        case RepositoryChangesTool.View.Unstaged => ZIO.serviceWithZIO[GitClient](_.unstagedDiff(workspace))
-        case RepositoryChangesTool.View.Staged   => ZIO.serviceWithZIO[GitClient](_.stagedDiff(workspace))
-
-      operation
-        .mapError(error => RepositoryChangesTool.toYallmoError(definition.name, error))
-        .map(RepositoryChangesTool.render(selectedView, _))
-        .map(text => ExternalFunctionResult(text))
-    }
+    for {
+      request <- ZIO
+        .fromEither(decode(call.argumentsJson))
+        .mapError(YallmoError.InvalidToolArguments(call.functionKey, _))
+      (view, path) = request
+      result <- ZIO
+        .serviceWithZIO[GitClient] { git =>
+          view match {
+            case View.Status   => git.status(workspace)
+            case View.Unstaged => git.unstagedDiff(workspace, path)
+            case View.Staged   => git.stagedDiff(workspace, path)
+          }
+        }
+        .mapError(error => GitError.toToolError(definition.name, error))
+    } yield ExternalFunctionResult(render(view, result))
 
   def inWorkspace(captured: CapturedWorkspace): AgentFunction[GitClient] =
     captured.localOnly(this)(cwd => new RepositoryChangesTool(Path.of(cwd)))
-
-  private def view(call: ExternalFunctionCall): IO[YallmoError, RepositoryChangesTool.View] =
-    ZIO
-      .fromEither(
-        scala.util
-          .Try(ujson.read(call.argumentsJson)("view").str)
-          .toEither
-          .left
-          .map(_.getMessage)
-          .flatMap(RepositoryChangesTool.View.parse)
-      )
-      .mapError(YallmoError.InvalidToolArguments(call.functionKey, _))
 }
 
 object RepositoryChangesTool {
+  @jsonNoExtraFields
+  private final case class Arguments(view: String, path: Option[String] = None) derives JsonCodec
+
+  private def decode(json: String): Either[String, (View, Option[GitDiffPath])] =
+    for {
+      fields <- json.fromJson[Json.Obj]
+      _ <- Either.cond(!fields.fields.contains("path" -> Json.Null), (), "path must be a string when provided")
+      arguments <- fields.as[Arguments]
+      view <- View.parse(arguments.view)
+      _ <- Either.cond(
+        view != View.Status || arguments.path.isEmpty,
+        (),
+        "path is only supported for staged or unstaged"
+      )
+      path <- arguments.path match {
+        case None        => Right(None)
+        case Some(value) => GitDiffPath.parse(value).map(Some(_))
+      }
+    } yield (view, path)
+
   enum View(val value: String) {
     case Status extends View("status")
     case Unstaged extends View("unstaged")
@@ -66,8 +81,4 @@ object RepositoryChangesTool {
       )
     )
 
-  private def toYallmoError(functionKey: FunctionKey, error: GitError): YallmoError =
-    error match
-      case GitError.Unavailable(_)   => YallmoError.ToolUnavailable(functionKey, error.getMessage)
-      case GitError.CommandFailed(_) => YallmoError.ToolExecutionFailed(functionKey, error.getMessage, error)
 }

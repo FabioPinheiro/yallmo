@@ -65,6 +65,7 @@ object ApplicationTools {
         ListFilesTool.definition,
         BashTool.definition,
         RepositoryChangesTool.definition,
+        RepositoryChangesToolDefinition.CommitDefinition,
         ScalamodeTool.definition
       )
       ++ SdlcTools.Definitions
@@ -96,7 +97,8 @@ object ApplicationTools {
       sharedSdlc: Option[SdlcService] = None,
       skills: SkillService = SkillService.empty,
       utpc: Option[fmgp.yallmo.tool.utpc.UTPCTool] = None,
-      hasRemotes: Boolean = false
+      hasRemotes: Boolean = false,
+      includeGitCommit: Boolean = false
   ): URIO[Environment, StartupTools] =
     for {
       filesystem <- FileSystem.open(workspace.toString).option
@@ -129,6 +131,10 @@ object ApplicationTools {
           ),
           Option.unless(hasBash)(BashToolDefinition.Execute -> Chunk("bash is not available on PATH")),
           gitStatus.left.toOption.map(reason => RepositoryChangesToolDefinition.Inspect -> Chunk(reason)),
+          Option
+            .when(includeGitCommit)(gitStatus.left.toOption)
+            .flatten
+            .map(reason => RepositoryChangesToolDefinition.Commit -> Chunk(reason)),
           Option.unless(hasScala)(
             ScalamodeToolDefinition.Execute -> Chunk("Scala CLI (scala-cli) is not available on PATH")
           ),
@@ -144,6 +150,7 @@ object ApplicationTools {
           filesystem.map(fs => bindFilesystem(new ListFilesTool, fs)),
           Option.when(hasBash)(new BashTool(workspace)),
           gitStatus.toOption.map(_ => new RepositoryChangesTool(workspace)),
+          Option.when(includeGitCommit && gitStatus.isRight)(new GitCommitTool(workspace)),
           Option.when(hasScala)(new ScalamodeTool()),
         ).flatten
       )
@@ -192,6 +199,7 @@ object ApplicationTools {
           FilesystemToolDefinition.ReadFile,
           FilesystemToolDefinition.ListFiles,
           RepositoryChangesToolDefinition.Inspect,
+          RepositoryChangesToolDefinition.Commit,
           BashToolDefinition.Execute
         ).contains(other.definition.name) =>
       WorkspaceFunction.localOnly(other)

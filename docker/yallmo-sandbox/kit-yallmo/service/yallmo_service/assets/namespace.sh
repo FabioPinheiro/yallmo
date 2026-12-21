@@ -11,6 +11,19 @@ mount --bind "$state" "$state"
 mount --bind /var/cache/coursier/1000 /var/cache/coursier/1000
 mount -o remount,bind,ro /
 mount --bind "$shared" "$state/run/user/1000"
+# Expose only the SBX agent socket, not the rest of the outer /run. The relay
+# may disappear between the bootstrap probe and this optional bind.
+agent_socket=/run/ssh-agent.sock
+if [[ -f "$state/run/ssh-agent.sock" ]]; then
+  if [[ -S "$agent_socket" && ! -L "$agent_socket" && -O "$agent_socket" ]] &&
+      mount --bind "$agent_socket" "$state/run/ssh-agent.sock"; then
+    mv -- "$state/git-signing.gitconfig" "$state/home/.gitconfig"
+    printf '%s\n' 'SSH_AUTH_SOCK="/run/ssh-agent.sock"' >> "$state/user-units/yallmo-dev.env"
+  else
+    rm -f -- "$state/run/ssh-agent.sock" "$state/git-signing.gitconfig"
+    printf '%s\n' 'SBX SSH agent bind unavailable; continuing without Git signing defaults' >&2
+  fi
+fi
 mount --rbind "$state/run" /run
 mount --bind "$state/units" /etc/systemd/system
 mount --bind "$state/user-units" /etc/systemd/user

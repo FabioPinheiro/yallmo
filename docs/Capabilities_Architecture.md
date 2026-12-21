@@ -52,14 +52,14 @@ The shared tool API lives in `fmgp.yallmo.tool`: built-in declarations, `Functio
 | --- | --- |
 | `filesystem` | `readFile`, `listFiles` |
 | `bash` | `bash` |
-| `repositoryChanges` | `repositoryChanges` |
+| `repositoryChanges` | `repositoryChanges`, `gitCommit` |
 | `scalamode` | `scalamode` |
 | `sdlc` | `sdlc_set`, `sdlc_read_task`, `sdlc_set_intents`, `sdlc_read_intent`, `sdlc_list` |
 | `coach` | `coach_list_applications`, `coach_get_application`, `coach_save_application` |
 
 **Migration:** old per-operation `capabilities.tools` lists must move unchanged to `capabilities.functions` to preserve their exact restrictions. Alternatively, use `tools` with the group keys above to allow all available operations in a group. Existing `tools: []` still disables all functions. Persisted call names and provider-visible function names are unchanged. Unknown old keys in `tools` fail validation; there is no automatic broadening.
 
-Both restrictions must pass. For example, `tools: [sdlc]` with `functions: [sdlc_read_task, sdlc_read_intent, sdlc_list]` grants read-only SDLC access. A function allowlist cannot re-enable a disabled tool.
+Both restrictions must pass. For example, `tools: [sdlc]` with `functions: [sdlc_read_task, sdlc_read_intent, sdlc_list]` grants read-only SDLC access. A function allowlist cannot re-enable a disabled tool. `gitCommit` additionally requires `users.<username>.enableGitCommit: true` for the authenticated account; neither agent capabilities nor administrator status can replace that grant.
 
 | JSON form | Representation | Meaning |
 | --- | --- | --- |

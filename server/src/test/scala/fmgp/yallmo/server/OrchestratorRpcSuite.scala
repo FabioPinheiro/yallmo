@@ -1243,6 +1243,87 @@ final class OrchestratorRpcSuite extends ZSuite {
       })
     }
 
+  testZ("gitCommit visibility and execution require the authenticated account grant and agent permission") {
+    import fmgp.yallmo.orchestration.{AgentFunction, ExternalFunctionCall, ExternalFunctionResult}
+    import fmgp.yallmo.orchestration.config.AgentCapabilities
+    import fmgp.yallmo.tool.{FunctionCall, FunctionCallId, RepositoryChangesToolDefinition as Git}
+
+    val readOnly = AgentId("git-read-only")
+    val provider = ProviderId.unsafe("git-permission-test")
+    val agent = AgentConfig("ChatGPTAgent", Seq(provider), Json.Obj("model" -> Json.Str("test-model")))
+    val aliceId = UserId("alice")
+    val bobId = UserId("bob")
+    val accounts = Map(
+      aliceId -> TestWebSession.users(aliceId).copy(enableGitCommit = true),
+      bobId -> TestWebSession.users(bobId).copy(admin = true)
+    )
+    val config = Config(
+      agents = Map(
+        executable -> agent,
+        readOnly -> agent.copy(capabilities = AgentCapabilities(functions = Some(Set(Git.Inspect))))
+      ),
+      providers = Map(provider -> ProviderConfig.ChatGPT()),
+      users = accounts
+    )
+
+    ZIO.scoped(for {
+      writes <- Ref.make(0)
+      commit = new AgentFunction[Any] {
+        val definition = Git.CommitDefinition
+        def execute(call: ExternalFunctionCall) = writes.update(_ + 1).as(ExternalFunctionResult("test signed"))
+      }
+      inspect = new AgentFunction[Any] {
+        val definition = Git.InspectDefinition
+        def execute(call: ExternalFunctionCall) = ZIO.succeed(ExternalFunctionResult("test status"))
+      }
+      configured <- application.TestServerApplication.make(config = config, availableFunctions = Chunk(inspect, commit))
+      rpc = new OrchestratorRpc(configured)
+      granted <- rpc.openAuthenticatedConnection(aliceId)
+      denied <- rpc.openAuthenticatedConnection(bobId)
+      claimed <- rpc.openConnection
+      viewer <- rpc.openConnection
+      _ <- ZIO.addFinalizer(ZIO.foreachDiscard(List(granted, denied, claimed, viewer))(rpc.disconnect))
+      _ <- init(rpc, granted, None)
+      _ <- init(rpc, denied, None)
+      _ <- init(rpc, claimed, Some(alice))
+      _ <- init(rpc, viewer, None)
+      list = (connection: OrchestratorRpc.Connection, id: AgentId) =>
+        rpc
+          .handle(JsonRpc.Request(Json.Str("tools"), ToolsList.method, ToolsList.Params(id)).toJson, connection)
+          .map(reply => success[ToolsList.Result](reply.get).flatMap(_.functions).map(_.name).toSet)
+      invokeCommit = (connection: OrchestratorRpc.Connection, id: AgentId, author: AgentId) => {
+        val payload = MessagePayload.ToolCall(
+          FunctionCall(
+            FunctionCallId.unsafe("git"),
+            Git.Commit,
+            """{"message":"Run test"}""",
+            workspace = WorkspaceContext.Here
+          )
+        )
+        val input = Message(MessageData(author, None, java.time.Instant.EPOCH, payload))
+        val request = AgentsInvoke.Params(id, input, author)
+        rpc.handle(JsonRpc.Request(Json.Str("commit"), AgentsInvoke.method, request).toJson, connection).map(_.get)
+      }
+      visible <- list(granted, executable)
+      restricted <- ZIO.foreach(List(denied, claimed, viewer))(list(_, executable))
+      restrictedAgent <- list(granted, readOnly)
+      results <- ZIO.foreach(List((denied, executable, bob), (claimed, executable, alice), (granted, readOnly, alice)))(
+        (connection, id, author) => invokeCommit(connection, id, author)
+      )
+      before <- writes.get
+      result <- invokeCommit(granted, executable, alice)
+      after <- writes.get
+    } yield {
+      assertEquals(visible, Set(Git.Inspect, Git.Commit))
+      assertEquals(restricted, List.fill(3)(Set(Git.Inspect)))
+      assertEquals(restrictedAgent, Set(Git.Inspect))
+      assert(results.forall(!_.contains("test signed")))
+      assertEquals(before, 0)
+      assert(result.contains("test signed"))
+      assertEquals(after, 1)
+    })
+  }
+
   private val restartUsers = Map(
     UserId("alice") -> TestWebSession.users(UserId("alice")).copy(admin = true),
     UserId("bob") -> TestWebSession.users(UserId("bob"))

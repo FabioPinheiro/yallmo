@@ -4,6 +4,7 @@ users:
     secretHash: 'pbkdf2-sha256$600000$c3d82731f9e71b88192a8f8b1ce108e2$10d0d99e95b6cc4f88d950c308b3d707e956010ff89ccb7b153d420950a7087c'
     defaultAgentId: sol
     admin: true
+    enableGitCommit: true
   fabiopinheiro_portfolio: # this password is 'nopassword'
     defaultAgentId: portfolio
     secretHash: 'pbkdf2-sha256$600000$3d48d3c3d4336b6d2b31c26006944e6a$75896d63dc4985e68484762817b1b9fe9a77583fda99f5afc47c59a56718abb0'

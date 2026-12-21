@@ -168,13 +168,13 @@ For SSH-format signing with a host-held key, Git needs the public key and an
 agent that can sign with the corresponding private key. The default workload
 does not request `ssh-agent@1`. For the sandbox shell, enable the separate
 [SSH-agent mixin](../kit-ssh-agent/kit.yaml) in the environment file.
-The namespaced `yallmo-dev.service` still runs without `SSH_AUTH_SOCK`. A successful
-`ssh-add -l` in an interactive sandbox shell would not establish service access:
-the socket must also be reachable in the service's filesystem namespace, and
-it must permit signing, not just listing identities. The service also uses a
-private home, so user-level Git configuration in an outer sandbox shell is not
-shared with it. For OpenPGP, SSH-agent forwarding is not a substitute for a
-GnuPG signer.
+When both kits are present and SBX supplies its agent socket at bootstrap,
+`yallmo-dev.service` bind-mounts only that socket into its private `/run` and
+seeds its private home with the pinned public signing and verification defaults.
+It does not copy the outer Git config. The repository must supply a commit
+identity (for example via its existing local `user.name` and `user.email`).
+The unrestricted agent grant applies to the service as well as the shell. For
+OpenPGP, SSH-agent forwarding is not a substitute for a GnuPG signer.
 
 If provisioning a signer inside the sandbox instead, use a dedicated
 signing-only key and a private location outside the checkout that is visible

@@ -1,5 +1,6 @@
 package fmgp.yallmo.tool
 
+import fmgp.yallmo.model.YallmoError
 import zio.*
 
 import java.nio.charset.StandardCharsets.UTF_8
@@ -61,15 +62,35 @@ object GitError {
       with GitError
 
   final case class CommandFailed(message: String) extends RuntimeException(message) with GitError
+
+  private[tool] def toToolError(functionKey: FunctionKey, error: GitError): YallmoError = error match {
+    case Unavailable(_)   => YallmoError.ToolUnavailable(functionKey, error.getMessage)
+    case CommandFailed(_) => YallmoError.ToolExecutionFailed(functionKey, error.getMessage, error)
+  }
 }
 
-/** Read-only Git operations used by repository-inspection tools. */
+/** A literal slash-separated Git path relative to the captured workspace. */
+final class GitDiffPath private (val value: String)
+object GitDiffPath {
+  def parse(value: String): Either[String, GitDiffPath] =
+    Either.cond(
+      !value.isBlank && !value.contains('\u0000') &&
+        value.split("/", -1).forall(part => part.nonEmpty && part != "." && part != "..") &&
+        (java.io.File.separatorChar != '\\' || !value.contains('\\')) &&
+        scala.util.Try(Path.of(value)).toOption.exists(_.getRoot == null),
+      new GitDiffPath(value),
+      "path must be a non-blank relative Git path without empty, '.' or '..' components"
+    )
+}
+
+/** Fixed Git operations used by repository tools. */
 trait GitClient {
   def isAvailable: UIO[Boolean]
   def isWorkTree(workspace: Path): UIO[Boolean]
   def status(workspace: Path): IO[GitError, CommandOutput]
-  def unstagedDiff(workspace: Path): IO[GitError, CommandOutput]
-  def stagedDiff(workspace: Path): IO[GitError, CommandOutput]
+  def unstagedDiff(workspace: Path, path: Option[GitDiffPath] = None): IO[GitError, CommandOutput]
+  def stagedDiff(workspace: Path, path: Option[GitDiffPath] = None): IO[GitError, CommandOutput]
+  def commitSigned(workspace: Path, message: String): IO[GitError, CommandOutput]
 }
 
 object GitClient {
@@ -88,11 +109,21 @@ object GitClient {
     override def status(workspace: Path): IO[GitError, CommandOutput] =
       runGit(Seq("status", "--short", "--branch"), workspace)
 
-    override def unstagedDiff(workspace: Path): IO[GitError, CommandOutput] =
-      runGit(Seq("diff", "--no-ext-diff", "--no-textconv", "--"), workspace)
+    override def unstagedDiff(workspace: Path, path: Option[GitDiffPath]): IO[GitError, CommandOutput] =
+      diff(workspace, path, Seq.empty)
 
-    override def stagedDiff(workspace: Path): IO[GitError, CommandOutput] =
-      runGit(Seq("diff", "--staged", "--no-ext-diff", "--no-textconv", "--"), workspace)
+    override def stagedDiff(workspace: Path, path: Option[GitDiffPath]): IO[GitError, CommandOutput] =
+      diff(workspace, path, Seq("--staged"))
+
+    private def diff(workspace: Path, path: Option[GitDiffPath], scope: Seq[String]): IO[GitError, CommandOutput] =
+      runGit(
+        Seq("--literal-pathspecs", "diff", "--patch", "--no-color", "--no-ext-diff", "--no-textconv") ++ scope ++
+          Seq("--") ++ path.map(_.value),
+        workspace
+      )
+
+    override def commitSigned(workspace: Path, message: String): IO[GitError, CommandOutput] =
+      runGit(Seq("commit", "--gpg-sign", s"--message=$message"), workspace)
 
     private def runGit(arguments: Seq[String], workspace: Path): IO[GitError, CommandOutput] =
       LocalProcess

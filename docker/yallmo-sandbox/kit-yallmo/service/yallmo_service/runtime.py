@@ -19,6 +19,19 @@ from .environment import environment
 ASSETS = Path(__file__).parent / "assets"
 RUNTIME = Path("/run/yallmo-service")
 USER_RUNTIME = RUNTIME / "user"
+SSH_AGENT_SOCKET = Path("/run/ssh-agent.sock")
+GIT_SIGNING_KEY = Path("/usr/local/share/yallmo/git/sbx-signing.pub")
+GIT_ALLOWED_SIGNERS = GIT_SIGNING_KEY.with_name("allowed_signers")
+
+
+def ssh_commit_signing_available():
+    """Use only SBX's fixed socket and kit-git's public files, not outer home or env."""
+    try:
+        info = SSH_AGENT_SOCKET.lstat()
+    except FileNotFoundError:
+        return False
+    return (stat.S_ISSOCK(info.st_mode) and info.st_uid == 0 and
+            GIT_SIGNING_KEY.is_file() and GIT_ALLOWED_SIGNERS.is_file())
 
 
 def secure_runtime():
@@ -54,7 +67,7 @@ def unit_path(value):
     return value.replace("%", "%%")
 
 
-def prepare(state, workspace, values):
+def prepare(state, workspace, values, *, ssh_commit_signing=False):
     """Install the final layout directly; all mutations are inside fresh private state."""
     for name in ("units", "user-units", "run", "run/user", "run/systemd", "run/systemd/journald.conf.d"):
         path = state / name
@@ -65,6 +78,17 @@ def prepare(state, workspace, values):
         path.mkdir(mode=0o700)
         path.chmod(0o700)
         os.chown(path, 1000, 1000)
+    if ssh_commit_signing:
+        # Prepare public defaults outside the service home. The namespace
+        # publishes them only if the optional socket bind succeeds.
+        (state / "run" / SSH_AGENT_SOCKET.name).touch()
+        gitconfig = state / "git-signing.gitconfig"
+        gitconfig.write_text(f"[gpg]\n\tformat = ssh\n[gpg \"ssh\"]\n"
+                             f"\tallowedSignersFile = {GIT_ALLOWED_SIGNERS}\n"
+                             f"[user]\n\tsigningKey = {GIT_SIGNING_KEY}\n"
+                             "[commit]\n\tgpgSign = true\n")
+        gitconfig.chmod(0o600)
+        os.chown(gitconfig, 1000, 1000)
     (state / "tmp").mkdir()
     (state / "tmp").chmod(0o1777)
     (state / "machine-id").write_text(uuid.uuid4().hex + "\n")
@@ -161,7 +185,7 @@ def boot():
         shared.chmod(0o700)
         temporary = tempfile.TemporaryDirectory(prefix="yallmo-service-")
         state = Path(temporary.name)
-        prepare(state, workspace, values)
+        prepare(state, workspace, values, ssh_commit_signing=ssh_commit_signing_available())
         allocated = linux.current_cgroup() / ("yallmo-service-" + nonce)
         allocated.mkdir()
         cgroup = allocated

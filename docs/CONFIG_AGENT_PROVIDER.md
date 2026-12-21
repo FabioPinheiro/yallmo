@@ -22,6 +22,8 @@ selection. Raw catalog edits preserve arbitrary unknown file fields without maki
 The server alone owns providers, tools, config and durable storage. Network access requires a configured account
 (`users.<username>.secretHash`) and HTTP session login before the `/rpc` upgrade; client-supplied user IDs cannot impersonate
 other accounts. All authenticated users are Operators with execution, upload, diagnostics and provider administration.
+Native signed Git commits additionally require `users.<username>.enableGitCommit: true` and a permitted agent; this
+account grant is independent of `admin` and off by default. See [signed commits](SERVICE_TOOLS_WIRING.md#signed-commits).
 The browser presents a login page; the connected REPL uses `YALLMO_PASSWORD` plus `--user-name`. Empty/missing users stop
 standalone startup. Prefer random-salt `secretHash` values: `pbkdf2-sha256$600000$<32 lowercase hex salt>$<64 lowercase hex hash>`.
 The nonsecret salt is stored with the hash and read at login. Fixed-salt `yallmo` hashes remain compatible; use the interactive

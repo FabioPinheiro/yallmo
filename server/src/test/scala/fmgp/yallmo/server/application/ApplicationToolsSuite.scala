@@ -76,6 +76,29 @@ final class ApplicationToolsSuite extends FunSuite {
     }
   }
 
+  test("signed commit candidate shares repositoryChanges Git availability and ownership") {
+    withWorkspace { workspace =>
+      val (enabled, unavailable) = run {
+        for {
+          usable <- probes()
+          missing <- probes(git = false)
+          enabled <- ApplicationTools.evaluate(workspace, None, includeGitCommit = true).provideLayer(usable.layer)
+          unavailable <- ApplicationTools.evaluate(workspace, None, includeGitCommit = true).provideLayer(missing.layer)
+        } yield (enabled, unavailable)
+      }
+      val commit = RepositoryChangesToolDefinition.Commit
+      assertEquals(
+        enabled.availability.availableTools.toMap.apply(ToolKey.RepositoryChanges),
+        Chunk(RepositoryChangesToolDefinition.Inspect, commit)
+      )
+      assert(!unavailable.availability.availableFunctions.contains(commit))
+      assertEquals(
+        unavailable.availability.unavailableFunctions.toMap.apply(commit),
+        Chunk("git is not available on PATH")
+      )
+    }
+  }
+
   test("partial tool availability preserves per-function diagnostics and explicit ownership") {
     val reasons = Chunk("listing is disabled")
     val availability = ToolAvailability.from(
@@ -521,8 +544,11 @@ final class ApplicationToolsSuite extends FunSuite {
       def isAvailable: UIO[Boolean] = record("git.available").as(git)
       def isWorkTree(path: Path): UIO[Boolean] = record(s"git.worktree:$path").as(worktree)
       def status(path: Path): IO[GitError, CommandOutput] = execution(s"git.status:$path")
-      def unstagedDiff(path: Path): IO[GitError, CommandOutput] = execution(s"git.unstaged:$path")
-      def stagedDiff(path: Path): IO[GitError, CommandOutput] = execution(s"git.staged:$path")
+      def unstagedDiff(workspace: Path, path: Option[GitDiffPath]): IO[GitError, CommandOutput] =
+        execution(s"git.unstaged:$workspace")
+      def stagedDiff(workspace: Path, path: Option[GitDiffPath]): IO[GitError, CommandOutput] =
+        execution(s"git.staged:$workspace")
+      def commitSigned(path: Path, message: String) = execution(s"git.commit:$path")
     }
     val compiler = new ScalaExecutor {
       def isAvailable: UIO[Boolean] = record("scala.available").as(scala)

@@ -425,17 +425,18 @@ setup page and its SSH-forwarding workflow have been removed.
 
 ## Agent tools
 
-At startup, the REPL selects from `readFile`, `listFiles`, `bash`, and `repositoryChanges` in `fmgp.yallmo.tool`.
-A selected tool is placed in both the runner and the agent's static context only when its requirement passes:
+The connected REPL uses the server's tools. The server checks tool requirements, the selected agent's capabilities,
+and any account-level grants before advertising functions and making them callable. For example:
 
 - filesystem tools require an accessible workspace directory;
 - `bash` requires Bash on `PATH`;
 - `repositoryChanges` additionally requires Git on `PATH` and a Git work tree.
 
 `repositoryChanges` is read-only and supports `status`, `unstaged` (`git diff`), and `staged` (`git diff --staged`).
-File paths are relative to the REPL startup directory; `../` traversal is intentionally supported. `bash` has the
-process’s permissions, a 30-second default timeout, and a 64 KiB returned-output limit; run it only in an appropriate
-workspace.
+For either diff view, an optional `path` is relative to the selected local workspace and is literal: no globs or `../`.
+`gitCommit` signs the staged changes and also requires `users.<username>.enableGitCommit: true` on the server.
+`bash` has the server process’s permissions for a local workspace, a 30-second default timeout, and a 64 KiB
+returned-output limit; run it only in an appropriate workspace.
 
 ## Troubleshooting
 

@@ -289,6 +289,7 @@ final class ServerApplicationSuite extends FunSuite {
             FilesystemToolDefinition.ListFiles,
             BashToolDefinition.Execute,
             RepositoryChangesToolDefinition.Inspect,
+            RepositoryChangesToolDefinition.Commit,
             ScalamodeToolDefinition.Execute,
             SdlcToolDefinition.SetTasks,
             SdlcToolDefinition.ReadTask,
@@ -850,8 +851,9 @@ final class ServerApplicationSuite extends FunSuite {
       def isAvailable: UIO[Boolean] = record("git.available").as(git)
       def isWorkTree(workspace: Path): UIO[Boolean] = record(s"git.worktree:$workspace").as(worktree)
       def status(workspace: Path): IO[GitError, CommandOutput] = unexpected
-      def unstagedDiff(workspace: Path): IO[GitError, CommandOutput] = unexpected
-      def stagedDiff(workspace: Path): IO[GitError, CommandOutput] = unexpected
+      def unstagedDiff(workspace: Path, path: Option[GitDiffPath]): IO[GitError, CommandOutput] = unexpected
+      def stagedDiff(workspace: Path, path: Option[GitDiffPath]): IO[GitError, CommandOutput] = unexpected
+      def commitSigned(workspace: Path, message: String) = ZIO.dieMessage("Unexpected Git commit")
     }
     val compiler = new ScalaExecutor {
       def isAvailable: UIO[Boolean] = record("scala.available").as(scala)

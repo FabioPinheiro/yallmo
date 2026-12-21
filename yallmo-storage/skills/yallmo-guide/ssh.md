@@ -45,11 +45,11 @@ SSH_AUTH_SOCK="$HOME/.ssh/agent/sbx-ssh-agent.sock" /usr/bin/ssh-add -l
 )
 ```
 
-This checks the sandbox shell, not `yallmo-dev.service`. The service has private
-mounts and does not receive `SSH_AUTH_SOCK`. For signed commits by default in
-the sandbox shell, [kit-git](../../../docker/yallmo-sandbox/kit-git/README.md#use-the-ssh-signing-key)
-configures the public signing key; you only need to load the matching key into
-the Mac agent.
+This checks the sandbox shell, not `yallmo-dev.service` itself.
+[kit-git](../../../docker/yallmo-sandbox/kit-git/README.md#use-the-ssh-signing-key)
+sets the public signing key. When both kits are present and the socket is
+available at bootstrap, the service uses the same forwarded agent from its
+private namespace. The grant remains unrestricted; only load intended keys.
 
 ## Authorize the key on rpi3 (optional)
 

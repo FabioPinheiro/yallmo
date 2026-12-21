@@ -2,6 +2,7 @@
 import os
 import shlex
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
@@ -75,6 +76,94 @@ class AppRuntimeTests(unittest.TestCase):
             self.assertIn("Storage=volatile", (state / "run/systemd/journald.conf.d/yallmo.conf").read_text())
             self.assertFalse(any(path.name in {"command.sh", "ready.py", "output.py", "config.yaml"}
                                  for path in state.rglob("*")))
+
+    def test_git_signing_requires_the_fixed_root_owned_socket_and_kit_assets(self):
+        with tempfile.TemporaryDirectory() as temporary, socket.socket(socket.AF_UNIX) as agent:
+            root = Path(temporary)
+            path = root / "agent.sock"
+            public = root / "signing.pub"
+            allowed = root / "allowed_signers"
+            with patch.object(runtime, "SSH_AGENT_SOCKET", path), \
+                    patch.object(runtime, "GIT_SIGNING_KEY", public), \
+                    patch.object(runtime, "GIT_ALLOWED_SIGNERS", allowed):
+                self.assertFalse(runtime.ssh_commit_signing_available())
+                public.touch()
+                path.touch()
+                self.assertFalse(runtime.ssh_commit_signing_available())
+                path.unlink()
+                agent.bind(str(path))
+                # Simulate the root-owned socket without requiring root in tests.
+                info = path.lstat()
+                with patch.object(Path, "lstat") as lstat:
+                    lstat.return_value.st_mode = info.st_mode
+                    lstat.return_value.st_uid = 0
+                    self.assertFalse(runtime.ssh_commit_signing_available())
+                    allowed.touch()
+                    self.assertTrue(runtime.ssh_commit_signing_available())
+                    lstat.return_value.st_uid = 1000
+                    self.assertFalse(runtime.ssh_commit_signing_available())
+                alias = root / "alias.sock"
+                alias.symlink_to(path)
+                with patch.object(runtime, "SSH_AGENT_SOCKET", alias):
+                    self.assertFalse(runtime.ssh_commit_signing_available())
+
+    def test_git_signing_prepares_defaults_without_publishing_them(self):
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled), tempfile.TemporaryDirectory() as temporary, \
+                    patch.object(runtime.os, "chown"):
+                state = Path(temporary)
+                values = environment({**PROXIES, "SSH_AUTH_SOCK": "/some/outer/socket"})
+                runtime.prepare(state, Path("/checkout"), values, ssh_commit_signing=enabled)
+                envfile = (state / "user-units/yallmo-dev.env").read_text()
+                gitconfig = state / "git-signing.gitconfig"
+                self.assertNotIn("SSH_AUTH_SOCK", envfile)
+                self.assertNotIn("SSH_AUTH_SOCK", values)
+                self.assertFalse((state / "home/.gitconfig").exists())
+                self.assertEqual((state / "run/ssh-agent.sock").is_file(), enabled)
+                self.assertEqual(gitconfig.exists(), enabled)
+                if enabled:
+                    self.assertEqual(gitconfig.stat().st_mode & 0o777, 0o600)
+                    text = gitconfig.read_text()
+                    self.assertIn("format = ssh", text)
+                    self.assertIn(f"signingKey = {runtime.GIT_SIGNING_KEY}", text)
+                    self.assertIn(f"allowedSignersFile = {runtime.GIT_ALLOWED_SIGNERS}", text)
+                    self.assertNotIn("email =", text)
+                    self.assertNotIn("name =", text)
+
+    def test_optional_namespace_bind_publishes_signing_only_on_success(self):
+        for socket_present, bind_ok in ((False, False), (True, False), (True, True)):
+            with self.subTest(socket_present=socket_present, bind_ok=bind_ok), \
+                    tempfile.TemporaryDirectory() as temporary, socket.socket(socket.AF_UNIX) as agent, \
+                    patch.object(runtime.os, "chown"):
+                state = Path(temporary)
+                runtime.prepare(state, Path("/checkout"), environment(PROXIES), ssh_commit_signing=True)
+                source = state / "outer.sock"
+                if socket_present:
+                    agent.bind(str(source))
+                script = (runtime.ASSETS / "namespace.sh").read_text().replace(
+                    "agent_socket=/run/ssh-agent.sock", f"agent_socket={shlex.quote(str(source))}"
+                )
+                # Stub mounts, stopping at the private /run overlay before the rest of namespace init.
+                stub = f'''mount() {{
+                  if [[ "$1" == --rbind && "$2" == "$state/run" && "$3" == /run ]]; then
+                    printf '%s\\n' 'Reached private /run overlay'
+                    exit 0
+                  fi
+                  if [[ "$1" == --bind && "$2" == "${{agent_socket:-}}" && "$3" == "$state/run/ssh-agent.sock" ]]; then
+                    return {0 if bind_ok else 1}
+                  fi
+                }}
+                '''
+                result = subprocess.run(["bash", "-s", "--", str(state), "/unused", "/unused"],
+                                        input=stub + script, text=True, capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Reached private /run overlay", result.stdout)
+                self.assertEqual("continuing without Git signing defaults" in result.stderr, not bind_ok)
+                envfile = (state / "user-units/yallmo-dev.env").read_text()
+                self.assertEqual('SSH_AUTH_SOCK="/run/ssh-agent.sock"' in envfile, bind_ok)
+                self.assertEqual((state / "home/.gitconfig").is_file(), bind_ok)
+                self.assertEqual((state / "run/ssh-agent.sock").exists(), bind_ok)
+                self.assertFalse((state / "git-signing.gitconfig").exists())
 
     def test_launch_resolves_sbxenv_relative_paths_before_sbt_forks(self):
         with tempfile.TemporaryDirectory() as temporary:

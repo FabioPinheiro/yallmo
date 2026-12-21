@@ -76,7 +76,8 @@ Batches are stamped purely from one accepted selection, without guessing earlier
 For remote-enabled agents:
 
 - Ordinary `bash` uses the selected SSH workspace; legacy history and disconnect use the configured local cwd.
-- `readFile`, `listFiles` and `repositoryChanges` **fail closed** when remote is selected, including if its transport is unavailable. V1 does not implement remote file or Git routing; these functions must never silently inspect the host project instead. Authorized Bash can perform remote file/Git commands explicitly.
+- `readFile`, `listFiles`, `repositoryChanges` and `gitCommit` **fail closed** when remote is selected, including if its transport is unavailable. V1 does not implement remote file or Git routing; these functions must never silently use the host project instead. Authorized Bash can perform remote file/Git commands explicitly.
+- `gitCommit` requires a grant on the authenticated account (`users.<username>.enableGitCommit`) and permission from the selected agent's capabilities. It follows captured local cwd, commits the current index with Git's configured signer, and never retries unsigned. This does not impose a signing policy on Bash.
 - Skills, conversation/storage/SDLC functions and Scalamode remain host-side. Selecting SSH does not relocate arbitrary JVM/Scala.js execution or harness storage.
 - At each execution entry (session or branch), a fresh system-prompt snapshot identifies local or remote routing and transport state. Snapshot/status reads never connect. Successful control results communicate changes during the run; ordinary Bash output has no status suffix.
 

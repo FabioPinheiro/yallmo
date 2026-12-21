@@ -41,9 +41,22 @@ policy permits. It does not copy private keys into the sandbox.
 
 The workload includes `socat` for SBX's socket relay. In a fresh sandbox shell,
 `ssh-add -l` should list the selected keys. For signed commits by default, enable
-[kit-git and select a public signing key](../kit-git/README.md#enable-on-the-host).
-This works in the shell, not `yallmo-dev.service`: its private namespace does not
-receive the socket or `SSH_AUTH_SOCK` yet.
+[kit-git](../kit-git/README.md#enable-on-the-host) and load its selected key into
+the Mac agent.
+
+When both kits are present and SBX supplies its agent socket at bootstrap,
+`yallmo-dev.service` also gets that socket and the pinned public signing defaults.
+If the socket cannot be mounted, Yallmo starts without those signing defaults;
+`gitCommit` never falls back to an unsigned commit. The service keeps its private home and `/run`; no host Git config or private key
+is mounted. The **unrestricted** grant also applies to the service and its child
+processes, not just `gitCommit`. Keep only intended keys in the forwarded agent.
+
+The checkout's `yallmo.yaml` grants `users.fabio.enableGitCommit` to Fabio only.
+The selected agent must also allow `gitCommit`. Remove the per-user grant to
+hide and deny the native function for that account; remove the SSH agent mixin
+and recreate SBX to revoke socket access for the service.
+When testing, use a throwaway repository as the local workspace, stage a file,
+call `gitCommit`, then run `git verify-commit HEAD` there.
 
 ## Normal use
 

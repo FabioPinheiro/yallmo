@@ -3,6 +3,7 @@ package fmgp.yallmo.orchestration
 import fmgp.yallmo.fs.FsRead
 import fmgp.yallmo.model.*
 import fmgp.yallmo.orchestration.config.{ConfiguredAgentSettings, ProviderId}
+import fmgp.yallmo.tool.{FunctionKey, ToolDefinition}
 import zio.*
 
 /** One immutable configured generation: program, effective policy/context and its bound implementations travel
@@ -27,6 +28,15 @@ final case class ResolvedAgent private[orchestration] (
     context = promptSnapshot.fold(context)(text => context.copy(systemPrompt = systemPrompt + "\n\n" + text)),
     functions = functions.map(transform)
   )
+
+  /** Narrow one caller's selection, removing the implementation as well as its advertised definition. */
+  def withoutFunction(key: FunctionKey): ResolvedAgent = {
+    val permitted = context.functions.filterNot(_.name == key)
+    copy(
+      context = context.copy(functions = permitted, tools = ToolDefinition.available(context.tools, permitted)),
+      functions = functions.filterNot(_.definition.name == key)
+    )
+  }
 
   def tools: Chunk[AgentTool[RunContext]] = AgentTool.group(context.tools, functions)
   def id: AgentId = program.id

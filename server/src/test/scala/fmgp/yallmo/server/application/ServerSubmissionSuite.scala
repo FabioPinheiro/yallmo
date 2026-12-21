@@ -114,6 +114,69 @@ final class ServerSubmissionSuite extends FunSuite {
     })
   }
 
+  test("model turns advertise and execute gitCommit only for the authenticated account with a grant") {
+    val git = RepositoryChangesToolDefinition
+    val grantedId = UserId("alice")
+    val deniedId = UserId("bob")
+    val configuration = config.copy(
+      agents =
+        Map(first -> definition.copy(capabilities = AgentCapabilities(functions = Some(Set(git.Inspect, git.Commit))))),
+      users = Map(
+        grantedId -> TestWebSession.users(grantedId).copy(enableGitCommit = true),
+        deniedId -> TestWebSession.users(deniedId).copy(admin = true)
+      )
+    )
+    val proposeCommit = Response.text(
+      """{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"model-commit","type":"function","function":{"name":"gitCommit","arguments":"{\"message\":\"Model commit\"}"}}]},"finish_reason":"tool_calls"}]}"""
+    )
+
+    run(ZIO.scoped {
+      for {
+        writes <- Ref.make(Chunk.empty[String])
+        requests <- Ref.make(Chunk.empty[String])
+        app <- application(
+          request =>
+            request.body.asString.flatMap { raw =>
+              val hasToolOutput = ujson.read(raw)("messages").arr.exists(_("role").str == "tool")
+              requests.update(_ :+ raw).as(if hasToolOutput then answer else proposeCommit)
+            },
+          configuration,
+          toolServices(Some(message => writes.update(_ :+ message).as(CommandOutput(0, false, "signed", false))))
+        )
+        rpc = new OrchestratorRpc(app)
+        denied <- rpc.openAuthenticatedConnection(deniedId)
+        granted <- rpc.openAuthenticatedConnection(grantedId)
+        _ <- ZIO.addFinalizer(rpc.disconnect(denied) *> rpc.disconnect(granted))
+        submit = (connection: OrchestratorRpc.Connection, user: UserId) => {
+          val params = TurnSubmit.Params(TurnSubmit.Target.New(), first, AgentTask("Commit"), UserId.chatAgent(user))
+          val init = JsonRpc.Request(Json.Str("init"), Initialize.method, Initialize.Params("test"))
+          val turn = JsonRpc.Request(Json.Str("turn"), TurnSubmit.method, params)
+          rpc.handle(init.toJson, connection) *> rpc.handle(turn.toJson, connection).map { reply =>
+            decode[JsonRpc.Success[TurnOutcome]](reply.get).result
+          }
+        }
+        deniedTurn <- submit(denied, deniedId)
+        deniedRequests <- requests.getAndSet(Chunk.empty)
+        deniedWrites <- writes.get
+        grantedTurn <- submit(granted, grantedId)
+        grantedRequests <- requests.get
+        grantedWrites <- writes.get
+      } yield {
+        def advertised(raw: String): Set[String] =
+          ujson.read(raw).obj.get("tools").fold(Set.empty[String])(_.arr.map(_("function")("name").str).toSet)
+
+        assert(deniedTurn.isInstanceOf[TurnOutcome.Failed])
+        assertEquals(deniedRequests.size, 1)
+        assertEquals(advertised(deniedRequests.head), Set(git.Inspect.value))
+        assertEquals(deniedWrites, Chunk.empty)
+        assert(grantedTurn.isInstanceOf[TurnOutcome.Succeeded])
+        assertEquals(grantedRequests.size, 2)
+        assertEquals(advertised(grantedRequests.head), Set(git.Inspect.value, git.Commit.value))
+        assertEquals(grantedWrites, Chunk("Model commit"))
+      }
+    })
+  }
+
   test("tools.list includes agent-local wired functions absent from the shared application catalog") {
     run(ZIO.scoped {
       for {
@@ -2770,14 +2833,15 @@ final class ServerSubmissionSuite extends FunSuite {
 
   private def application(
       respond: Request => Task[Response],
-      configuration: Config = config
+      configuration: Config = config,
+      toolEnvironment: ULayer[ServerApplication.ToolEnvironment] = tools
   ): ZIO[Scope, Throwable, ServerExecutionService] =
     for {
       root <- temporaryRoot
       path <- ZIO.attemptBlocking(Files.writeString(root.resolve("config.json"), configuration.toJson))
       app <- ServerApplication
         .open(root, path, Some(root))
-        .provideSomeLayer[Scope](ZLayer.succeed(fakeClient(respond)) ++ tools)
+        .provideSomeLayer[Scope](ZLayer.succeed(fakeClient(respond)) ++ toolEnvironment)
     } yield app
 
   private def temporaryRoot: ZIO[Scope, Throwable, Path] =
@@ -2789,7 +2853,9 @@ final class ServerSubmissionSuite extends FunSuite {
       }.orDie
     }
 
-  private val tools: ULayer[ServerApplication.ToolEnvironment] = {
+  private val tools: ULayer[ServerApplication.ToolEnvironment] = toolServices(None)
+
+  private def toolServices(commit: Option[String => UIO[CommandOutput]]): ULayer[ServerApplication.ToolEnvironment] = {
     def unexpected[A]: UIO[A] = ZIO.dieMessage("Unexpected tool execution")
 
     val bash = new BashExecutor {
@@ -2798,11 +2864,12 @@ final class ServerSubmissionSuite extends FunSuite {
         unexpected
     }
     val git = new GitClient {
-      def isAvailable: UIO[Boolean] = ZIO.succeed(false)
-      def isWorkTree(workspace: Path): UIO[Boolean] = unexpected
+      def isAvailable: UIO[Boolean] = ZIO.succeed(commit.nonEmpty)
+      def isWorkTree(workspace: Path): UIO[Boolean] = if commit.nonEmpty then ZIO.succeed(true) else unexpected
       def status(workspace: Path): IO[GitError, CommandOutput] = unexpected
-      def unstagedDiff(workspace: Path): IO[GitError, CommandOutput] = unexpected
-      def stagedDiff(workspace: Path): IO[GitError, CommandOutput] = unexpected
+      def unstagedDiff(workspace: Path, path: Option[GitDiffPath]): IO[GitError, CommandOutput] = unexpected
+      def stagedDiff(workspace: Path, path: Option[GitDiffPath]): IO[GitError, CommandOutput] = unexpected
+      def commitSigned(workspace: Path, message: String) = commit.fold(unexpected[CommandOutput])(_(message))
     }
     val scala = new ScalaExecutor {
       def isAvailable: UIO[Boolean] = ZIO.succeed(false)

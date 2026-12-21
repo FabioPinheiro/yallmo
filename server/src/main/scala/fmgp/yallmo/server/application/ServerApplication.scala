@@ -327,7 +327,9 @@ object ServerApplication {
       providers <- ProviderCatalog.make(configPath)
     } yield (application, providers)
 
-  /** Bind startup services and selection-specific read tools once per cached agent generation. */
+  /** Bind startup services and selection-specific read tools once per cached agent generation. Standalone composition
+    * includes the signed commit candidate; ServerExecutionService narrows it per authenticated caller.
+    */
   def workspace(
       configuration: ConfigService,
       registeredAgents: Chunk[Agent[Any]],
@@ -335,7 +337,8 @@ object ServerApplication {
       workspace: Path,
       services: ULayer[ApplicationTools.Environment] = ApplicationTools.live,
       sharedSdlc: Option[SdlcService] = None,
-      manualJs: ScalaJsRuntime = ScalaJsRuntime.disabled
+      manualJs: ScalaJsRuntime = ScalaJsRuntime.disabled,
+      includeGitCommit: Boolean = false
   ): ZIO[Scope & Client, YallmoError, ServerApplication] =
     ZIO.uninterruptibleMask { restore =>
       for {
@@ -352,7 +355,15 @@ object ServerApplication {
             utpc <- UTPCTool.load(storageRoot, new UTPCHttpProviderImp(client))
             workspaces <- WorkspaceBindings.make(snapshot.remotes, workspace.toAbsolutePath.normalize.toString)
             startup <- ApplicationTools
-              .evaluate(workspace, storageRoot, sharedSdlc, skills, utpc, hasRemotes = snapshot.remotes.nonEmpty)
+              .evaluate(
+                workspace,
+                storageRoot,
+                sharedSdlc,
+                skills,
+                utpc,
+                hasRemotes = snapshot.remotes.nonEmpty,
+                includeGitCommit = includeGitCommit
+              )
               .provideEnvironment(environment)
             tools: Chunk[AgentFunction[RunContext]] = startup.functions.map { tool =>
               tool match {
@@ -467,7 +478,8 @@ object ServerApplication {
           selectedWorkspace,
           ZLayer.succeedEnvironment(environment),
           sharedSdlc,
-          manualJs
+          manualJs,
+          includeGitCommit = true
         )
         .mapError(error =>
           new IllegalStateException(

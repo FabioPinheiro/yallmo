@@ -838,8 +838,9 @@ final class ConversationWorkspacesSuite extends FunSuite {
       def isAvailable = ZIO.succeed(true)
       def isWorkTree(workspace: Path) = ZIO.succeed(true)
       def status(workspace: Path) = ZIO.dieMessage("Must not run Git")
-      def unstagedDiff(workspace: Path) = ZIO.dieMessage("Must not run Git")
-      def stagedDiff(workspace: Path) = ZIO.dieMessage("Must not run Git")
+      def unstagedDiff(workspace: Path, path: Option[GitDiffPath]) = ZIO.dieMessage("Must not run Git")
+      def stagedDiff(workspace: Path, path: Option[GitDiffPath]) = ZIO.dieMessage("Must not run Git")
+      def commitSigned(workspace: Path, message: String) = ZIO.dieMessage("Unexpected Git commit")
     }
     val scala = new ScalaExecutor {
       def isAvailable = ZIO.succeed(false)

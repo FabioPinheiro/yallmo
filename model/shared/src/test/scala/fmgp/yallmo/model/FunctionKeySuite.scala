@@ -22,6 +22,7 @@ final class FunctionKeySuite extends FunSuite {
     FilesystemToolDefinition.ListFiles -> "listFiles",
     BashToolDefinition.Execute -> "bash",
     RepositoryChangesToolDefinition.Inspect -> "repositoryChanges",
+    RepositoryChangesToolDefinition.Commit -> "gitCommit",
     FunctionKey.scalamode -> "scalamode",
     SdlcToolDefinition.SetTasks -> "sdlc_set",
     SdlcToolDefinition.ReadTask -> "sdlc_read_task",
@@ -34,7 +35,7 @@ final class FunctionKeySuite extends FunSuite {
   )
 
   test("built-in keys are unique and retain their wire values") {
-    assertEquals(builtins.map(_._1).distinct.size, 13)
+    assertEquals(builtins.map(_._1).distinct.size, builtins.size)
     builtins.foreach { (key, wire) =>
       assertEquals(key.value, wire)
       assertEquals(key.toJson, s"\"$wire\"")

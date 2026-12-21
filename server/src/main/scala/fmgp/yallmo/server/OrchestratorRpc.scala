@@ -43,9 +43,13 @@ private[server] final class OrchestratorRpc(
 
   private val webUsers = users.getOrElse(configured.application.webUsers)
 
-  // Claimed initialize identities (including trusted in-process callers) never confer administrator authority.
-  private def administrator(connection: Connection): Boolean =
-    connection.principal.flatMap(webUsers.get).exists(_.admin)
+  // Claimed initialize identities (including trusted in-process callers) never confer account authority.
+  private def authenticatedAccount(connection: Connection): Option[User] = connection.principal.flatMap(webUsers.get)
+
+  private def administrator(connection: Connection): Boolean = authenticatedAccount(connection).exists(_.admin)
+
+  private def allowGitCommit(connection: Connection): Boolean =
+    authenticatedAccount(connection).exists(_.enableGitCommit)
 
   private def restartAvailable(connection: Connection): Boolean = restart.nonEmpty && administrator(connection)
 
@@ -409,7 +413,7 @@ private[server] final class OrchestratorRpc(
           case ToolsList.method =>
             for {
               request <- decode[ToolsList.Params](params)
-              selection <- configured.application.resolve(request.agentId).mapError {
+              selection <- configured.resolveForCaller(request.agentId, allowGitCommit(connection)).mapError {
                 case _: YallmoError.UnknownAgent =>
                   JsonRpc.Error(ErrorCode.NotFound, "No configured tool context for this agent")
                 case _ => JsonRpc.Error(ErrorCode.Rejected, "Agent tool context unavailable")
@@ -458,7 +462,8 @@ private[server] final class OrchestratorRpc(
                       request.expectedHead,
                       request.resetContinuation,
                       request.recoveryId.map(owner -> _),
-                      request.clientCapabilities
+                      request.clientCapabilities,
+                      allowGitCommit = allowGitCommit(connection)
                     )
                   }
                 }
@@ -478,7 +483,8 @@ private[server] final class OrchestratorRpc(
                       request.mode,
                       request.expectedHead,
                       request.agentId,
-                      request.recoveryId.map(owner -> _)
+                      request.recoveryId.map(owner -> _),
+                      allowGitCommit = allowGitCommit(connection)
                     )
                   }
                 }
@@ -498,7 +504,13 @@ private[server] final class OrchestratorRpc(
                 request <- decode[BranchesSubmit.Params](params)
                 author <- acting(state, request.actingAgentId)
                 _ <- ZIO.fail(JsonRpc.Error.InvalidParams).when(request.task.prompt.trim.isEmpty)
-                outcome <- configured.submitBranch(author, request.parentId, request.agentId, request.task.prompt)
+                outcome <- configured.submitBranch(
+                  author,
+                  request.parentId,
+                  request.agentId,
+                  request.task.prompt,
+                  allowGitCommit = allowGitCommit(connection)
+                )
                 result <- encode(outcome)
               } yield result
             }
@@ -524,7 +536,13 @@ private[server] final class OrchestratorRpc(
             for {
               request <- decode[AgentsInvoke.Params](params)
               author <- acting(state, request.actingAgentId)
-              response <- configured.invoke(author, request.agentId, request.input, request.scalamodeExecution)
+              response <- configured.invoke(
+                author,
+                request.agentId,
+                request.input,
+                request.scalamodeExecution,
+                allowGitCommit = allowGitCommit(connection)
+              )
               result <- encode(response)
             } yield result
           case ProvidersList.method =>

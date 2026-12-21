@@ -17,8 +17,8 @@ private[server] final class WebAuth(users: Map[UserId, User], lifetime: Duration
 
   private val random = new SecureRandom()
   private val passwordHashes = users.collect {
-    case (id, User(userId, hash, _, _)) if id == userId =>
-      val parts = hash.split("\\$")
+    case (id, user) if id == user.id =>
+      val parts = user.secretHash.split("\\$")
       val salt = if parts(2) == "yallmo" then parts(2).getBytes(UTF_8) else HexFormat.of().parseHex(parts(2))
       UserId.value(id) -> PasswordHash(salt, HexFormat.of().parseHex(parts(3)))
   }

@@ -119,6 +119,21 @@ final class ConfigFileSuite extends FunSuite {
     assert(ConfigDocument.parse(Path.of("admin-users.yaml"), yaml.replace("admin: true", "admin: 42")).isLeft)
   }
 
+  test("signed commits require a per-user grant, independent of admin and legacy top-level settings") {
+    val path = Path.of("git-users.yaml")
+    val hash = "pbkdf2-sha256$600000$yallmo$" + "0" * 64
+    val yaml =
+      s"users: { Alice: { secretHash: '$hash', enableGitCommit: true }, Bob: { secretHash: '$hash', admin: true } }"
+    val loaded = ConfigDocument.parse(path, yaml).toOption.get.config
+    assert(loaded.users(UserId("Alice")).enableGitCommit)
+    assert(!loaded.users(UserId("Alice")).admin)
+    assert(!loaded.users(UserId("Bob")).enableGitCommit)
+    assertEquals(loaded.toJson.fromJson[Config], Right(loaded))
+    assert(ConfigDocument.parse(path, yaml.replace("enableGitCommit: true", "enableGitCommit: 42")).isLeft)
+    val legacy = ConfigDocument.parse(path, s"enableGitCommit: true\nusers: { Alice: { secretHash: '$hash' } }")
+    assertEquals(legacy.map(_.config.users(UserId("Alice")).enableGitCommit), Right(false))
+  }
+
   test("per-user defaultAgentId round-trips JSON/YAML and must name a configured chat recipient") {
     val hash = "pbkdf2-sha256$600000$yallmo$a55328c40930bb6b784148df64e01cbcfdf4ed8c893457a61b574322eb854b97"
     val user = User(UserId("fabio"), hash, Some(AgentId("sol")))

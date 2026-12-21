@@ -9,11 +9,11 @@
 - `ToolWiringResolver` validates and filters the base generation before calling wiring once. It structurally validates
   the final output without filtering it and uses `AgentCapabilities.validateIds` to check explicit policies against
   base/final available IDs without constructing a discarded restricted context. Complete
-  executable generations remain cached. Configured/Folder wrappers forward the method; Coach calls its delegate
-  before adding its private notebook. Trusted wiring owns additions; lower-level request guards remain separate.
-- Startup application validation delegates to `AgentCatalog.validateCapabilities`, which owns shared/private
-  declaration availability and checks all configured agents without initializing them. It uses canonical Coach
-  declarations only for Coach; later-stage support does not bypass the eager check. Lower-level configured turns require
+  executable generations remain cached. Configured/Folder wrappers forward the method. Trusted wiring owns
+  additions; lower-level request guards remain separate.
+- Startup application validation delegates to `AgentCatalog.validateCapabilities`, which checks all configured
+  agents against startup declarations without initializing them. Later-stage wiring does not bypass the eager
+  check. Lower-level configured turns require
   supplied membership metadata and do not execute wiring per turn. Trusted closures are not an authority sandbox.
 - Canonical pure `ScalaExecutor`, defaults and compiler pin belong to shared model. Shared
   `ScalamodeToolDefinition`, `ScalamodeTool`, `ScalamodeService`, `ScalaCodeExecutorServices` capability/extension and
@@ -82,7 +82,7 @@ Final post-format validation passed in `/tmp/scalamode-removal-final.log`:
   `coreJVM / Test / envVars += ("YALLMO_TEST_SCALA_CLI" -> "/usr/local/bin/scala-cli")`. All **61 passed**, zero skips.
   The service suite retains 25 actual compiler-negative probes, replacing the deleted-factory probe with `System.getenv`.
   The test opt-in was removed afterward; `show core / Test / envVars` printed `Map()`.
-- Wiring/policy/Coach/catalog regressions: **62 passed** (11/18/7/26).
+- Tool wiring, policy and catalog regression batch: **62 passed**.
 - Server: ApplicationTools **12**, ConfiguredProgram **4**, ServerComposition **17**, ServerApplication **17**,
   OrchestratorWebHost **6**: **56 passed**, zero skips. These include real UI WebSocket/host checks, not a replacement
   filesystem-mode application test; native-root composition uses mocked providers/executor.
@@ -95,12 +95,6 @@ Final post-format validation passed in `/tmp/scalamode-removal-final.log`:
   old mode JSON remains only in rejection regressions, with migration/history mentions in docs. `git diff --check`
   passed and `git diff --cached --name-only` was empty. Thirty unrelated pre-existing uncommitted files were
   hash-checked against the starting snapshot and remained byte-identical, including ToolWiring and AgentTools UI work.
-
-The actual final sequence was one semicolon-separated sbt invocation:
-
-```sh
-sbt 'scalamode/testOnly fmgp.yallmo.tool.scalamode.ScalaToolSuite fmgp.yallmo.tool.scalamode.runtime.ScalaToolRuntimeSuite; set coreJVM / Test / envVars += ("YALLMO_TEST_SCALA_CLI" -> "/usr/local/bin/scala-cli"); core/testOnly fmgp.yallmo.tool.scalamode.execution.ScalaCodeExecutorSuite fmgp.yallmo.tool.scalamode.ScalamodeServiceSuite fmgp.yallmo.orchestration.ToolFunctionsSuite; set coreJVM / Test / envVars -= "YALLMO_TEST_SCALA_CLI"; show core / Test / envVars; core/testOnly fmgp.yallmo.orchestration.ToolWiringSuite fmgp.yallmo.orchestration.AgentCapabilitiesSuite fmgp.yallmo.agents.CoachAgentSuite fmgp.yallmo.orchestration.AgentCatalogSuite; server/testOnly fmgp.yallmo.server.application.ApplicationToolsSuite fmgp.yallmo.server.application.ConfiguredProgramSuite fmgp.yallmo.server.application.ServerCompositionSuite fmgp.yallmo.server.application.ServerApplicationSuite fmgp.yallmo.server.website.OrchestratorWebHostSuite; webHarness/testOnly fmgp.yallmo.webharness.ScalamodeModelSuite; modelJS/compile; show modelJS/Compile/products; scalamodeJS/compile; show scalamodeJS/Compile/products; coreJS/compile; show coreJS/Compile/products; webHarness/compile; show webHarness/Compile/products'
-```
 
 Earlier cleanup runs: `/tmp/scalamode-removal-unit.log` passed 13 API, 51 core plus **10 explicit integration skips**,
 33 focused server and 14 web tests, plus JS compile. Its `MainServerSuite` selector matched no suite; the final run
@@ -156,7 +150,7 @@ These counts describe previously reviewed uncommitted work, not a requirement to
 Old filesystem-mode instructions and command transcripts have been retired; current commands are in the cleanup
 validation section and [Scala tool documentation](tools/TOOL-SCALA-SCRIPT.md#validation).
 
-- Wiring foundation: 62 core tests (ToolWiring 11, AgentCapabilities 18, Coach 7, Catalog 26), 34 focused server tests,
+- Wiring foundation: 62 core tests, 34 focused server tests,
   model/core JS compilation; independent review passed. Ordered stages, filtering and cached generations established.
 - Initial source-based service slice: 82 Scalamode tests with real pinned/offline compiler and RPC. A review fix split
   compiler/runtime setup-diagnostic filtering from successful stdout, preserving literal source-looking file text;
@@ -247,7 +241,7 @@ Only an existing default Scalamode function is replaced; missing Scalamode, tool
 service bindings are preserved. There is no separate hello tool/function key and no implicit service-descriptor merge.
 `withService(service, executor)` centralizes exact schema/implementation replacement and executor capture.
 
-AgentCatalog passes its executor to configured ChatGPT adapters (including Coach delegates). ServerApplication.workspace
+AgentCatalog passes its executor to configured ChatGPT adapters. ServerApplication.workspace
 passes the original configured executor through to the catalog, rather than silently replacing injected executors.
 Standalone construction uses `ScalaCodeExecutors.make()`, a resource-free description with no eager compilation.
 Resolution filtering remains only before wiring. Existing resolved generations require an application restart to

@@ -3,14 +3,7 @@ package fmgp.yallmo.server.application
 import fmgp.yallmo.model.*
 import fmgp.yallmo.tool.scalamode.execution.ScalaExecutor
 import fmgp.yallmo.orchestration.*
-import fmgp.yallmo.orchestration.config.{
-  AgentCapabilities,
-  AgentConfig,
-  Config,
-  FileSystemConfig,
-  ProviderConfig,
-  ProviderId
-}
+import fmgp.yallmo.orchestration.config.{AgentCapabilities, AgentConfig, Config, ProviderConfig, ProviderId}
 import fmgp.yallmo.server.*
 import fmgp.yallmo.server.jsonrpc.JsonRpc
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
@@ -173,55 +166,6 @@ final class ServerSubmissionSuite extends FunSuite {
         assertEquals(grantedRequests.size, 2)
         assertEquals(advertised(grantedRequests.head), Set(git.Inspect.value, git.Commit.value))
         assertEquals(grantedWrites, Chunk("Model commit"))
-      }
-    })
-  }
-
-  test("tools.list includes agent-local wired functions absent from the shared application catalog") {
-    run(ZIO.scoped {
-      for {
-        root <- temporaryRoot
-        coach = definition.copy(
-          agentType = "CoachAgent",
-          filesystem = Some(FileSystemConfig(root.toString)),
-          capabilities = AgentCapabilities()
-        )
-        app <- application(
-          _ => ZIO.dieMessage("Inspection must not call a provider"),
-          config.copy(agents = Map(first -> coach))
-        )
-        rpc = new OrchestratorRpc(app)
-        connection <- rpc.openConnection
-        _ <- ZIO.addFinalizer(rpc.disconnect(connection))
-        _ <- rpc.handle(
-          JsonRpc.Request(Json.Str("init"), Initialize.method, Initialize.Params("viewer")).toJson,
-          connection
-        )
-        replies <- ZIO.foreach(1 to 2)(_ =>
-          rpc.handle(JsonRpc.Request(Json.Str("tools"), ToolsList.method, ToolsList.Params(first)).toJson, connection)
-        )
-        selected <- app.application.resolve(first)
-        cached <- app.application.resolve(first)
-        files <- ZIO
-          .attemptBlocking(Files.list(root))
-          .flatMap(stream =>
-            ZIO.attemptBlocking {
-              try stream.count()
-              finally stream.close()
-            }
-          )
-      } yield {
-        assert(
-          !app.application.context(None).functions.exists(f => CoachToolDefinition.functions.exists(_.name == f.name))
-        )
-        replies.foreach { reply =>
-          val tools = decode[JsonRpc.Success[ToolsList.Result]](reply.get).result
-          assertEquals(tools, ToolsList.from(selected.context.tools))
-          assertEquals(tools.map(_.name), Chunk(CoachToolDefinition.name))
-          assertEquals(tools.flatMap(_.functions).toSet, CoachToolDefinition.functions)
-        }
-        assert(selected eq cached)
-        assertEquals(files, 0L)
       }
     })
   }

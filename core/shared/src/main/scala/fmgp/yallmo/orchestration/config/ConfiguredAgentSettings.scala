@@ -20,14 +20,12 @@ object ConfiguredAgentSettings {
       parallelToolCalls: Boolean = false
   ) derives JsonCodec
 
-  /** Uses explicit settings first, with caller-supplied prompt/model fallbacks only when absent. Without a fallback,
-    * the corresponding setting is required. Explicit blank or malformed models never silently select a default. Errors
-    * never contain setting values.
+  /** Requires an explicit model and uses the caller-supplied prompt only when no prompt is configured. Errors never
+    * contain setting values.
     */
   def decode(
       definition: AgentConfig,
-      defaultSystemPrompt: Option[String] = None,
-      defaultModel: Option[String] = None
+      defaultSystemPrompt: Option[String] = None
   ): Either[YallmoError, ConfiguredAgentSettings] =
     for {
       _ <- Either.cond(
@@ -45,15 +43,11 @@ object ConfiguredAgentSettings {
             "Agent settings require valid model/systemPrompt/thinkingLevel/parallelToolCalls fields"
           )
         )
-      model <- fields.model
-        .orElse(defaultModel)
-        .toRight(
-          YallmoError.InvalidConfig("Agent config.model is required when the provider has no default model")
-        )
+      model <- fields.model.toRight(YallmoError.InvalidConfig("Agent config.model is required"))
       _ <- Either.cond(
         model.trim.nonEmpty,
         (),
-        YallmoError.InvalidConfig("Agent config.model or provider default model must not be blank")
+        YallmoError.InvalidConfig("Agent config.model must not be blank")
       )
       prompt <- fields.systemPrompt
         .orElse(defaultSystemPrompt)

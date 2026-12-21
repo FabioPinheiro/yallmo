@@ -114,7 +114,7 @@ Fresh post-format fixture validation for this rollback passed **974 tests**, non
 | --- | ---: |
 | Model JVM: UsageSummary, Message, Session, RunContext, AgentTurn | 62 |
 | Same model suites on JS | 62 |
-| Focused core JVM provider/inference/storage/replay/managed-history/orchestrator/invocation/Coach paths | 587 |
+| Focused core JVM inference, storage and orchestration paths | 587 |
 | Focused shared core JS storage/invocation/native/identity/System One history paths | 86 |
 | Protocol JVM / JS | 50 / 50 |
 | Server RPC | 20 |

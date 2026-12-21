@@ -184,7 +184,7 @@ final class AgentsInvokeSuite extends FunSuite {
         val line = logs.get(0)
         assert(line.contains("level=ERROR"))
         assert(line.contains("Unable to load agent 'assistant'"))
-        assert(line.contains("Agent config.model is required when the provider has no default model"))
+        assert(line.contains("Agent config.model is required"))
         assert(!line.contains("PRIVATE_PROMPT"))
         assert(!reply.contains("config.model"))
         assertEquals(stored, Chunk.empty)

@@ -15,7 +15,6 @@ object ToolKey {
   val RepositoryChanges: ToolKey = "repositoryChanges"
   val Scalamode: ToolKey = "scalamode"
   val Sdlc: ToolKey = "sdlc"
-  val Coach: ToolKey = "coach"
   val Skills: ToolKey = "skills"
 
   def from(value: String): Either[String, ToolKey] =

@@ -98,7 +98,6 @@ For the agent-tool flow and tool/dependency table, see [Agent tool wiring](SERVI
 | `scalamode` | Code-only restricted executor. ChatGPT defaults bind hello plus rooted filesystem reads/mutations when both native read/list functions are permitted; private roots override workspace. The executor owns an invocation-scoped loopback listener. Custom bindings and partial grants are preserved. |
 | `readSkill` (`skills` group) | Immutable selected-agent authorized in-memory skills; no filesystem access. Resolver binds after policy/wiring; runner rechecks each call. |
 | SDLC tools | One shared yallmo-storage `SdlcService`, never an agent/workspace planning store |
-| Coach private tools | Bound only to that Coach's notebook/filesystem; matching private keys replace shared keys for that selection |
 
 The same selected definitions and implementations travel together in `ResolvedAgent`. Availability is discovery, not
 permission: a configured allowlist cannot install an unavailable tool. Startup snapshots skills from `<storage>/skills` into the application-owned `SkillService`; authorized, model-visible skill names and descriptions are advertised without instruction bodies or sections. `readSkill` is installed when a model-visible catalog is available and the Skills group is enabled in application composition. The complete catalog, including hidden entries, remains available for configuration validation. Selected-agent tool/function restrictions and wiring removal hide catalog plus activation guidance instead of forcing the reader into denied tool lists. Empty/all-hidden catalogs produce neither advertisement nor guidance. Hiding via `disableModelInvocation` is not an authorization rule.
@@ -107,8 +106,7 @@ The input is `{"name": string, "section"?: string}` with required nonblank name,
 
 `AgentTurnRequest.skills` carries host-only catalog data, never whole-Skill provider serialization. Canonical `input` remains catalog-free; final OAI/Codex mappers use `modelInput`, which projects only visible metadata plus activation guidance after all request policy narrowing and only while the reader definition survives. Decision-agent prompts use the same metadata/guidance gating. Custom adapters must consume this final projection. Existing transcript text is not sanitized or rewritten. Retriever and context-extension catalogs have been removed.
 Folder programs always disable tools, including direct invocation, and validate non-blank text-only output without native
-model settings. Coach's built-in restriction intersects configured restrictions; direct adapter requests retain policy
-checks through `ConfiguredAgent`.
+model settings. Direct adapter requests retain policy checks through `ConfiguredAgent`.
 
 ## Execution and persistence
 

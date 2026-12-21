@@ -173,16 +173,12 @@ storage do not expose these tools. See [SDLC tools](../plan-tool/README.md).
 
 ### Per-agent filesystem configuration
 
-`AgentConfig` accepts an optional typed `filesystem` field. Native agents can use it to bind a private workspace;
-`CoachAgent` requires it for career evidence and its local application notebook. For example:
+`AgentConfig` accepts an optional typed `filesystem` field. Native agents can use it to bind a private workspace.
+For example, add this fragment to an existing native agent definition:
 
 ```yaml
-agents:
-  coach:
-    agentType: CoachAgent
-    providerIds: [local]
-    filesystem:
-      root: /trusted/agents/coach
+filesystem:
+  root: /trusted/agents/reviewer
 ```
 
 Roots must be non-blank. Absolute paths are recommended; relative paths use the process working directory, matching

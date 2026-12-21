@@ -282,8 +282,14 @@ final class AgentCapabilitiesSuite extends FunSuite {
     assertEquals(inherited.model, "m")
     assertEquals(inherited.systemPrompt, "Application prompt")
     assert(ConfiguredAgentSettings.decode(absentPrompt, Some(" ")).isLeft)
-    for json <- List("{}", """{"model":" " ,"systemPrompt":"explicit"}""", """{"model":"m","systemPrompt":" "}""") do
-      assert(ConfiguredAgentSettings.decode(definition(json)).isLeft)
+    for json <- List(
+        "{}",
+        """{"model":" "}""",
+        """{"model":null}""",
+        """{"model":42}""",
+        """{"model":"m","systemPrompt":" "}"""
+      )
+    do assert(ConfiguredAgentSettings.decode(definition(json), Some("Application prompt")).isLeft)
     assert(
       ConfiguredAgentSettings.decode(definition("""{"model":"m","systemPrompt":" "}"""), Some("Fallback")).isLeft
     )
@@ -302,24 +308,6 @@ final class AgentCapabilitiesSuite extends FunSuite {
       .toOption
       .get
     assert(!bad.getMessage.contains("SECRET_BAD_VALUE"))
-  }
-
-  test("settings inherit a supplied provider model only when the agent model is absent") {
-    def definition(json: String) = AgentConfig("CoachAgent", config = json.fromJson[zio.json.ast.Json.Obj].toOption.get)
-    val inherited = ConfiguredAgentSettings
-      .decode(definition("{}"), Some("Coach prompt"), Some(" provider-model "))
-      .toOption
-      .get
-    assertEquals(inherited.model, "provider-model")
-    val explicit = ConfiguredAgentSettings
-      .decode(definition("""{"model":" agent-model "}"""), Some("Coach prompt"), Some("provider-model"))
-      .toOption
-      .get
-    assertEquals(explicit.model, "agent-model")
-    assert(ConfiguredAgentSettings.decode(definition("{}"), Some("Coach prompt")).isLeft)
-    assert(ConfiguredAgentSettings.decode(definition("{}"), Some("Coach prompt"), Some(" ")).isLeft)
-    for json <- List("""{"model":" "}""", """{"model":null}""", """{"model":42}""") do
-      assert(ConfiguredAgentSettings.decode(definition(json), Some("Coach prompt"), Some("provider-model")).isLeft)
   }
 
   test("binding intersects policies without widening or hiding unknown configured IDs") {
@@ -364,54 +352,6 @@ final class AgentCapabilitiesSuite extends FunSuite {
     val allowed = run(adapter.turn(request))
     assertEquals(allowed.output, Chunk(call))
     assert(run(adapter.turn(request.copy(tools = Chunk.empty)).either).isLeft)
-  }
-
-  test("configured Coach direct requests require group metadata without rerunning private wiring") {
-    val root = java.nio.file.Files.createTempDirectory("configured-coach-wiring-")
-    try {
-      run {
-        for {
-          seen <- Ref.make(Vector.empty[Chunk[FunctionToolDefinition]])
-          delegate = new Agent[Any] {
-            val id = AgentCapabilitiesSuite.this.id
-            def turn(request: AgentTurnRequest): IO[YallmoError, AgentTurnResponse] =
-              seen
-                .update(_ :+ request.tools)
-                .as(AgentTurnResponse(Chunk(MessagePayload.Assistant("done")), LlmStopReason.Stop))
-          }
-          fs <- fmgp.yallmo.fs.FileSystem.open(root.toString)
-          coach <- fmgp.yallmo.agents.CoachAgent.make(delegate, fs)
-          configured = ConfiguredAgent(coach, fmgp.yallmo.agents.CoachAgent.Capabilities)
-          wired <- ToolWiringResolver.resolve(
-            id,
-            StaticContext[Any]("system"),
-            Chunk.empty,
-            configured.toolWirings,
-            fmgp.yallmo.agents.CoachAgent.Capabilities,
-            Chunk.empty
-          )
-          prepared = request.copy(tools = wired.context.functions, toolGroups = wired.context.tools)
-          _ <- configured.turn(prepared)
-          _ <- configured.turn(prepared.copy(toolGroups = Chunk.empty))
-          requests <- seen.get
-        } yield {
-          assertEquals(requests, Vector(wired.context.functions, Chunk.empty))
-          assertEquals(wired.context.tools.map(_.name), Chunk(ToolKey.Coach))
-        }
-      }
-    } finally java.nio.file.Files.delete(root)
-  }
-
-  test("startup recognizes private declarations only for Coach without constructing adapters") {
-    import fmgp.yallmo.orchestration.config.Config as AppConfig
-    val policy = AgentCapabilities(tools = Some(Set(ToolKey.Coach)))
-    def validate(kind: String) =
-      AgentCatalog.validateCapabilities(
-        AppConfig(agents = Map(id -> AgentConfig(kind, capabilities = policy))),
-        available
-      )
-    assertEquals(validate("CoachAgent"), Right(()))
-    assert(validate("OAIAgent").isLeft)
   }
 
   test("atomic skills function permission is validated independently of disabled search availability") {

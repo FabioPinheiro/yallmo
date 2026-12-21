@@ -6,7 +6,6 @@
 - **StreamingTranscriberAgent** — Converts live audio into transcription events using a streaming-audio provider.
 - **OAIAgent** — Executes native model turns through an OpenAI-compatible provider, including supported audio inputs.
 - **ChatGPTAgent** — Executes native model turns through a shared ChatGPT subscription connection.
-- **CoachAgent** — Adds private career evidence and a local application notebook to a native model agent.
 - **HumanAgent** — Suspends a turn until a human supplies the reply through the REPL terminal.
 - **NativeFunctionAgent** — Adapts native text/function-call responses into runner decisions; an orchestration component, not a YAML agent type.
 - **LlmDecisionAgent** — Uses a decision codec to turn an LLM text response into a runner decision; not a YAML agent type.
@@ -57,14 +56,6 @@ private and unredacted, including sensitive provider continuations. HTTP headers
 suppression and best-effort capture remain in force. Failed/unmappable responses retain their raw capture; Codex also
 keeps bounded/redacted failure evidence.
 
-## CoachAgent
-
-- Implemented in `core/jvm/src/main/scala/fmgp/yallmo/agents/CoachAgent.scala`; requires a root and one OAI/ChatGPT provider.
-- Binds local application-notebook functions and a native delegate at initialization.
-- Reloads approved, size-limited career evidence on each turn and inserts it as untrusted context, not instructions.
-- Adds coaching instructions and restricts tools to the local notebook before calling the delegate.
-- Returns advice or notebook function calls; evidence is read-only and no external messages/applications are sent.
-
 ## HumanAgent
 
 - Implemented in `repl/src/main/scala/fmgp/yallmo/repl/HumanAgent.scala`; supplied by the REPL, not configured in YAML.
@@ -101,7 +92,7 @@ keeps bounded/redacted failure evidence.
 
 ## Configuration and shared execution
 
-- `AgentCatalog` recognizes the first five overview entries as `agentType` values; map keys name agent instances.
+- `AgentCatalog` recognizes the first four overview entries as `agentType` values; map keys name agent instances.
 - For example, `agents.Echo.agentType: EchoAgent` selects the echo program, not a provider or profile.
 - Native adapters currently select protocol integrations; their names do not make a persona/profile a different program.
 - `ProviderFreeAgentProgram` adapts Echo text replies into final decisions and denies direct tool invocations.

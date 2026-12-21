@@ -9,7 +9,7 @@ import zio.json.*
 final class ToolKeySuite extends FunSuite {
   test("tool identifiers have independent string codecs and support custom groups") {
     val keys =
-      Set(ToolKey.Filesystem, ToolKey.Bash, ToolKey.RepositoryChanges, ToolKey.Scalamode, ToolKey.Sdlc, ToolKey.Coach)
+      Set(ToolKey.Filesystem, ToolKey.Bash, ToolKey.RepositoryChanges, ToolKey.Scalamode, ToolKey.Sdlc, ToolKey.Skills)
     assertEquals(keys.size, 6)
     assertEquals(ToolKey.Sdlc.toJson, "\"sdlc\"")
     assertEquals(keys.toJson.fromJson[Set[ToolKey]], Right(keys))

@@ -55,7 +55,6 @@ The shared tool API lives in `fmgp.yallmo.tool`: built-in declarations, `Functio
 | `repositoryChanges` | `repositoryChanges`, `gitCommit` |
 | `scalamode` | `scalamode` |
 | `sdlc` | `sdlc_set`, `sdlc_read_task`, `sdlc_set_intents`, `sdlc_read_intent`, `sdlc_list` |
-| `coach` | `coach_list_applications`, `coach_get_application`, `coach_save_application` |
 
 **Migration:** old per-operation `capabilities.tools` lists must move unchanged to `capabilities.functions` to preserve their exact restrictions. Alternatively, use `tools` with the group keys above to allow all available operations in a group. Existing `tools: []` still disables all functions. Persisted call names and provider-visible function names are unchanged. Unknown old keys in `tools` fail validation; there is no automatic broadening.
 
@@ -120,7 +119,7 @@ Private configuration file
        ordinary agent/provider lookups use focused accessors, not a retained whole Config
   -> Application constructs available base capability catalogs
   -> ServerApplication.make calls AgentCatalog.validateCapabilities
-       every configured agent's IDs; catalog-owned Coach declaration supplement
+       every configured agent's IDs against startup availability
        unknown IDs fail construction even for unselected agents
   -> AgentCatalog.resolve(agentId), when needed
        initialize/cache adapter and provider locally; attach configured restrictions
@@ -134,11 +133,11 @@ Private configuration file
 
 Loading/lookup does not perform inference or authenticate against an endpoint. Settings decoding and capability validation are also local operations. A registry uses an immutable configuration snapshot; editing the file does not change already-created adapters or policies automatically.
 
-There are two capability-validation timings. `ServerApplication.make` asks `AgentCatalog.validateCapabilities` to check **every configured agent** before catalog construction and orchestration storage opening. The catalog owns the Coach-only supplement from canonical tool declarations, so explicit Coach-local IDs pass without initializing private tools or roots. Unknown IDs on unselected agents still fail construction. This declaration-only operation accepts an explicit candidate snapshot and reuses `AgentCapabilities.validateIds`; it does not read a configuration service implicitly. `ConfigFile.validate` alone cannot check tool/skill IDs because the file does not define those catalogs. The connected REPL does not compose tools.
+There are two capability-validation timings. `ServerApplication.make` asks `AgentCatalog.validateCapabilities` to check **every configured agent** before catalog construction and orchestration storage opening. It checks the available startup declarations without initializing agents or opening their roots. Unknown IDs on unselected agents still fail construction. This declaration-only operation accepts an explicit candidate snapshot and reuses `AgentCapabilities.validateIds`; it does not read a configuration service implicitly. `ConfigFile.validate` alone cannot check tool/skill IDs because the file does not define those catalogs. The connected REPL does not compose tools.
 
-`Agent.toolWirings(tools: Seq[AgentTool[RunContext]]): IO[YallmoError, Seq[AgentTool[RunContext]]]` preserves its input by default. `ToolWiring` is an ordinary function alias with the same input/output types, used for utility factories. Wiring runs once per cached resolved generation, not per turn. Configured and filesystem-binding wrappers forward the method; Coach composes its delegate's method before adding its notebook. Resolution filters ordinary capabilities only before wiring and validates final output; the protected readSkill/searchSkills pair is rechecked and content-narrowed both before and after wiring. Trusted wiring owns added capabilities and internal composition; existing lower-level request guards remain separate.
+`Agent.toolWirings(tools: Seq[AgentTool[RunContext]]): IO[YallmoError, Seq[AgentTool[RunContext]]]` preserves its input by default. `ToolWiring` is an ordinary function alias with the same input/output types, used for utility factories. Wiring runs once per cached resolved generation, not per turn. Configured and filesystem-binding wrappers forward the method. Resolution filters ordinary capabilities only before wiring and validates final output; the protected readSkill/searchSkills pair is rechecked and content-narrowed both before and after wiring. Trusted wiring owns added capabilities and internal composition; existing lower-level request guards remain separate.
 
-Separately, `AgentCatalog.resolve` validates selected-agent policies against the **accumulated available IDs**, including those introduced by later wiring stages. The resolver therefore supports later-stage IDs, but eager validation remains an integration constraint: future consumers introducing explicit local IDs beyond Coach must also account for the catalog's declaration-only startup validation. Startup metadata is not added to the resolver's actual base/final catalogs. The eager check is not removed or deferred.
+Separately, `AgentCatalog.resolve` validates selected-agent policies against the **accumulated available IDs**, including those introduced by later wiring stages. The resolver recognizes later-stage IDs, but a server configuration can name only IDs available at startup. Startup metadata is not added to the resolver's actual base/final catalogs. The eager check is not removed or deferred.
 
 `validateIds` rejects unknown IDs with `InvalidConfig`, naming the agent, capability field and unknown IDs, without filtering or constructing a restricted context. `resolve` reuses that validation before restricting contexts for its other callers. The input catalog is filtered before wiring; its output is structurally validated without further filtering. A separate available-ID catalog remembers base and final output IDs, avoiding confusion between denied and nonexistent capabilities. Internal intermediate outputs are not observed. An implementation unavailable in both the base and final output cannot be enabled by naming it in an allowlist.
 
@@ -195,8 +194,8 @@ filtering. Private roots override workspace for both reads and writes; read-only
 **Supplying rooted `FsWrite` intentionally grants mutations in the read/list-qualified default service.** Trusted wiring
 owns this derived API; there is no separate write allowlist or post-wiring permission filter. Custom Scalamode bindings and partial
 native grants are preserved. The executor owns the filesystem invocation's scoped loopback listener. Explicit
-`withFilesystem` remains available for exact delegation of selected native functions through a caller-owned listener. Private Coach tools
-remain local to that Coach selection. Folder programs advertise/execute no tools, including direct invocation.
+`withFilesystem` remains available for exact delegation of selected native functions through a caller-owned listener.
+Folder programs advertise/execute no tools, including direct invocation.
 
 ## 5. Combining program and configured restrictions
 

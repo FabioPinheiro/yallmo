@@ -25,7 +25,6 @@ import fmgp.yallmo.orchestration.config.{
   Config,
   ConfigDocument,
   FileSystemConfig,
-  HasAgentCapabilities,
   OAuthCredentialsConfig,
   ProviderConfig,
   ProviderId
@@ -365,7 +364,6 @@ final class ServerCompositionSuite extends FunSuite {
               ExternalFunctionResult.ScalaMode(ScalaModeResult.Executed("2"))
             }
         }
-        coachId = AgentId("coach-private")
         fallback = AgentId("workspace")
         invalid = AgentId("invalid")
         runtime <- ServerApplication
@@ -376,8 +374,6 @@ final class ServerCompositionSuite extends FunSuite {
                   first -> definition().copy(filesystem = Some(FileSystemConfig(oneRoot.toString))),
                   second -> definition().copy(filesystem = Some(FileSystemConfig(twoRoot.toString))),
                   fallback -> definition(),
-                  coachId -> definition()
-                    .copy(agentType = "CoachAgent", filesystem = Some(FileSystemConfig(oneRoot.toString))),
                   invalid -> definition().copy(filesystem = Some(FileSystemConfig(root.resolve("absent").toString)))
                 )
               )
@@ -467,9 +463,7 @@ final class ServerCompositionSuite extends FunSuite {
             assertEquals(turn.result, AgentResult(binding.id, expected))
           }
         }
-        coach <- runtime.resolve(coachId)
       } yield {
-        assert(!coach.adapter.asInstanceOf[HasAgentCapabilities].capabilities.allowsTool(ToolKey.Scalamode))
         assertEquals(results.size, 3)
         assertEquals(sharedPlan.payload.contentStr, savedPlan.payload.contentStr)
         assert(sharedPlan.payload.contentStr.contains("Shared by both agents"))
@@ -487,139 +481,6 @@ final class ServerCompositionSuite extends FunSuite {
         )
       }
     })
-  }
-
-  test("coach submits with scoped notebook tools and persists drafts without exposing other roots") {
-    run {
-      ZIO.scoped {
-        for {
-          root <- temporaryRoot
-          _ <- ZIO.attempt {
-            Files.createDirectories(root.resolve("experiences"))
-            Files.writeString(root.resolve("experiences/project.md"), "User-reported Scala experience")
-          }
-          requests <- Ref.make(0)
-          coach = definition().copy(
-            agentType = "CoachAgent",
-            filesystem = Some(FileSystemConfig(root.toString)),
-            capabilities = AgentCapabilities(
-              tools = Some(Set(ToolKey.Coach)),
-              functions = Some(fmgp.yallmo.agents.CoachApplicationTools.Definitions.map(_.name).toSet)
-            )
-          )
-          otherRoot <- ZIO.attempt(Files.createDirectory(root.resolve("other-coach")))
-          runtime <- ServerApplication
-            .make(
-              ConfigService.fixed(
-                config.copy(agents =
-                  Map(first -> coach, second -> coach.copy(filesystem = Some(FileSystemConfig(otherRoot.toString))))
-                )
-              ),
-              Chunk(human)
-            )
-            .provideEnvironment(
-              ZEnvironment(
-                responseClient(
-                  requests,
-                  Some(
-                    """{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"save-call","type":"function","function":{"name":"coach_save_application","arguments":"{\"expectedRevision\":0,\"application\":{\"id\":\"acme-scala\",\"company\":\"Acme\",\"role\":\"Scala engineer\",\"stage\":\"interviewing\",\"replyDraft\":\"Tuesday works.\"}}"}}]},"finish_reason":"tool_calls"}]}"""
-                  )
-                )
-              )
-            )
-          binding <- runtime.resolve(first)
-          cached <- runtime.resolve(first)
-          before <- requests.get
-          submission = runtime.submission(human.id, Some(binding))
-          session <- submission.create(Some("coach-session"))
-          result <- submission.submit(Some(session.id.value), "Help me plan my next career move")
-          after <- requests.get
-          other <- runtime.resolve(second)
-          otherNotebook <- runtime.invoke(
-            Message(
-              MessageData(
-                human.id,
-                None,
-                java.time.Instant.EPOCH,
-                MessagePayload.ToolCall(
-                  FunctionCall(
-                    FunctionCallId.unsafe("other-notebook"),
-                    fmgp.yallmo.agents.CoachApplicationTools.ListKey,
-                    "{}",
-                    workspace = WorkspaceContext.Here
-                  )
-                )
-              )
-            ),
-            other
-          )
-        } yield {
-          assert(binding eq cached, "Private wiring belongs to the cached resolved generation")
-          assertEquals(otherNotebook.payload.contentStr, "[]")
-          assert(binding.settings.nonEmpty)
-          assertEquals(before, 0)
-          assertEquals(after, 2)
-          assertEquals(result.result.agentId, first)
-          assertEquals(
-            binding.adapter.asInstanceOf[HasAgentCapabilities].capabilities.tools,
-            Some(Set(ToolKey.Coach))
-          )
-          assert(Files.readString(root.resolve("applications.jsonl")).contains("Tuesday works."))
-          assert(runtime.context(None).functions.isEmpty)
-          assertEquals(
-            runtime.context(Some(binding)).functions.map(_.name).toSet,
-            fmgp.yallmo.agents.CoachApplicationTools.Definitions.map(_.name).toSet
-          )
-        }
-      }
-    }
-  }
-
-  test("coach can omit model and inherit the ChatGPT provider default without inference or authentication") {
-    run {
-      ZIO.scoped {
-        for {
-          root <- temporaryRoot
-          requests <- Ref.make(0)
-          coach = AgentConfig("CoachAgent", Seq(provider), filesystem = Some(FileSystemConfig(root.toString)))
-          runtime <- ServerApplication
-            .make(
-              ConfigService.fixed(
-                config.copy(agents = Map(first -> coach), providers = Map(provider -> ProviderConfig.ChatGPT()))
-              ),
-              Chunk.empty
-            )
-            .provideEnvironment(ZEnvironment(responseClient(requests)))
-          selected <- runtime.resolve(first)
-          explicitRuntime <- ServerApplication
-            .make(
-              ConfigService.fixed(
-                config.copy(
-                  agents = Map(first -> coach.copy(config = Json.Obj("model" -> Json.Str("explicit-model")))),
-                  providers = Map(provider -> ProviderConfig.ChatGPT())
-                )
-              ),
-              Chunk.empty
-            )
-            .provideEnvironment(ZEnvironment(responseClient(requests)))
-          explicit <- explicitRuntime.resolve(first)
-          oaiRuntime <- ServerApplication.make(
-            ConfigService.fixed(config.copy(agents = Map(first -> coach))),
-            Chunk.empty
-          )
-          missing <- oaiRuntime.resolve(first).either
-          summaries <- runtime.agentSummaries
-          calls <- requests.get
-        } yield {
-          def model(binding: ResolvedAgent): String = binding.settings.get.model
-          assertEquals(model(selected), fmgp.yallmo.provider.openai.OpenAiCodexConfig.Model)
-          assertEquals(model(explicit), "explicit-model")
-          assertEquals(summaries.head.model, None)
-          assert(missing.swap.toOption.get.getMessage.contains("provider has no default model"))
-          assertEquals(calls, 0)
-        }
-      }
-    }
   }
 
   test("selection logs failures once with single-line diagnostics and leaves successful loading silent") {
@@ -969,7 +830,7 @@ final class ServerCompositionSuite extends FunSuite {
         ("explicit", Json.Obj("model" -> Json.Str(" configured-model ")), Some("configured-model"))
       )
       val definitions = for {
-        kind <- List("OAIAgent", "ChatGPTAgent", "CoachAgent", "EchoAgent", "UnknownAgent")
+        kind <- List("OAIAgent", "ChatGPTAgent", "EchoAgent", "UnknownAgent")
         (label, settings, expected) <- cases
       } yield (AgentId(s"$kind-$label"), AgentConfig(kind, config = settings), expected)
       for {
@@ -1112,7 +973,6 @@ final class ServerCompositionSuite extends FunSuite {
 
   private def responseClient(
       requests: Ref[Int],
-      firstReply: Option[String] = None,
       expectedBearer: Option[String] = None
   ): Client =
     Client.fromDriver(new ZClient.Driver[Any, Scope, Throwable] {
@@ -1126,14 +986,13 @@ final class ServerCompositionSuite extends FunSuite {
           proxy: Option[Proxy]
       )(using Trace): Task[Response] = {
         val _ = (version, method, body, sslConfig, proxy)
-        requests.updateAndGet(_ + 1).map { count =>
+        requests.update(_ + 1).map { _ =>
           expectedBearer.foreach { token =>
             assertEquals(url.encode, "https://localhost/v1/chat/completions")
             assertEquals(headers.get("Authorization"), Some(s"Bearer $token"))
           }
           Response.text(
-            if count == 1 && firstReply.nonEmpty then firstReply.get
-            else """{"choices":[{"message":{"role":"assistant","content":"local answer"},"finish_reason":"stop"}]}"""
+            """{"choices":[{"message":{"role":"assistant","content":"local answer"},"finish_reason":"stop"}]}"""
           )
         }
       }

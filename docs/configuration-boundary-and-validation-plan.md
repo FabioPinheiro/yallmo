@@ -1,6 +1,6 @@
 # Plan: configuration interface and reusable selected-tool validation
 
-**Status:** validation ownership, an application-owned configuration service and focused read-only accessors are implemented in the working tree. Factories take `ConfigService` only. There are no configuration setters, reload methods or new refresh behavior.
+**Status:** validation ownership, an application-owned configuration service and focused read-only accessors are implemented. Factories take `ConfigService` only. There are no configuration setters, reload methods or new refresh behavior. The original design diagrams below are historical; startup now checks only the available declarations supplied by application composition.
 
 **Starting point:** [architecture review, candidate 01](architecture-review-tmp/architecture-review-20261125T232048Z.html#tool-selection), checked against source at HEAD `d5fc7a7`.
 
@@ -29,7 +29,7 @@ flowchart TB
     File[Configuration file] --> Load[ConfigFile loads immutable Config]
     Load --> App[ServerApplication composition]
     Shared[Available shared tools and skills] --> App
-    Private[Coach-private declarations] --> App
+    Private[Agent-specific declarations] --> App
     App --> Eager[Loop over all configured agents and validate IDs]
     Eager --> Catalog[Construct AgentCatalog with the snapshot]
     Catalog --> Storage[Open orchestration storage]
@@ -38,7 +38,7 @@ flowchart TB
     Resolver --> Cached[Cache complete executable selection]
 ```
 
-**Original problem:** application composition had to recognize Coach and assemble its declaration catalog, duplicating selection-related knowledge outside the module that owns configured selection.
+**Original problem:** application composition assembled agent-specific declarations, duplicating selection-related knowledge outside the module that owns configured selection.
 
 The two validation timings are intentional. Startup checks configuration without constructing private implementations. Selection checks what the actual wiring produces.
 
@@ -82,7 +82,7 @@ Paths are relative to the repository root.
 
 | File | Implemented change |
 | --- | --- |
-| `server/src/main/scala/fmgp/yallmo/server/application/ServerApplication.scala` | Replaced the per-agent loop and Coach supplement with one validation call at the same startup position. |
+| `server/src/main/scala/fmgp/yallmo/server/application/ServerApplication.scala` | Replaced the per-agent loop and declaration supplement with one validation call at the same startup position. |
 | `core/jvm/src/main/scala/fmgp/yallmo/orchestration/AgentCatalog.scala` | Owns declaration-only batch validation and focused configuration reads. |
 | Existing server/core test suites | Reused startup, private-tool and runtime regressions; removed redundant assertions and obsolete composition aliases. |
 | Current architecture guides | Describe the implemented ownership and read-only interface. |
@@ -93,12 +93,9 @@ Preserved behavior:
 - `ConfigFile`: file loading/persistence and existing structural/reference checks remain unchanged; its unused capability helper is removed (see compatibility note).
 - `AgentCapabilities`: existing validation and restriction semantics.
 - `ToolWiringResolver`: selected binding behavior. Modify only if a demonstrated duplication warrants a small internal change.
-- `CoachToolDefinition` and Coach wiring: continue owning canonical declarations and private implementations.
 - `AgentCatalog.make` for direct generic callers: do not impose new eager checks against its default empty context.
 
 ### Availability is not execution permission
-
-Use canonical `CoachToolDefinition` declarations, deriving function definitions from that declaration rather than copying a list or depending on notebook implementation construction.
 
 Startup validation does not install functions in the shared context, execute wiring, initialize providers or open agent roots. Do not add declaration-only metadata to the resolver's actual base/final ID catalog. A function missing from both actual catalogs must not become valid merely because startup recognized its name.
 
@@ -157,7 +154,6 @@ All getters still return the fixed startup data. There are no setters, mutable c
 ### Initial delivery — keep tests small
 
 - [x] Move startup/private-declaration validation into `AgentCatalog`; reuse `validateIds` and remove the unused `ConfigFile.validateCapabilities` helper rather than retain two batch validators.
-- [x] Replace the old helper-only test with a concise Coach-only declaration check. Existing composition coverage already tests explicit private functions, direct invocation, managed execution and cached selections.
 - [x] Shorten the existing startup rejection test, preserving unselected-agent and pre-storage assertions. Recovery after failed startup is covered separately; do not duplicate its fixture.
 - [x] Introduce fixed configuration acquisition and extend the existing private-file test to show later edits do not change its captured snapshot. Remove redundant default-field assertions.
 - [x] Route ordinary runtime reads through focused accessors; keep fixed values, authorization, lazy roots, caches and existing credential replacement unchanged. Factory parameters require `ConfigService`; callers explicitly use the fixed adapter. No new test suites, mocks or parameterized validation matrix.
@@ -180,15 +176,7 @@ The earlier validation slice reused three existing tests/suites: **29 lines adde
 
 Ownership follow-up final validation: **116 passed, zero failures/skips** (77 core, 39 server), plus `repl/Test/compile` passed. The follow-up reuses the existing application test and migrates factory call sites; it introduces no test cases. Exact-file formatting covered 13 changed JVM Scala files. Final log: `/tmp/yallmo-config-ownership-final.log`.
 
-```sh
-sbt 'core/testOnly fmgp.yallmo.orchestration.AgentCapabilitiesSuite fmgp.yallmo.orchestration.AgentCatalogSuite fmgp.yallmo.orchestration.config.ConfigFileSuite fmgp.yallmo.orchestration.ConfiguredFilesystemSuite fmgp.yallmo.agents.CoachAgentSuite; server/testOnly fmgp.yallmo.server.application.ServerApplicationSuite fmgp.yallmo.server.application.ServerCompositionSuite; repl/Test/compile'
-```
-
 Focused-read follow-up final validation: **99 passed, zero failures/skips** (56 core, 43 server), plus `repl/Test/compile` passed. No new test cases or suites were added. Existing summary tests were adapted to sequence one service read rather than repeat synchronous projection calls. Eight affected Scala files were formatted by exact path. Final log: `/tmp/yallmo-config-accessors-final.log`.
-
-```sh
-sbt 'core/testOnly fmgp.yallmo.orchestration.AgentCatalogSuite fmgp.yallmo.orchestration.config.ConfigFileSuite fmgp.yallmo.orchestration.ConfiguredFilesystemSuite fmgp.yallmo.agents.CoachAgentSuite; server/testOnly fmgp.yallmo.server.application.ServerApplicationSuite fmgp.yallmo.server.application.ServerCompositionSuite fmgp.yallmo.server.application.SkillInspectionSuite; repl/Test/compile'
-```
 
 An independent read-only review of the focused-read changes found no issues, including typed lookup errors, credential-override precedence and lock ownership. It did not rerun tests. `git diff --check` passes, and pre-existing staged changes are preserved. All changed Scala sources are JVM-only; no shared-source/Scala.js compile is required. No real-provider, browser or real Scalamode compiler run is implied or expected for this scope.
 
@@ -204,7 +192,7 @@ Final post-format validation: **106 passed, zero failures/skips** (63 core, 43 s
 
 ## Acceptance and limits
 
-The immediate result is reusable declaration validation with no Coach-specific coordination in server composition. The follow-on result is a concrete configuration dependency retained by the application and shared with its catalog, with focused read-only methods backed by the chosen fixed snapshot. Neither result introduces live reload or changes authorization semantics.
+The immediate result is reusable declaration validation without agent-specific coordination in server composition. The follow-on result is a concrete configuration dependency retained by the application and shared with its catalog, with focused read-only methods backed by the chosen fixed snapshot. Neither result introduces live reload or changes authorization semantics.
 
 Preserve eager validation before orchestration storage opens, lazy selected binding, generation caching, filter-before-wiring, trusted additions, the skill-reader exception and independent lower-level guards. Startup skill loading, tool probes and standalone lease acquisition remain separate; do not claim startup has no filesystem I/O.
 

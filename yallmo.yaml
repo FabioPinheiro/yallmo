@@ -134,23 +134,6 @@ agents:
       tools: []
       functions: []
       skills: []
-  # Coach:
-  #   agentType: CoachAgent
-  #   providerIds:
-  #   - sbx-openai
-  #   config:
-  #     systemPrompt: Help me make evidence-led career decisions. Be practical, candid
-  #       and concise.
-  #   capabilities:
-  #     tools:
-  #     - coach
-  #     functions:
-  #     - coach_list_applications
-  #     - coach_get_application
-  #     - coach_save_application
-  #     skills: []
-  #   filesystem:
-  #     root: /home/fmgp/workspace/yallmo/server-storage/agent-workspace/CoachAgent
   Transcriber-SherpaOnnx:
     agentType: StreamingTranscriberAgent
     providerIds: [sherpa-onnx]

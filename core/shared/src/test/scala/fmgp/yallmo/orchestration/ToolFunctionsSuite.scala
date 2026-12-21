@@ -19,16 +19,16 @@ import zio.Chunk
 final class ToolFunctionsSuite extends FunSuite {
   private val read = FunctionToolDefinition(FunctionKey.unsafe("inspect"), "Read")
   private val write = FunctionToolDefinition(FunctionKey.unsafe("update"), "Write")
-  private val notebook = FunctionToolDefinition(FunctionKey.unsafe("notebook"), "Notebook")
+  private val status = FunctionToolDefinition(FunctionKey.unsafe("status"), "Status")
   private val planning = new ToolDefinition {
     val name: ToolKey = ToolKey.Sdlc
     val functions: Set[FunctionToolDefinition] = Set(read, write)
   }
-  private val coaching = ToolDefinition(ToolKey.Coach, Set(notebook))
+  private val monitoring = ToolDefinition(ToolKey.unsafe("monitoring"), Set(status))
   private val context = StaticContext[Any](
     "system",
-    functions = Chunk(read, write, notebook),
-    tools = Chunk(planning, coaching)
+    functions = Chunk(read, write, status),
+    tools = Chunk(planning, monitoring)
   )
 
   test("a tool exposes complete function definitions, including the schemas selected at binding") {
@@ -52,7 +52,7 @@ final class ToolFunctionsSuite extends FunSuite {
   }
 
   test("tool and function restrictions narrow the same definitions used in provider requests") {
-    val policy = AgentCapabilities(tools = Some(Set(ToolKey.Sdlc)), functions = Some(Set(read.name, notebook.name)))
+    val policy = AgentCapabilities(tools = Some(Set(ToolKey.Sdlc)), functions = Some(Set(read.name, status.name)))
     val effective = policy.resolve(AgentId("policy"), context).toOption.get
     assertEquals(effective.functions, Chunk(read))
     assertEquals(effective.tools.map(_.functions), Chunk(Set(read)))

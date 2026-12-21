@@ -558,7 +558,7 @@
               <pre class="mermaid">
 flowchart TB
   S[Application startup] --> E[Eager ID validation]
-  C[Coach private declarations] --> E
+  C[Agent-specific declarations] --> E
   E --> O[Open storage]
   A[Agent selection] --> R[Selected-tool resolver]
   C --> W[Trusted agent wiring]
@@ -570,7 +570,7 @@ flowchart TB
   linkStyle 7 stroke:#b91c1c,stroke-width:2px;
       </pre>
             </div>
-            <p class="figure-note">Startup recognizes Coach by name; selected resolution already understands base/final
+            <p class="figure-note">Startup recognizes a specific agent type; selected resolution already understands base/final
               catalogs.</p>
           </figure>
           <figure>
@@ -596,7 +596,7 @@ flowchart TB
         <div class="description">
           <div>
             <h3>Problem</h3>
-            <p>The selected-tool interface leaks availability knowledge into startup, where a Coach-specific supplement
+            <p>The selected-tool interface leaks availability knowledge into startup, where an agent-specific supplement
               duplicates knowledge used by lazy resolution.</p>
           </div>
           <div>
@@ -616,13 +616,13 @@ flowchart TB
             <div>
               <h3>Evidence &amp; deletion test</h3>
               <ul>
-                <li><code>ServerApplication:180–187</code> explicitly appends Coach declarations before validating all
+                <li><code>ServerApplication:180–187</code> explicitly appends agent-specific declarations before validating all
                   configured agents.</li>
                 <li><code>ToolWiringResolver:49–58</code> validates final output IDs alongside base IDs, including later
                   additions.</li>
                 <li>Deleting the resolver would redistribute real validation complexity; keep and deepen it. Delete
                   duplicated caller knowledge, not its guarantees.</li>
-                <li>Shared tools, Coach-private functions and Folder's empty selection are real variation; they do not
+                <li>Shared tools, agent-local functions and Folder's empty selection are real variation; they do not
                   justify a new resolver adapter.</li>
               </ul>
             </div>
@@ -645,8 +645,8 @@ flowchart TB
             this recommendation.
           </div>
           <div class="next"><strong>Evidence limit:</strong> the generic resolver accepts later local IDs, while startup
-            only supplements Coach. A non-Coach configured-path failure is inferred from source, not a reproduced
-            defect; do not invent a new agent kind merely to justify the refactor. <strong>First exploration:</strong>
+            only supplements one agent type. A configured-path failure for other agents is inferred from source,
+            not a reproduced defect; do not invent a new agent kind merely to justify the refactor. <strong>First exploration:</strong>
             establish the smallest deletion of duplicated catalog knowledge that preserves today's two validation
             timings. No new adapter seam is needed.</div>
         </div>

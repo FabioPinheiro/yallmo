@@ -1,7 +1,7 @@
 package fmgp.yallmo.orchestration
 
 import fmgp.yallmo.model.{Agent, AgentId, AudioAgent, StreamingAudioAgent, Blob, BlobId, YallmoError}
-import fmgp.yallmo.agents.{CoachAgent, EchoAgent, StreamingTranscriberAgent}
+import fmgp.yallmo.agents.{EchoAgent, StreamingTranscriberAgent}
 import fmgp.yallmo.fs.{FileSystem, FsRead, FsWrite}
 import fmgp.yallmo.model.llm.{LlmProvider, LlmProviderAudioStreaming, ProviderGenerateOptions}
 import fmgp.yallmo.model.som.SOMProvider
@@ -10,6 +10,7 @@ import fmgp.yallmo.orchestration.config.{
   ChatGPTConnectionConfig,
   Config,
   ConfigService,
+  FileSystemConfig,
   OAuthCredentialsConfig,
   ProviderConfig,
   ProviderConnectionConfig,
@@ -214,16 +215,10 @@ final class AgentCatalog[-R] private (
         case Some(entry) => ZIO.succeed(entry)
         case None        =>
           for {
-            fs <-
-              if definition.filesystem.nonEmpty || definition.agentType == "CoachAgent"
-              then openAgentFileSystem(id, definition).map(Some(_))
-              else ZIO.none
+            fs <- ZIO.foreach(definition.filesystem)(settings => openAgentFileSystem(id, settings))
             executor <- scalamodeOverride.fold(scalamodeExecutor(definition.scalamodeExecution))(ZIO.succeed(_))
             underlying <- initializeAgent(id, definition, fs, executor)
-            policy =
-              if definition.agentType == "CoachAgent" then CoachAgent.Capabilities.intersect(definition.capabilities)
-              else definition.capabilities
-            agent = ConfiguredAgent(underlying, policy)
+            agent = ConfiguredAgent(underlying, definition.capabilities)
             entry = (agent, fs)
             _ <- ZIO.when(scalamodeOverride.isEmpty)(ZIO.succeed {
               initializedAgents = initializedAgents.updated(id, entry)
@@ -264,31 +259,12 @@ final class AgentCatalog[-R] private (
               settings <-
                 if definition.agentType == "EchoAgent" then ZIO.none
                 else
-                  for {
-                    defaultModel <-
-                      if definition.agentType == "CoachAgent" && !definition.config.fields.exists(_._1 == "model") then
-                        definition.providerIds.toList match {
-                          case providerId :: Nil =>
-                            getProviderNow(providerId).flatMap {
-                              case provider: LlmProvider =>
-                                ZIO.succeed(Option(provider.defaultModel).filter(_.trim.nonEmpty))
-                              case _ => ZIO.fail(YallmoError.InvalidConfig("CoachAgent requires an LLM provider"))
-                            }
-                          case _ => ZIO.fail(YallmoError.InvalidConfig("CoachAgent requires exactly one provider id"))
-                        }
-                      else ZIO.none
-                    decoded <- ZIO
-                      .fromEither(
-                        ConfiguredAgentSettings.decode(
-                          definition,
-                          defaultSystemPrompt = Some(context.systemPrompt),
-                          defaultModel = defaultModel
-                        )
-                      )
-                      .mapError(error =>
-                        YallmoError.InvalidConfig(s"Agent '${AgentId.value(id)}': ${error.getMessage}")
-                      )
-                  } yield Some(decoded)
+                  ZIO
+                    .fromEither(
+                      ConfiguredAgentSettings.decode(definition, defaultSystemPrompt = Some(context.systemPrompt))
+                    )
+                    .mapError(error => YallmoError.InvalidConfig(s"Agent '${AgentId.value(id)}': ${error.getMessage}"))
+                    .asSome
               selected = settings match {
                 case Some(value) =>
                   NativeFunctionAgent[Agent[Any]](
@@ -457,56 +433,28 @@ final class AgentCatalog[-R] private (
             case _ => ZIO.fail(YallmoError.InvalidConfig("ChatGPTAgent requires a ChatGPT provider"))
           }
         } yield agent
-      case "CoachAgent" =>
-        for {
-          provider <- definition.providerIds.toList match {
-            case providerId :: Nil => getProviderNow(providerId)
-            case _                 => ZIO.fail(YallmoError.InvalidConfig("CoachAgent requires exactly one provider id"))
-          }
-          delegate <- provider match {
-            case connection: OAILlmProvider =>
-              ZIO.succeed(OAIAgent.make(id, connection, definition.providerIds.headOption))
-            case connection: OpenAiCodexClient =>
-              ZIO.succeed(
-                new ChatGPTAgent(
-                  id,
-                  connection,
-                  scalaCodeExecutor = executor,
-                  filesystem = filesystem.orElse(workspaceFilesystem),
-                  filesystemWrite = if filesystem.nonEmpty then filesystem else workspaceFilesystemWrite,
-                  providerId = definition.providerIds.headOption
-                )
-              )
-            case _ => ZIO.fail(YallmoError.InvalidConfig("CoachAgent requires an OAI or ChatGPT provider"))
-          }
-          fs <- ZIO.fromOption(filesystem).orElseFail(YallmoError.InvalidConfig("CoachAgent requires filesystem.root"))
-          agent <- CoachAgent.make(delegate, fs)
-        } yield agent
       case "EchoAgent" => ZIO.succeed(new EchoAgent(id))
       case name        =>
         ZIO.fail(
           YallmoError.InvalidConfig(
-            s"Unsupported agentType ($name); expected OAIAgent, ChatGPTAgent, CoachAgent, EchoAgent or StreamingTranscriberAgent"
+            s"Unsupported agentType ($name); expected OAIAgent, ChatGPTAgent, EchoAgent or StreamingTranscriberAgent"
           )
         )
     }
 
-  private def openAgentFileSystem(id: AgentId, definition: AgentConfig): IO[YallmoError, FileSystem] =
+  private def openAgentFileSystem(id: AgentId, settings: FileSystemConfig): IO[YallmoError, FileSystem] =
     ZIO.suspendSucceed {
       initializedFilesystems.get(id) match {
         case Some(fs) => ZIO.succeed(fs)
         case None     =>
-          openAgentFileSystemNow(id, definition).tap(fs =>
+          openAgentFileSystemNow(id, settings).tap(fs =>
             ZIO.succeed { initializedFilesystems = initializedFilesystems.updated(id, fs) }
           )
       }
     }
 
-  private def openAgentFileSystemNow(id: AgentId, definition: AgentConfig): IO[YallmoError, FileSystem] =
+  private def openAgentFileSystemNow(id: AgentId, settings: FileSystemConfig): IO[YallmoError, FileSystem] =
     for {
-      settings <- ZIO
-        .fromOption(definition.filesystem)
-        .orElseFail(YallmoError.InvalidConfig(s"${definition.agentType} requires filesystem.root"))
       _ <- ZIO
         .fail(YallmoError.InvalidConfig(s"Agent '${AgentId.value(id)}' filesystem.root must not be blank"))
         .when(settings.root.trim.isEmpty)
@@ -542,23 +490,13 @@ final class AgentCatalog[-R] private (
 
 object AgentCatalog {
 
-  /** Checks a candidate snapshot against startup availability without initializing agents, roots or private tools.
-    * Private declarations are validation metadata only; resolution still validates the actual wired catalog.
-    */
+  /** Checks configured capabilities against startup availability without initializing agents or opening their roots. */
   def validateCapabilities(
       candidate: Config,
       available: StaticContext[Any]
   ): Either[YallmoError, Unit] =
-    candidate.agents.toList.foldLeft[Either[YallmoError, Unit]](Right(())) { case (result, (id, definition)) =>
-      result.flatMap { _ =>
-        val declarations = if definition.agentType == "CoachAgent" then
-          available.copy(
-            tools = available.tools :+ fmgp.yallmo.tool.CoachToolDefinition,
-            functions = available.functions ++ fmgp.yallmo.tool.CoachToolDefinition.Definitions
-          )
-        else available
-        definition.capabilities.validateIds(id, declarations)
-      }
+    candidate.agents.iterator.foldLeft[Either[YallmoError, Unit]](Right(())) { case (result, (id, definition)) =>
+      result.flatMap(_ => definition.capabilities.validateIds(id, available))
     }
 
   /** Captures the shared HTTP client without eagerly initializing configured agents or providers.

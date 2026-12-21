@@ -2,7 +2,6 @@ package fmgp.yallmo.model
 
 import fmgp.yallmo.tool.{
   BashToolDefinition,
-  CoachToolDefinition,
   FilesystemToolDefinition,
   FunctionCall,
   FunctionCallId,
@@ -28,10 +27,7 @@ final class FunctionKeySuite extends FunSuite {
     SdlcToolDefinition.ReadTask -> "sdlc_read_task",
     SdlcToolDefinition.SetIntents -> "sdlc_set_intents",
     SdlcToolDefinition.ReadIntent -> "sdlc_read_intent",
-    SdlcToolDefinition.List -> "sdlc_list",
-    CoachToolDefinition.ListApplications -> "coach_list_applications",
-    CoachToolDefinition.GetApplication -> "coach_get_application",
-    CoachToolDefinition.SaveApplication -> "coach_save_application"
+    SdlcToolDefinition.List -> "sdlc_list"
   )
 
   test("built-in keys are unique and retain their wire values") {

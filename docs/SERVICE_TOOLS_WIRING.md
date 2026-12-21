@@ -17,7 +17,7 @@ trait ToolDefinition {
 
 | Type | Responsibility |
 | --- | --- |
-| `ToolKey` | Opaque identifier for a tool group, such as `sdlc` or `coach`. |
+| `ToolKey` | Opaque identifier for a tool group, such as `sdlc` or `filesystem`. |
 | `FunctionKey` | Opaque identifier for one callable operation, such as `sdlc_read_task`. |
 | `ToolDefinition` | Declares a tool's name and the functions it exposes. Contains no execution logic. |
 | `FunctionToolDefinition` | A function's name, description and input schema. The same type is used in declarations, orchestration and native model requests. |
@@ -43,7 +43,7 @@ flowchart TD
     Register --> Bind["ApplicationTools.selected<br/>bind selected services and filesystem"]
     Config["Agent configuration<br/>agentType, filesystem.root, capabilities"] --> Bind
     Bind --> Policy["AgentCatalog.resolve<br/>validate base bindings, filter before wiring"]
-    Local["Agent.toolWirings<br/>composed method; Coach private notebook"] --> Policy
+    Local["Agent.toolWirings<br/>trusted agent wiring"] --> Policy
     Policy --> Stages["Validate returned catalog<br/>no output filtering"]
     Config --> Policy
     Stages --> Agent["ResolvedAgent<br/>permitted definitions and bound functions"]
@@ -53,16 +53,16 @@ flowchart TD
     Runner --> Execute["AgentFunction.execute"]
 ```
 
-1. **Declare:** each `ToolDefinition` exposes a set of complete `FunctionToolDefinition`s. For example, `SdlcToolDefinition` exposes the five planning operations; `CoachToolDefinition` exposes the three notebook operations.
-2. **Register:** [`ApplicationTools.evaluate`][registration] probes dependencies and supplies available shared `AgentFunction`s. `ApplicationTools.ToolDefinitions` is the shared declaration catalog; Coach is agent-local, not part of that shared catalog.
-3. **Bind:** [`ApplicationTools.selected`][registration] binds read functions to the agent filesystem, otherwise the workspace. Bash/Git keep the workspace; SDLC keeps server storage. Coach constructs its own private notebook functions. A binding can also select API descriptions, such as a code-only compiled Scala service.
+1. **Declare:** each `ToolDefinition` exposes a set of complete `FunctionToolDefinition`s. For example, `SdlcToolDefinition` exposes the five planning operations.
+2. **Register:** [`ApplicationTools.evaluate`][registration] probes dependencies and supplies available shared `AgentFunction`s. `ApplicationTools.ToolDefinitions` is the shared declaration catalog.
+3. **Bind:** [`ApplicationTools.selected`][registration] binds read functions to the agent filesystem, otherwise the workspace. Bash/Git keep the workspace; SDLC keeps server storage. A binding can also select API descriptions, such as a code-only compiled Scala service.
 4. **Wire:** [`AgentCatalog.resolve`][catalog] validates base keys/memberships, filters the base catalog by effective policy, then calls `adapter.toolWirings(filteredTools)` once. The returned catalog is validated but **not filtered again**. Wiring owns additions and internal composition order. Duplicate tool/function keys or mismatched declarations/implementations fail with `InvalidConfig`; replacement is explicit, never a silent merge.
 5. **Keep definitions aligned:** [`ToolDefinition.available`][tool-definition] selects available base implementations and their bound schema variants. Wiring must return matching declarations and implementations. A separate available-ID catalog remembers base and final output IDs (including denied base IDs); `AgentCapabilities.validateIds` checks explicit policies after wiring so local IDs work and typos/unavailable IDs still fail, without constructing a restricted output context. Internal intermediate catalogs are not inspected by the resolver.
 6. **Expose:** `ResolvedAgent.context.functions` contains the permitted flat `FunctionToolDefinition` list; `context.tools` contains the matching `ToolDefinition`s. `ResolvedAgent.functions` carries the bound implementations, and `.tools` provides their `AgentTool` grouping. Registration alone does not grant permission.
 7. **Advertise:** [`NativeFunctionAgent`][native] puts the same permitted definitions into `AgentTurnRequest.tools` without converting them to another definition type. `request.toolGroups` carries host-only membership metadata for direct-request filtering; provider mappers do not send that catalog.
 8. **Execute:** [`AgentRunner`][runner] resolves the requested `FunctionKey`, requires an effective advertised definition and a registered implementation, validates arguments against the selected schema, then calls `AgentFunction.execute`. Direct tool-call invocation uses the same checks without requiring model inference.
 
-The server also retains an **earlier eager validation**: `ServerApplication.make` calls `AgentCatalog.validateCapabilities` before catalog construction and orchestration storage opening. The catalog owns the per-agent declaration knowledge, supplementing shared startup availability with canonical Coach declarations for Coach only, without initializing private tools or roots. Unknown IDs on unselected agents fail construction. This operation accepts an explicit candidate configuration, independently of configuration acquisition. The resolver still validates actual base/final bindings; recognizing a declaration at startup does not install its implementation or make arbitrary future local IDs valid.
+The server also retains an **earlier eager validation**: `ServerApplication.make` calls `AgentCatalog.validateCapabilities` before catalog construction and orchestration storage opening. The catalog checks every configured agent against the available startup declarations without initializing agents or opening their roots. Unknown IDs on unselected agents fail construction. This operation accepts an explicit candidate configuration, independently of configuration acquisition. The resolver still validates actual base/final bindings; recognizing a declaration at startup does not install its implementation or make arbitrary future local IDs valid.
 
 ### Explicit utility composition
 
@@ -85,14 +85,14 @@ object ExampleToolWiring {
 // Inside an Agent implementation; services/functions are captured at initialization:
 // override def toolWirings(tools: Seq[AgentTool[Any]]): IO[YallmoError, Seq[AgentTool[Any]]] =
 //   for {
-//     added <- ExampleToolWiring.add(notebook)(tools)
+//     added <- ExampleToolWiring.add(extraTool)(tools)
 //     replaced <- ExampleToolWiring.replace(selectedVariant)(added)
 //   } yield replaced
 ```
 
-The default method preserves the permitted base catalog. Coach first calls `delegate.toolWirings(tools)` and then adds its notebook. Factories can add, remove or replace tools, but must update a replaced function's declaration as well as its implementation. Wiring runs at resolution, not on LLM turns; successful resolution is cached until generation invalidation (for example credential replacement). Resolution filters **only before** wiring; trusted factories own the capabilities they add and there are no filtering boundaries between composed calls. Existing lower-level request filtering remains independent of this resolution contract. Wiring is not a sandbox for arbitrary code or hidden captured authority.
+The default method preserves the permitted base catalog. Factories can add, remove or replace tools, but must update a replaced function's declaration as well as its implementation. Wiring runs at resolution, not on LLM turns; successful resolution is cached until generation invalidation (for example credential replacement). Resolution filters **only before** wiring; trusted factories own the capabilities they add and there are no filtering boundaries between composed calls. Existing lower-level request filtering remains independent of this resolution contract. Wiring is not a sandbox for arbitrary code or hidden captured authority.
 
-`ConfiguredAgent` forwards the delegate's wiring but its lower-level `turn` method only filters the request's supplied `toolGroups`. It does not infer ownership from function names or execute wiring per turn. Callers bypassing resolved invocation must supply matching membership metadata for group-restricted functions (including configured Coach); without it those functions are safely removed. Normal resolved direct/session invocation already supplies the final catalog.
+`ConfiguredAgent` forwards the delegate's wiring but its lower-level `turn` method only filters the request's supplied `toolGroups`. It does not infer ownership from function names or execute wiring per turn. Callers bypassing resolved invocation must supply matching membership metadata for group-restricted functions; without it those functions are safely removed. Normal resolved direct/session invocation already supplies the final catalog.
 
 ### What configuration controls
 
@@ -116,7 +116,6 @@ This **selects existing capabilities**, not new implementations or dependencies.
 | `tools: [filesystem]` | Permit the filesystem tool's available functions. |
 | `functions: [readFile]` | Permit only this function, subject to any tool-group restriction. |
 | `tools: []` or `functions: []` | Disable all callable functions. Other capability categories remain independent. |
-| `CoachAgent` | At most the `coach` tool and its three private notebook functions; configuration can narrow, not widen, that policy. |
 | `EchoAgent` | No callable functions, including direct tool-call invocation. |
 
 Old per-operation `capabilities.tools` lists must move to `capabilities.functions` to preserve their exact restrictions. For the full enforcement flow, see [Capabilities architecture](Capabilities_Architecture.md).
@@ -138,9 +137,6 @@ Each row below is one callable function. A function must be both available and p
 | `sdlc` | `sdlc_set` | Create/update task snapshots with revision checks. | Same shared `SdlcService`; task journal and reference validation. |
 | `sdlc` | `sdlc_read_intent` | Read intent snapshots by ID. | Same shared `SdlcService`; intent journal. |
 | `sdlc` | `sdlc_set_intents` | Create/update intent snapshots with revision checks. | Same shared `SdlcService`; intent journal and task-reference validation. |
-| `coach` | `coach_list_applications` | List application summaries and revisions. | Coach-private `FsRead & FsWrite` and notebook semaphore. |
-| `coach` | `coach_get_application` | Read one complete application record. | Same Coach-private filesystem and notebook semaphore. |
-| `coach` | `coach_save_application` | Save an application snapshot or unsent draft with a revision check. | Same Coach-private filesystem and notebook semaphore; appends to the notebook journal. |
 
 ### Scope matters
 
@@ -148,7 +144,6 @@ Each row below is one callable function. A function must be both available and p
 - **Bash/Git:** the workspace is their working directory. An agent's read root does not relocate them or sandbox Bash. The native Git functions do not run in SSH workspaces.
 - **Scala:** the base executor is code-only. ChatGPT defaults expose hello and rooted filesystem reads/mutations for a complete native read/list grant, using executor-owned scoped local RPC. Custom bindings and partial grants are preserved. All bindings use the same `scalamode` name and code-only schema; explicit native exact-delegation wiring captures only filtered functions. See [Scala tool restrictions](tools/TOOL-SCALA-SCRIPT.md).
 - **SDLC:** all five functions share yallmo-storage journals at `sdlc/tasks.jsonl` and `sdlc/intents.jsonl`. They need no Bash/Git/Scala dependency. See [SDLC tools](sdlc/README-SDLC.md).
-- **Coach:** only the selected Coach gets its notebook functions, backed by `applications.jsonl` under its agent root. Saving a draft does not send a message, submit an application or book an interview.
 
 ## Show a file patch
 
@@ -170,7 +165,7 @@ This requirement covers `gitCommit`, not Git run independently (for example via 
 - [AgentFunction and AgentTool execution types][execution-types] · [registration and selected-function binding][registration] · [agent selection][catalog].
 - [Capability filtering][policy] · [native request assembly][native] · [runner permission/schema checks][runner].
 - [Read/list implementations][filesystem] · [Bash][bash] · [Git inspection][git] · [Scala][scala].
-- [SDLC implementation][sdlc] · [shared planning service][sdlc-service] · [Coach notebook implementation][coach].
+- [SDLC implementation][sdlc] · [shared planning service][sdlc-service].
 
 [tool-definition]: ../model/shared/src/main/scala/fmgp/yallmo/tool/ToolDefinition.scala
 [function-definition]: ../model/shared/src/main/scala/fmgp/yallmo/tool/FunctionToolDefinition.scala
@@ -187,7 +182,6 @@ This requirement covers `gitCommit`, not Git run independently (for example via 
 [scala]: ../scalamode/shared/src/main/scala/fmgp/yallmo/tool/scalamode/ScalamodeTool.scala
 [sdlc]: ../core/shared/src/main/scala/fmgp/yallmo/tool/sdlc/SdlcTools.scala
 [sdlc-service]: ../core/shared/src/main/scala/fmgp/yallmo/tool/sdlc/SdlcService.scala
-[coach]: ../core/jvm/src/main/scala/fmgp/yallmo/agents/CoachApplicationTools.scala
 
 ### Opt-in Scalamode read-service stage
 

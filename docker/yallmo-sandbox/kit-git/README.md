@@ -1,16 +1,17 @@
-# Git preferences, GnuPG and optional host-provided identity
+# Git preferences, SSH signing, GnuPG and optional host-provided identity
 
-This mixin configures Git for the sandbox user across all mounted repositories,
-including Yallmo, `asar` and `CV`. It installs GnuPG for commit-signature
-verification and requests the runtime's host-provided Git identity through
-`com.docker.sandbox/git-identity@1`. Neither the kit nor
-`sbxenv.yaml` contains a personal name or email.
+This mixin sets signed commits as the default for the sandbox user across all
+mounted repositories, including Yallmo, `asar` and `CV`. It uses SSH for signing,
+installs GnuPG for OpenPGP signature verification, and requests the host-provided
+Git identity through `com.docker.sandbox/git-identity@1`. The kit does not
+hard-code commit identity or contain private keys.
 
 **Identity comes from host Git configuration, not the SBX secret store.**
 
 ## Enable on the host
 
-Keep this entry in the existing `kits` list in the root `sbxenv.yaml`:
+On the Mac, add this entry to the existing `kits` list in `sbxenv.yaml`,
+alongside `kit-ssh-agent`. The Git kit itself does not grant SSH-agent access.
 
 ```yaml
   - source: ./docker/yallmo-sandbox/kit-git
@@ -18,11 +19,24 @@ Keep this entry in the existing `kits` list in the root `sbxenv.yaml`:
       image: docker.io/fmgp/yallmo:latest
 ```
 
-The alias command is inline in `kit.yaml`. The Dockerfile installs `gnupg`
-against the matching workload image, then exports only installed/updated package
-files into a scratch mixin. No package database, user keyring, personal identity
-or private key is copied from the build. The workload continues to supply Git
-and the sandbox's launch settings.
+The startup hook sets Git defaults in the sandbox user's home, not in the host
+or repository config. The Dockerfile contributes GnuPG and pinned public keys
+for signing selection and verification. No package database, user keyring or
+private key is copied from the build. The workload continues to supply Git and
+the sandbox's launch settings.
+
+### Use the SSH signing key
+
+The kit sets `user.signingkey` in the sandbox user's Git config to
+`/usr/local/share/yallmo/git/sbx-signing.pub`, the pinned public half of
+`M3P-sbx`. You don't need to select it again after rebuilding. Load the matching
+private key into the Mac agent selected by SBX; Git uses that agent even if it
+contains other keys, and fails to commit if the selected key cannot sign.
+The kit does not change the Mac's Git config or copy the private key.
+
+To choose a different signing key for the current sandbox, override
+`user.signingkey` with `git config --global` **inside SBX**, not in the shared
+checkout's `.git/config`.
 
 ### Check the host identity and SBX version
 
@@ -58,15 +72,13 @@ is optional, an unavailable or withheld identity can be skipped. Sandbox startup
 or the presence of the log alias alone does not prove that identity was supplied.
 
 An existing sandbox must receive the updated kit before this test is meaningful;
-`sbx env run .` alone reattaches an existing sandbox without reprovisioning.
-Back up important sandbox-local files and nested Docker engine data before
-recreating: removal ends current sessions and may delete that data.
-
-After reviewing the plan and completing backups, recreate on the host:
+`sbx env run` reattaches to an existing sandbox without reprovisioning. Back up
+important sandbox-local files and nested Docker engine data before removing it:
+removal ends current sessions and may delete that data. Use the environment
+files you launched the existing sandbox with for removal. After reviewing the
+plan and completing backups, run the updated environment:
 
 ```bash
-sbx env rm .
-sbx env plan .
 sbx env run .
 ```
 
@@ -76,6 +88,11 @@ Then, **inside the new sandbox**, verify:
 git config --global --get user.name
 git config --global --get user.email
 git config --global --get alias.logs
+git config --global --get commit.gpgSign # true
+git config --global --get gpg.format    # ssh
+git config --global --get user.signingkey
+git config --global --get gpg.ssh.allowedSignersFile
+ssh-add -l
 gpg --version
 git var GIT_AUTHOR_IDENT
 git var GIT_COMMITTER_IDENT
@@ -98,11 +115,15 @@ be established by editing or inspecting the kit from inside the old sandbox.
 - The identity grant is optional. If SBX cannot provide it, the kit can run without
   a runtime-provided identity; Git commits may then fail if no other identity is
   configured.
-- A startup hook sets `alias.logs = log --show-signature` using `--replace-all`,
-  avoiding duplicate values on repeated boots.
-- Neither the hook nor the kit logs or embeds personal identity values.
-- The kit preserves unrelated Git safety, ignore/include, credential-helper and
-  signing settings.
+- A startup hook sets `alias.logs = log --show-signature`, `gpg.format = ssh`,
+  and `commit.gpgSign = true`. It uses `--replace-all` to avoid duplicates on
+  repeated boots. Repository-local settings override these defaults; this is
+  not an enforcement mechanism.
+- The startup hook selects `M3P-sbx` via `user.signingkey` without querying the
+  agent. If Git cannot sign with that key, it fails rather than falling back to
+  unsigned.
+- The kit does not set author or committer identity itself and preserves unrelated
+  Git settings.
 
 Name/email are commit attribution, not authentication credentials; they are
 visible to sandbox processes and recorded in commits. GitHub authentication
@@ -110,11 +131,24 @@ remains a separate host-managed credential capability in the workload kit.
 
 ## Signature verification and signing
 
-`git logs` runs `git log --show-signature`. GnuPG provides the `gpg` executable
-needed to verify OpenPGP commit signatures. Installing it fixes `cannot run gpg:
+`git logs` runs `git log --show-signature`. For SSH signatures, the kit sets
+`gpg.ssh.allowedSignersFile` in the sandbox user's Git config to
+`/usr/local/share/yallmo/git/allowed_signers`. The file authorizes the pinned
+GitHub signing key (`SHA256:Ia2+nHRd67YpGcp4u4ZaK8uGHge2SLfkoHHkGIQY3uw`)
+for `fabiomgpinheiro@gmail.com` in the `git` namespace. Verification works without
+an SSH agent and does not select a key for signing. A repository that needs
+other signers can configure its own allowed-signers file.
+
+GnuPG provides the `gpg` executable needed to verify OpenPGP commit signatures.
+Installing it fixes `cannot run gpg:
 No such file or directory`, but verification also needs the signer's public key.
-If GnuPG reports `No public key`, import a public key obtained through a trusted
-channel, after confirming its fingerprint:
+On startup `kit-git` imports a pinned copy of Fabio Pinheiro's M3P public key
+(`AEEB0D01E75236F5FAC91E98E6897022B5C8C395`) from the image into the sandbox
+user's keyring. It does not fetch keys at startup or change GPG trust settings.
+A good signature can still show `[unknown]` if the key's owner is not trusted.
+
+For commits signed with other keys, if GnuPG reports `No public key`, import the
+signer's public key from a trusted source after confirming its fingerprint:
 
 ```bash
 gpg --import /path/to/signer-public-key.asc
@@ -126,10 +160,28 @@ the image. Public keys imported interactively are sandbox-local state unless
 persisted separately. A verified signature does not by itself establish trust
 in the signer's identity.
 
-The kit does not enable or disable signing, set `user.signingkey`, mount private
-keys, or request a signing agent. Installing GnuPG and knowing a signing-key
-fingerprint are not a complete signing setup. If signing is configured
-separately but unavailable, commits can still fail.
+The kit enables SSH commit signing and selects the public signing key, but it
+does not mount private keys or request a signing agent. GitHub HTTPS
+authentication cannot sign commits.
+
+For SSH-format signing with a host-held key, Git needs the public key and an
+agent that can sign with the corresponding private key. The default workload
+does not request `ssh-agent@1`. For the sandbox shell, enable the separate
+[SSH-agent mixin](../kit-ssh-agent/kit.yaml) in the environment file.
+The namespaced `yallmo-dev.service` still runs without `SSH_AUTH_SOCK`. A successful
+`ssh-add -l` in an interactive sandbox shell would not establish service access:
+the socket must also be reachable in the service's filesystem namespace, and
+it must permit signing, not just listing identities. The service also uses a
+private home, so user-level Git configuration in an outer sandbox shell is not
+shared with it. For OpenPGP, SSH-agent forwarding is not a substitute for a
+GnuPG signer.
+
+If provisioning a signer inside the sandbox instead, use a dedicated
+signing-only key and a private location outside the checkout that is visible
+to the service. Do not copy a personal private key into the checkout, a kit
+image, or server configuration. Configure `gpg.format` and `user.signingkey`
+for the repository and test from the same user and namespace as the service
+before enabling [Yallmo's `gitCommit` function](../../../docs/SERVICE_TOOLS_WIRING.md#signed-commits).
 
 ## Disable
 

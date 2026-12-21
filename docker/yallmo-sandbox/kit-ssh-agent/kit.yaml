@@ -1,0 +1,13 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: Unrestricted host SSH agent (opt-in)
+capabilities:
+  - type: com.docker.sandbox/ssh-agent@1
+    description: Allow Git signing and SSH authentication using the selected host agent
+    config:
+      phase: runtime
+      unrestricted: true
+      # unrestricted: false
+      # sign: [git]
+      # authenticate: [fabio@rpi3]

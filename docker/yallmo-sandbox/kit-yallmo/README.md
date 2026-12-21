@@ -27,6 +27,24 @@ its sessions, then run `sbx env rm .` first. `env run` otherwise only reattaches
 the existing sandbox without re-provisioning it. Host-mounted data remains outside
 SBX; old inner-Docker data is not migrated and may be lost during recreation.
 
+### Opt into the host SSH agent
+
+The workload itself does not grant SSH-agent access. If `sbxenv.yaml` includes
+`kit-ssh-agent`, point SBX at a dedicated Mac agent containing only keys you
+intend to expose. Review the grant with `sbx env plan .` from the Mac checkout.
+If you added the mixin to an existing environment, follow the recreation steps
+above to apply it.
+
+The grant is **unrestricted**: sandbox processes can request arbitrary
+signatures or authenticate wherever those keys are accepted and the network
+policy permits. It does not copy private keys into the sandbox.
+
+The workload includes `socat` for SBX's socket relay. In a fresh sandbox shell,
+`ssh-add -l` should list the selected keys. For signed commits by default, enable
+[kit-git and select a public signing key](../kit-git/README.md#enable-on-the-host).
+This works in the shell, not `yallmo-dev.service`: its private namespace does not
+receive the socket or `SSH_AUTH_SOCK` yet.
+
 ## Normal use
 
 Bash/Zsh opens in the checkout supplied by SBX's `WORKSPACE_DIR`; the workload

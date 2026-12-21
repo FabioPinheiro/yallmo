@@ -19,7 +19,7 @@ RUN set -eu; \
            fi; \
          done
 
-# Contribute GnuPG and its runtime dependencies, not build-stage launch settings.
-# Git identity and the alias are still configured at runtime by kit.yaml.
+# Contribute GnuPG and the pinned public keys for signing selection and verification.
 FROM scratch
 COPY --from=git-build /out/ /
+COPY sbx-signing.pub fabio-pinheiro-m3p.asc allowed_signers /usr/local/share/yallmo/git/

@@ -18,8 +18,9 @@ RUN chmod -R a+rX,go-w /opt/yallmo-service \
     && ln -s /opt/yallmo-service/user-bus.sh /usr/local/libexec/yallmo-user-bus.sh \
     && ln -s /usr/local/libexec/yallmo-user-bus.sh /etc/profile.d/yallmo-user-bus.sh \
     && printf '\n. /usr/local/libexec/yallmo-user-bus.sh\n' >> /etc/bash.bashrc
+# SBX uses socat in custom workloads to expose the forwarded SSH agent socket.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends htop gh vim systemd dbus-user-session \
+    && apt-get install -y --no-install-recommends htop gh vim systemd dbus-user-session socat \
     && mkdir -p /etc/systemd/user \
     && rm -rf /var/lib/apt/lists/* /var/cache/coursier/0
 COPY --chmod=755 start.sh /usr/local/bin/yallmo-sandbox-shell

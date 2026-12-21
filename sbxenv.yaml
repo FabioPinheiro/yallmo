@@ -39,6 +39,10 @@ kits:
   - source: ./docker/yallmo-sandbox/kit-mcpfs
     args:
       image: docker.io/fmgp/yallmo:latest
+    # Optional local overlay. Use only with a dedicated host SSH agent and git configs.
+  - source: ./docker/yallmo-sandbox/kit-ssh-agent
+  - source: ./docker/yallmo-sandbox/kit-git
+
 # Kit-declared mounts; host sources resolve relative to this file.
 # These fixed paths remain separate from the repository's host-path workspace.
 mounts:

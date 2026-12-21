@@ -113,7 +113,7 @@ The output still contains any literal credentials from the source: do not log, s
 ## Current implementation boundary
 
 - `core/.../orchestration/config/Config.scala` is data only: ID-keyed **maps** of agents and providers, and `browserAudioPort` (default 5180, valid 1–65535). Newly initialized config files serialize the port; older files missing it retain the default without being rewritten. JSON catalogs are objects, not arrays.
-- The native `AgentConfig.agentType` values `OAIAgent` and `ChatGPTAgent` each require exactly one matching provider. Server runtime selection decodes `config.model` (required), optional `systemPrompt`, `thinkingLevel` and `parallelToolCalls`, then binds its native runner to the resolved adapter. The same settings drive requests and footer feedback. The chat default system prompt lives in server `ServerApplication`, not core. Generic `ConfiguredAgentSettings.decode` requires a configured prompt unless its caller supplies `defaultSystemPrompt = Some(...)`; the server supplies its fallback for chat, but not for transcription.
+- The native `AgentConfig.agentType` values `OAIAgent` and `ChatGPTAgent` each require exactly one matching provider. Server runtime selection decodes `config.model` (required), optional `systemPrompt`, `guidelines`, `thinkingLevel` and `parallelToolCalls`, then binds its native runner to the resolved adapter. The same settings drive requests and footer feedback. The chat default system prompt lives in server `ServerApplication`, not core. Generic `ConfiguredAgentSettings.decode` requires a configured prompt unless its caller supplies `defaultSystemPrompt = Some(...)`; the server supplies its fallback for chat, but not for transcription.
 - `AgentCatalog.make(configuration)` takes a `ConfigService` and captures a shared HTTP client, but initializes connections and agents only on lookup. It reads configured agent IDs for construction validation, then uses focused `agent`/`agents`/`provider` reads rather than retaining the whole `Config`. For explicit data use `ConfigService.fixed(config)`; factory inputs do not accept a `Config`/service union. Caches and the initialization semaphore belong to the runtime registry, not to `Config`.
 - `AgentCatalog.make(configuration, agents)` also accepts already-created agents such as human input channels, retaining their environment requirements. Duplicate supplied IDs and collisions with configured IDs are rejected.
 - `AgentCatalog.fromAgents(agents)` needs no HTTP client and supports existing startup/test code.
@@ -142,6 +142,13 @@ The output still contains any literal credentials from the source: do not log, s
   This schema does not decode/migrate old `AudioInput` records.
 
 For current capability configuration and enforcement, see [Capabilities architecture](Capabilities_Architecture.md).
+
+### Agent guidelines
+
+Set `agents.<id>.config.guidelines` to an ordered list of strings. Yallmo appends them as a `Guidelines:` bullet list
+in the model's instructions, after the system prompt and before any `<available_skills>` catalog. Guidelines still
+apply when no skills are advertised. Omitting the field or providing an empty list leaves the prompt unchanged; blank
+entries are skipped. Guidelines do not grant any tools or skills.
 
 ### Shared SDLC tool configuration
 

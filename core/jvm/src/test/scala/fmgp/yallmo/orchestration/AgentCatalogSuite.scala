@@ -625,6 +625,68 @@ final class AgentCatalogSuite extends FunSuite {
     assertEquals(result.output, Chunk(MessagePayload.Assistant("Hi")))
   }
 
+  test("configured guidelines appear in native instructions before the skill catalog") {
+    val yaml = """agents:
+                 |  bob:
+                 |    agentType: OAIAgent
+                 |    providerIds: [local]
+                 |    config:
+                 |      model: test-model
+                 |      systemPrompt: Inspect the workspace.
+                 |      guidelines:
+                 |        - Show paths clearly.
+                 |        - Verify changes.
+                 |providers:
+                 |  local:
+                 |    providerType: OAI
+                 |    endpoint: http://localhost:12434/v1
+                 |""".stripMargin
+    val skill = fmgp.yallmo.skill.Skill("guide", "Guide", fmgp.yallmo.skill.SkillContent("MAIN"))
+    val reader = ReadSkillTool(Seq(skill))
+    val base = "Inspect the workspace.\n\nGuidelines:\n- Show paths clearly.\n- Verify changes."
+    val skillCatalog = SkillsToolDefinition.renderCatalog(Seq(skill), Seq(reader.definition))
+    run {
+      for {
+        seen <- Ref.make(Vector.empty[Seq[String]])
+        client = fakeClient(incoming =>
+          incoming.body.asString.flatMap { body =>
+            val instructions = ujson
+              .read(body)("messages")
+              .arr
+              .toVector
+              .filter(_("role").str == "system")
+              .map(_("content").str)
+            seen
+              .update(_ :+ instructions)
+              .as(
+                Response.text(
+                  """{"choices":[{"message":{"role":"assistant","content":"Hi"},"finish_reason":"stop"}]}"""
+                )
+              )
+          }
+        )
+        document <- ZIO.fromEither(ConfigDocument.parse(Path.of("yallmo.yaml"), yaml, Map.empty))
+        catalog <- AgentCatalog
+          .make(
+            ConfigService.fixed(document.config),
+            Chunk.empty[Agent[Any]],
+            StaticContext[Any]("fallback", Chunk(reader.definition), Chunk(skill), Chunk(SkillsToolDefinition)),
+            _ => Chunk(reader)
+          )
+          .provideEnvironment(ZEnvironment(client))
+        resolved <- catalog.resolve(bob)
+        _ <- AgentRunner.invocation(resolved).invoke(MessagePayload.User("Hello"))
+        _ <- AgentRunner
+          .invocation(resolved.withoutFunction(SkillsToolDefinition.ReadSkill))
+          .invoke(MessagePayload.User("Hello"))
+        instructions <- seen.get
+      } yield {
+        assert(skillCatalog.startsWith("<available_skills>"))
+        assertEquals(instructions, Vector(Seq(s"$base\n\n$skillCatalog"), Seq(base)))
+      }
+    }
+  }
+
   test("configured OAI convenience generation requires an explicit model") {
     val current = runtime()
     val result = run {

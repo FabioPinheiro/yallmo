@@ -14,7 +14,13 @@ final class TranscriberSuite extends FunSuite {
     Unsafe.unsafe { unsafe ?=> Runtime.default.unsafe.run(effect).getOrThrowFiberFailure() }
 
   private val human = AgentId("human")
-  private val settings = ConfiguredAgentSettings("explicit-audio-model", "configured voice instructions", None, true)
+  private val settings = ConfiguredAgentSettings(
+    "explicit-audio-model",
+    "configured voice instructions",
+    None,
+    true,
+    guidelines = List("Preserve punctuation.")
+  )
   private val audio = CapturedAudio(
     AudioAttachment(BlobId.fresh(), AudioFormat.Wav, Some("local description")),
     Chunk[Byte](1, 2, 3)
@@ -63,7 +69,10 @@ final class TranscriberSuite extends FunSuite {
       List(audio, secondAudio).zip(requests).map { (value, request) =>
         AgentTurnRequest(
           settings.model,
-          Chunk(value.input, MessagePayload.Instructions(settings.systemPrompt)),
+          Chunk(
+            value.input,
+            MessagePayload.Instructions("configured voice instructions\n\nGuidelines:\n- Preserve punctuation.")
+          ),
           tools = Chunk.empty,
           parallelToolCalls = false,
           options = ProviderGenerateOptions(responseMimeType = None),

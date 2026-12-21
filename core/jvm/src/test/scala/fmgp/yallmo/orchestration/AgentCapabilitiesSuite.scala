@@ -310,6 +310,32 @@ final class AgentCapabilitiesSuite extends FunSuite {
     assert(!bad.getMessage.contains("SECRET_BAD_VALUE"))
   }
 
+  test("guidelines are optional, ordered strings and do not replace the system prompt") {
+    def decode(json: String) = ConfiguredAgentSettings.decode(
+      AgentConfig("OAIAgent", config = json.fromJson[zio.json.ast.Json.Obj].toOption.get),
+      Some("Application prompt")
+    )
+
+    for json <- List(
+        """{"model":"m"}""",
+        """{"model":"m","guidelines":[]}""",
+        """{"model":"m","guidelines":[" "]}"""
+      )
+    do assertEquals(decode(json).map(_.instructions), Right("Application prompt"))
+    assertEquals(
+      decode("""{"model":"m","guidelines":[" First "," ","Second"]}""").map(_.instructions),
+      Right("Application prompt\n\nGuidelines:\n- First\n- Second")
+    )
+    for json <- List(
+        """{"model":"m","guidelines":"SECRET_BAD_VALUE"}""",
+        """{"model":"m","guidelines":[42]}"""
+      )
+    do
+      val error = decode(json).swap.toOption.get
+      assert(error.getMessage.contains("guidelines"))
+      assert(!error.getMessage.contains("SECRET_BAD_VALUE"))
+  }
+
   test("binding intersects policies without widening or hiding unknown configured IDs") {
     val delegate = new Agent[Any] {
       val id = AgentCapabilitiesSuite.this.id

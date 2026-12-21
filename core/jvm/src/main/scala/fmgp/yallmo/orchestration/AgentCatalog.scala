@@ -282,7 +282,7 @@ final class AgentCatalog[-R] private (
               executor <- scalamodeOverride.fold(scalamodeExecutor(definition.scalamodeExecution))(ZIO.succeed(_))
               wired <- ToolWiringResolver.resolve(
                 id,
-                context.copy(systemPrompt = settings.fold("")(_.systemPrompt)),
+                context.copy(systemPrompt = settings.fold("")(_.instructions)),
                 base,
                 tools =>
                   adapter

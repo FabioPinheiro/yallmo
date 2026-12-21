@@ -14,7 +14,7 @@ import zio.json.ast.Json
   * @param providerIds
   *   providers available to the program; empty is structurally valid, but current native adapters require exactly one
   * @param config
-  *   native model/systemPrompt/thinkingLevel/parallelToolCalls settings used during request assembly
+  *   native model/systemPrompt/guidelines/thinkingLevel/parallelToolCalls settings used during request assembly
   * @param capabilities
   *   omitted fields inherit the application's available context; explicit empty allowlists disable capabilities
   * @param budget

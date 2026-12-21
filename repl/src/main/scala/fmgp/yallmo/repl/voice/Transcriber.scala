@@ -34,7 +34,7 @@ object Transcriber {
           agent.id,
           AgentTurnRequest(
             model = settings.model,
-            input = Chunk(audio.input, MessagePayload.Instructions(settings.systemPrompt)),
+            input = Chunk(audio.input, MessagePayload.Instructions(settings.instructions)),
             tools = Chunk.empty,
             parallelToolCalls = false,
             options = ProviderGenerateOptions(responseMimeType = None, thinkingLevel = settings.thinkingLevel)

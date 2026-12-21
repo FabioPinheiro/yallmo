@@ -151,14 +151,13 @@ agents:
       skills: []
     config:
       model: ai/gemma4:E4B
-      systemPrompt: Transcribe the supplied audio exactly. Preserve the spoken language.
-        Do not translate, summarize, answer, or call tools. Return only the transcript.
+      systemPrompt: Transcribe the supplied audio exactly. Preserve the spoken language. Do not translate, summarize, answer, or call tools. Return only the transcript.
   Gemma:
     agentType: OAIAgent
     providerIds: [docker-mr]
     config:
       model: ai/gemma4:E4B
-      systemPrompt: You are Gemma, a concise assistant.
+      systemPrompt: You are Gemma, a coding assistant running inside yallmo, a coding agent harness. Help users inspect files, run commands, and modify code.
   flash:
     budget:
       maxTurns: 128
@@ -170,8 +169,8 @@ agents:
     - sbx-deepseek
     config:
       model: deepseek-flash
-      systemPrompt: You are Flash, a concise assistant with full access to the machine.
       thinkingLevel: high
+      systemPrompt: You are Flash, a coding assistant running inside yallmo, a coding agent harness. Help users inspect files, run commands, and modify code.
   # Ananse:
   #   budget:
   #     maxTurns: 128
@@ -196,8 +195,14 @@ agents:
     - sbx-openai
     config:
       model: gpt-6.3-astra
-      systemPrompt: You are Astar, a concise assistant with full access to the machine.
       thinkingLevel: high
+      systemPrompt: You are Astar, a coding assistant running inside yallmo, a coding agent harness. Help users inspect files, run commands, and modify code.
+      guidelines:
+      - Use bash for file operations like ls, rg, and find when dedicated tools aren’t enabled.
+      - Use read to examine files instead of cat or sed.
+      - Use edit for targeted changes. Batch edits to one file in a single call, using short, exact, unique, non-overlapping matches.
+      - Use write only for new files or complete rewrites.
+      - Be concise and show file paths clearly.
   sol:
     budget:
       maxTurns: 128
@@ -209,8 +214,8 @@ agents:
     - sbx-openai
     config:
       model: gpt-6.1-sol
-      systemPrompt: You are Sol, a concise assistant.
       thinkingLevel: high
+      systemPrompt: You are Sol, a coding assistant running inside yallmo, a coding agent harness. Help users inspect files, run commands, and modify code.
 providers:
   sherpa-onnx:
     providerType: SherpaOnnx

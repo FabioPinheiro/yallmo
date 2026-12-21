@@ -11,7 +11,7 @@ The central rule is: **configuration restricts what trusted application code mak
 
 | Concern | Examples | Owner |
 | --- | --- | --- |
-| Agent settings | Model, system prompt, thinking level, parallel tool calls | `AgentConfig.config`, decoded by `ConfiguredAgentSettings`; used by the application/program to assemble requests |
+| Agent settings | Model, system prompt, guidelines, thinking level, parallel tool calls | `AgentConfig.config`, decoded by `ConfiguredAgentSettings`; used by the application/program to assemble requests |
 | Capability authorization | Which tools, functions and skills an agent may use | `AgentCapabilities`, configured adapters, native programs and `AgentRunner` |
 | Adapter/model support | Whether a request can encode audio or use a particular provider protocol | Concrete agent/provider adapter; actual endpoint/model acceptance may only be known at invocation |
 

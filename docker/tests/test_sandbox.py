@@ -349,6 +349,16 @@ class SandboxConfigurationTests(unittest.TestCase):
         self.assertFalse(any(cap["type"] == "com.docker.sandbox/host-mount@1"
                              for cap in kit["capabilities"]))
 
+    def test_blender_mixin_matches_workload_without_extra_capabilities(self):
+        blender = ROOT / "kit-blender"
+        kit = yaml.safe_load((blender / "kit.yaml").read_text())
+        workload = yaml.safe_load((ROOT / "kit-yallmo/kit.yaml").read_text())
+        self.assertEqual(kit["schemaVersion"], "3")
+        self.assertEqual(kit["kind"], "mixin")
+        self.assertEqual(kit["args"]["image"], workload["args"]["image"])
+        self.assertFalse(kit.get("capabilities"))
+        self.assertTrue((blender / kit["dockerfile"]).is_file())
+
     def test_kits_compose_with_sdk_checkout_and_only_profile_and_skills_mounts(self):
         environment = yaml.safe_load(ENVIRONMENT.read_text())
         self.assertEqual(environment["agent"], "kit-yallmo")
@@ -375,16 +385,14 @@ class SandboxConfigurationTests(unittest.TestCase):
         self.assertTrue(all(port["hostIP"] == "127.0.0.1" for port in environment["ports"]))
         self.assertIn({"sandbox": 8080, "host": 8080, "hostIP": "127.0.0.1"}, environment["ports"])
         sources = [kit["source"] for kit in environment["kits"]]
-        docker_source = "./docker/yallmo-sandbox/kit-docker"
-        # Docker, Git and MCPFS remain independently optional; native systemd
-        # does not require the Docker engine mixin.
-        self.assertEqual([source for source in sources
-                          if source not in {docker_source, "./docker/yallmo-sandbox/kit-git",
-                                            "./docker/yallmo-sandbox/kit-mcpfs"}],
+        optional = {f"./docker/yallmo-sandbox/kit-{name}"
+                    for name in ("blender", "docker", "git", "mcpfs", "ssh-agent")}
+        self.assertEqual([source for source in sources if source not in optional],
                          ["./docker/yallmo-sandbox/kit-yallmo",
                           "./docker/yallmo-sandbox/kit-pi",
                           "./docker/yallmo-sandbox/kit-zsh"])
-        self.assertLessEqual(sources.count(docker_source), 1)
+        for source in optional:
+            self.assertLessEqual(sources.count(source), 1)
 
 
 @unittest.skipUnless(shutil.which("git"), "Git required for skill ignore tests")

@@ -56,7 +56,7 @@ It's very important to update this documentation / skill when:
 
 ## PLANS
 
-- [Blender kit and visual feedback](kit-blender-plan.md) **(proposed, not implemented)**: headless rendering in Docker SBX with `viewImage` and `viewVideo` for agent review.
+- [Blender kit and visual feedback](kit-blender-plan.md): optional Docker SBX `kit-blender` implemented; Yallmo `viewImage` and `viewVideo` for agent review are still proposed.
 
 
 When create architectural plan for Yallmo.

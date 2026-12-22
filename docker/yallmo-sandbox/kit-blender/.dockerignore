@@ -1,0 +1,5 @@
+**
+!kit.yaml
+!kit.dockerfile
+!render.py
+!smoke.py

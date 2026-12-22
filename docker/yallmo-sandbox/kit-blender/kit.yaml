@@ -1,0 +1,10 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: Headless Blender and visual preview dependencies
+dockerfile: ./kit.dockerfile
+args:
+  image:
+    # Match the workload's Python and native library versions.
+    default: docker.io/fmgp/yallmo:latest
+    buildArg: YALLMO_IMAGE

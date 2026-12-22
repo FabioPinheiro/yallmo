@@ -134,6 +134,9 @@ The environment composes a workload and optional mixin kits:
   environment when omitting this kit.
 - `kit-zsh/` — optional mixin: Zsh configuration and separate private persistent Bash/Zsh histories.
 - `kit-docker/` — optional mixin: sandbox-local Docker Engine, Buildx and Compose; see below.
+- [`kit-blender/`](yallmo-sandbox/kit-blender/README.md) — opt-in mixin for headless
+  Cycles CPU rendering with Blender's `bpy`, FFmpeg, FFprobe, Pillow and NumPy.
+  Not enabled in `sbxenv.yaml` by default.
 - [`kit-mcpfs/`](yallmo-sandbox/kit-mcpfs/README.md) — optional mixin: OpenAI MCPFS,
   FUSE 3 and runtime dependencies; requires working runtime FUSE access. SBX
   v0.56.0 does not recognize upstream `fuse@1`; see the compatibility notes.

@@ -10,7 +10,7 @@
     "test": "node --test checks/backend-proxy.test.js && playwright test"
   },
   "devDependencies": {
-    "vite": "7.3.7",
+    "vite": "7.3.8",
     "@playwright/test": "1.58.2"
   }
 }

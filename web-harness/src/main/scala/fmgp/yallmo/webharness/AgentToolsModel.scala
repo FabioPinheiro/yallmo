@@ -1,14 +1,14 @@
 package fmgp.yallmo.webharness
 
 import com.raquo.laminar.api.L.*
-import fmgp.yallmo.server.protocol.YallmoProtocol.{AgentsSkills, ToolsList}
+import fmgp.yallmo.server.protocol.YallmoProtocol.{AgentsInstructions, AgentsSkills, ToolsList}
 import scala.concurrent.Future
 import scala.concurrent.ExecutionContext.Implicits.global
 import scala.util.{Failure, Success, Try}
 
-/** Skills are inspected on demand, independently of tools. Collapsing discards the result. */
-private[webharness] final class AgentSkillsModel(fetch: () => Future[AgentsSkills.Result]) {
-  private val inspection = new InspectionModel[AgentsSkills.Result]
+/** Independent on-demand inspection. Collapsing discards the result; reset invalidates pending responses. */
+private[webharness] class AgentInspectionModel[A](fetch: () => Future[A]) {
+  private val inspection = new InspectionModel[A]
   val state = inspection.state
   val expanded = Var(false)
 
@@ -25,6 +25,12 @@ private[webharness] final class AgentSkillsModel(fetch: () => Future[AgentsSkill
     expanded.set(false)
   }
 }
+
+private[webharness] final class AgentSkillsModel(fetch: () => Future[AgentsSkills.Result])
+    extends AgentInspectionModel(fetch)
+
+private[webharness] final class AgentInstructionsModel(fetch: () => Future[AgentsInstructions.Result])
+    extends AgentInspectionModel(fetch)
 
 private[webharness] final case class AgentToolsState(
     loading: Boolean = false,

@@ -607,6 +607,7 @@ final class ServerApplicationSuite extends FunSuite {
             "skills.list",
             "skills.read",
             "agents.skills",
+            "agents.instructions",
             "skills.availability",
             "blobs.list",
             "blobs.read",
@@ -614,7 +615,7 @@ final class ServerApplicationSuite extends FunSuite {
             "events.unsubscribe"
           )
         )
-        assertEquals(result.methods.size, 19)
+        assertEquals(result.methods.size, 20)
         assertEquals(result.notifications, List(EventsUpdate.method))
         assertEquals(result.identity.role, Role.Viewer)
         failures.foreach { case (reply, expected) =>

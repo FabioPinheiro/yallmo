@@ -269,6 +269,7 @@ final class OrchestratorRpcSuite extends ZSuite {
             "skills.list",
             "skills.read",
             "agents.skills",
+            "agents.instructions",
             "skills.availability",
             "blobs.list",
             "blobs.read",
@@ -289,7 +290,7 @@ final class OrchestratorRpcSuite extends ZSuite {
             "providers.login.cancel"
           )
         )
-        assertEquals(result.methods.size, 35)
+        assertEquals(result.methods.size, 36)
         assertEquals(result.notifications, List(EventsUpdate.method))
         assertEquals(error(changed).code, ErrorCode.Conflict)
         assertEquals(error(removed).code, ErrorCode.Conflict)
@@ -945,11 +946,34 @@ final class OrchestratorRpcSuite extends ZSuite {
     assertEquals(snapshot.info, summary.info)
   }
 
-  testZ("skill endpoints expose cached documents and metadata without inference or skill filesystem rereads") {
+  testZ(
+    "skill and instruction inspection expose cached content without inference, writes or skill filesystem rereads"
+  ) {
     val id = AgentId("configured")
+    val restricted = AgentId("restricted")
+    val echo = AgentId("echo")
+    val broken = AgentId("broken")
     val provider = ProviderId.unsafe("local")
     val config = Config(
-      agents = Map(id -> AgentConfig("OAIAgent", Seq(provider), config = Json.Obj("model" -> Json.Str("model")))),
+      agents = Map(
+        id -> AgentConfig(
+          "OAIAgent",
+          Seq(provider),
+          config = Json.Obj(
+            "model" -> Json.Str("model"),
+            "systemPrompt" -> Json.Str("Full configured prompt <script>alert(1)</script>"),
+            "guidelines" -> Json.Arr(Json.Str("Preserve complete guidance"))
+          )
+        ),
+        restricted -> AgentConfig(
+          "OAIAgent",
+          Seq(provider),
+          config = Json.Obj("model" -> Json.Str("model")),
+          capabilities = fmgp.yallmo.orchestration.config.AgentCapabilities(functions = Some(Set.empty))
+        ),
+        echo -> AgentConfig("EchoAgent"),
+        broken -> AgentConfig("PRIVATE_INVALID_TYPE")
+      ),
       providers = Map(provider -> ProviderConfig.OAI("http://127.0.0.1:1/v1"))
     )
     ZIO.scoped(for {
@@ -990,6 +1014,29 @@ final class OrchestratorRpcSuite extends ZSuite {
       agents <- rpc
         .handle(JsonRpc.Request(Json.Str("agents"), AgentsSkills.method, AgentsSkills.Params(id)).toJson, connection)
         .map(_.get)
+      instructionsFor = (agentId: AgentId) =>
+        rpc
+          .handle(
+            JsonRpc
+              .Request(Json.Str("instructions"), AgentsInstructions.method, AgentsInstructions.Params(agentId))
+              .toJson,
+            connection
+          )
+          .map(_.get)
+      instructions <- instructionsFor(id)
+      noReader <- instructionsFor(restricted)
+      providerFree <- instructionsFor(echo)
+      unknown <- instructionsFor(AgentId("unknown"))
+      unavailable <- instructionsFor(broken)
+      invalidInstructions <- rpc
+        .handle(
+          """{"jsonrpc":"2.0","id":"bad","method":"agents.instructions","params":{"agentId":"configured","extra":true}}""",
+          connection
+        )
+        .map(_.get)
+      expected <- configured.inspectInstructions(id, allowGitCommit = false)
+      sessions <- configured.application.master.listSessions
+      messages <- configured.application.master.listMessages
       availability <- rpc
         .handle(
           JsonRpc
@@ -1013,15 +1060,41 @@ final class OrchestratorRpcSuite extends ZSuite {
       assertEquals(success[AgentsSkills.Result](agents).skills, success[SkillsList.Result](listed).skills)
       assert(success[AgentsSkills.Result](agents).modelDiscoveryAvailable)
       assertEquals(
-        success[SkillsAvailability.Result](availability).agents,
-        Chunk(SkillAgentAvailability(id, true, None))
+        success[SkillsAvailability.Result](availability).agents.find(_.agentId == id),
+        Some(SkillAgentAvailability(id, true, None))
       )
+      val full = success[AgentsInstructions.Result](instructions)
+      assertEquals(full, expected)
+      assert(
+        full.instructions.startsWith(
+          "Full configured prompt <script>alert(1)</script>\n\nGuidelines:\n- Preserve complete guidance"
+        )
+      )
+      assert(full.instructions.contains("<available_skills>"))
+      assert(full.instructions.contains("<name>guide</name>"))
+      assert(full.instructions.contains(fmgp.yallmo.tool.SkillsToolDefinition.ActivationGuidance))
+      assert(!full.instructions.contains("MAIN"))
+      assert(full.tools.flatMap(_.functions).exists(_.name == fmgp.yallmo.tool.SkillsToolDefinition.ReadSkill))
+      assert(!success[AgentsInstructions.Result](noReader).instructions.contains("<available_skills>"))
+      assertEquals(success[AgentsInstructions.Result](noReader).tools, Chunk.empty)
+      assertEquals(success[AgentsInstructions.Result](providerFree), AgentsInstructions.Result("", Chunk.empty))
+      assertEquals(error(unknown).code, ErrorCode.NotFound)
+      assertEquals(error(unavailable), JsonRpc.Error(ErrorCode.Rejected, "Agent instruction context unavailable"))
+      assert(!unavailable.contains("PRIVATE_INVALID_TYPE"))
+      assertEquals(error(invalidInstructions), JsonRpc.Error.InvalidParams)
+      assert(sessions.isEmpty && messages.isEmpty)
       assert(!listed.contains(root.toString))
     })
   }
 
   testZ("skill endpoints require initialization and share existing viewer read access") {
-    val methods = List(SkillsList.method, SkillsRead.method, AgentsSkills.method, SkillsAvailability.method)
+    val methods = List(
+      SkillsList.method,
+      SkillsRead.method,
+      AgentsSkills.method,
+      AgentsInstructions.method,
+      SkillsAvailability.method
+    )
     ZIO.scoped(for {
       configured <- backend
       rpc = new OrchestratorRpc(configured)
@@ -1291,6 +1364,13 @@ final class OrchestratorRpcSuite extends ZSuite {
         rpc
           .handle(JsonRpc.Request(Json.Str("tools"), ToolsList.method, ToolsList.Params(id)).toJson, connection)
           .map(reply => success[ToolsList.Result](reply.get).flatMap(_.functions).map(_.name).toSet)
+      preview = (connection: OrchestratorRpc.Connection, id: AgentId) =>
+        rpc
+          .handle(
+            JsonRpc.Request(Json.Str("instructions"), AgentsInstructions.method, AgentsInstructions.Params(id)).toJson,
+            connection
+          )
+          .map(reply => success[AgentsInstructions.Result](reply.get).tools.flatMap(_.functions).map(_.name).toSet)
       invokeCommit = (connection: OrchestratorRpc.Connection, id: AgentId, author: AgentId) => {
         val payload = MessagePayload.ToolCall(
           FunctionCall(
@@ -1307,6 +1387,9 @@ final class OrchestratorRpcSuite extends ZSuite {
       visible <- list(granted, executable)
       restricted <- ZIO.foreach(List(denied, claimed, viewer))(list(_, executable))
       restrictedAgent <- list(granted, readOnly)
+      previewVisible <- preview(granted, executable)
+      previewRestricted <- ZIO.foreach(List(denied, claimed, viewer))(preview(_, executable))
+      previewAgent <- preview(granted, readOnly)
       results <- ZIO.foreach(List((denied, executable, bob), (claimed, executable, alice), (granted, readOnly, alice)))(
         (connection, id, author) => invokeCommit(connection, id, author)
       )
@@ -1314,6 +1397,9 @@ final class OrchestratorRpcSuite extends ZSuite {
       result <- invokeCommit(granted, executable, alice)
       after <- writes.get
     } yield {
+      assertEquals(previewVisible, visible)
+      assertEquals(previewRestricted, restricted)
+      assertEquals(previewAgent, restrictedAgent)
       assertEquals(visible, Set(Git.Inspect, Git.Commit))
       assertEquals(restricted, List.fill(3)(Set(Git.Inspect)))
       assertEquals(restrictedAgent, Set(Git.Inspect))

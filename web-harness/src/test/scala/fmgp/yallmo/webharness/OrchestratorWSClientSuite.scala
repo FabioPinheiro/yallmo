@@ -104,6 +104,24 @@ final class OrchestratorWSClientSuite extends FunSuite {
     }
   }
 
+  test("instruction inspection sends one typed read-only request and preserves the complete result") {
+    val h = new Harness()
+    val id = AgentId("agent1")
+    val expected = AgentsInstructions.Result("System\n\n<available_skills>…</available_skills>\nGuidance", Chunk.empty)
+    for {
+      _ <- h.initialize()
+      inspecting = h.client.agentInstructions(id)
+      request <- h.awaitRequest(AgentsInstructions.method)
+      _ = assertEquals(request.params.toJson.fromJson[AgentsInstructions.Params], Right(AgentsInstructions.Params(id)))
+      _ = h.reply(request, expected.toJsonAST.fold(fail(_), identity))
+      result <- inspecting
+    } yield {
+      assertEquals(result, expected)
+      assertEquals(h.sent.map(_.method).toList, List(Initialize.method, AgentsInstructions.method))
+      h.client.close()
+    }
+  }
+
   test("connection attempts have a deadline even before the socket opens") {
     val h = new Harness(timeout = 30)
     h.client.connect().failed.map { error =>

@@ -313,6 +313,8 @@ final class OrchestratorWSClient private[webharness] (
   def skill(name: String, section: Option[String] = None): Future[SkillsRead.Result] =
     request(SkillsRead.method, SkillsRead.Params(name, section))
   def agentSkills(id: AgentId): Future[AgentsSkills.Result] = request(AgentsSkills.method, AgentsSkills.Params(id))
+  def agentInstructions(id: AgentId): Future[AgentsInstructions.Result] =
+    request(AgentsInstructions.method, AgentsInstructions.Params(id))
   def skillAvailability(name: String): Future[SkillsAvailability.Result] =
     request(SkillsAvailability.method, SkillsAvailability.Params(name))
   def blobs(): Future[List[BlobId]] = request[Empty, BlobsList.Result](BlobsList.method, Empty()).map(_.toList)

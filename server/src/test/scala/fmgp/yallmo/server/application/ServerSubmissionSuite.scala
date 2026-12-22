@@ -245,7 +245,7 @@ final class ServerSubmissionSuite extends FunSuite {
             Chunk(human, UserId.websiteAgent(UserId(AgentId.value(human).stripPrefix("user-"))))
           )
         )
-        assertEquals(info.get.methods.size, 35)
+        assertEquals(info.get.methods.size, 36)
         assertEquals(info.get.configuredAgentIds, Some(Chunk(first, second)))
         assertEquals(count, 1)
         assertEquals(stored.messages.map(_.agentId), Chunk(human, first))
@@ -963,7 +963,7 @@ final class ServerSubmissionSuite extends FunSuite {
         }
       } yield results.foreach { case (info, code) =>
         assertEquals(info.identity.role, Role.Viewer)
-        assertEquals(info.methods.size, 19)
+        assertEquals(info.methods.size, 20)
         assertEquals(code, ErrorCode.Forbidden)
       }
     })

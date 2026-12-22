@@ -605,7 +605,7 @@ object App {
                   div(
                     p(
                       cls := "muted",
-                      "Use Inspect tools or Inspect skills to view a configured agent’s effective capabilities. Select an inspected skill name to read its details. Inspection does not run inference or execute tools."
+                      "Use Inspect: Tools, Skills or Instructions to view a configured agent’s effective capabilities and full prompt. Select an inspected skill name to read its details. Inspection does not run inference or execute tools."
                     ),
                     ul(
                       cls := "agent-tools-list",
@@ -614,7 +614,8 @@ object App {
                           id,
                           chat.state.signal.map(_.agents.contains(AgentId(id))).distinct,
                           client.tools,
-                          client.agentSkills
+                          client.agentSkills,
+                          client.agentInstructions
                         )
                       }
                     )

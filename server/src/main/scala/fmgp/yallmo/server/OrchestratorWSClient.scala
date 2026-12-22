@@ -190,6 +190,8 @@ final class OrchestratorWSClient private (
   def readSkill(params: SkillsRead.Params): IO[Error, SkillsRead.Result] = request(SkillsRead.method, params)
   def agentSkills(agentId: AgentId): IO[Error, AgentsSkills.Result] =
     request(AgentsSkills.method, AgentsSkills.Params(agentId))
+  def agentInstructions(agentId: AgentId): IO[Error, AgentsInstructions.Result] =
+    request(AgentsInstructions.method, AgentsInstructions.Params(agentId))
   def skillAvailability(name: String): IO[Error, SkillsAvailability.Result] =
     request(SkillsAvailability.method, SkillsAvailability.Params(name))
   override def listBlobIds: IO[Error, Chunk[BlobId]] = request(BlobsList.method, Empty())

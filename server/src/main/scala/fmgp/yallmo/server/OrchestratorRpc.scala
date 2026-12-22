@@ -131,6 +131,7 @@ private[server] final class OrchestratorRpc(
     SkillsList.method,
     SkillsRead.method,
     AgentsSkills.method,
+    AgentsInstructions.method,
     SkillsAvailability.method,
     BlobsList.method,
     BlobsRead.method,
@@ -427,6 +428,16 @@ private[server] final class OrchestratorRpc(
           case AgentsSkills.method =>
             decode[AgentsSkills.Params](params)
               .flatMap(request => skills.agentsSkills(request.agentId))
+              .flatMap(encode(_))
+          case AgentsInstructions.method =>
+            decode[AgentsInstructions.Params](params)
+              .flatMap(request =>
+                configured.inspectInstructions(request.agentId, allowGitCommit(connection)).mapError {
+                  case _: YallmoError.UnknownAgent =>
+                    JsonRpc.Error(ErrorCode.NotFound, "No configured instruction context for this agent")
+                  case _ => JsonRpc.Error(ErrorCode.Rejected, "Agent instruction context unavailable")
+                }
+              )
               .flatMap(encode(_))
           case SkillsAvailability.method =>
             decode[SkillsAvailability.Params](params)

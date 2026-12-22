@@ -852,9 +852,26 @@ dispatchers, artifact locations or runner metadata are serialized. It uses the s
 adapter/context and run resolution-time wiring, but never runs inference, invokes a function, creates a session or writes
 messages. Empty means no effective callable functions. Unknown/nonconfigured IDs (including human/presence and registered-only
 agents) return NotFound; context-resolution failures return Rejected with a sanitized message. The browser's Agents page loads
-schemas only on explicit **Inspect tools** / **Retry tools** actions. After a successful read, **Collapse tools** hides and
-discards the local result without sending a request. The button returns to **Inspect tools**; another inspection makes a
+schemas only on explicit **Tools** / **Retry tools** actions in **Inspect: [Tools] [Skills] [Instructions]**. Clicking
+**Tools** again hides and discards the local result without sending a request; another inspection makes a
 new read-only request against the server's effective context, not a reload of configuration or skill files.
+
+### Agent instruction inspection
+
+`agents.instructions` accepts strict `{agentId}` parameters and is available to initialized Viewers and Operators.
+It returns `{instructions: String, tools: ToolsList.Tool[]}`. `instructions` is the complete final provider-neutral system
+text, including configured guidelines, a fresh default-workspace snapshot when applicable, and effective skill catalog /
+activation / search guidance. It uses `AgentTurnRequest.modelInput`, the same final-input projection as native execution.
+`tools` contains complete effective schemas in the same grouped shape as `tools.list`, after account-level narrowing
+(including the authenticated `gitCommit` grant). Schemas are sent separately to providers, not added to instruction text.
+
+This explicit inspection reveals configured prompt text to existing trusted-client read users; agent summaries and
+initialization still never include prompts. It excludes conversation history, client directives, loaded skill bodies and
+provider-owned/internal instructions. Provider-free agents return empty instructions and tools. Unknown/nonconfigured IDs
+return NotFound; resolution failures return Rejected with a generic message. Resolution may initialize adapters/validate
+roots, but never invokes a tool, runs inference, creates sessions or writes messages. Prompt text is never abbreviated;
+the existing maximum wire response size still applies (oversized results fail rather than returning a partial prompt).
+The Agents page fetches only on **Instructions**, discards content on collapse/unmount/reconnect, and retries only explicitly.
 
 ### Skills inspection
 

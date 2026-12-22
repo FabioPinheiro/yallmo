@@ -2,7 +2,7 @@ package fmgp.yallmo.webharness
 
 import com.raquo.laminar.api.L.*
 import fmgp.yallmo.model.AgentId
-import fmgp.yallmo.server.protocol.YallmoProtocol.{AgentsSkills, ToolsList}
+import fmgp.yallmo.server.protocol.YallmoProtocol.{AgentsInstructions, AgentsSkills, ToolsList}
 import fmgp.yallmo.server.protocol.YallmoProtocol.given
 import fmgp.yallmo.tool.FunctionToolDefinition
 import scala.concurrent.Future
@@ -13,39 +13,49 @@ private[webharness] object AgentToolsView {
       id: String,
       configured: Signal[Boolean],
       fetch: AgentId => Future[ToolsList.Result],
-      fetchSkills: AgentId => Future[AgentsSkills.Result]
+      fetchSkills: AgentId => Future[AgentsSkills.Result],
+      fetchInstructions: AgentId => Future[AgentsInstructions.Result]
   ): HtmlElement = {
+    val instructions = new AgentInstructionsModel(() => fetchInstructions(AgentId(id)))
+    val instructionsState = instructions.state.signal
     val skills = new AgentSkillsModel(() => fetchSkills(AgentId(id)))
     val model = new AgentToolsModel(() => fetch(AgentId(id)))
     val state = model.state.signal
     val skillState = skills.state.signal
     val toolsPanelId = s"agent-tools-${scala.scalajs.js.URIUtils.encodeURIComponent(id)}"
     val skillsPanelId = s"agent-skills-${scala.scalajs.js.URIUtils.encodeURIComponent(id)}"
+    val instructionsPanelId = s"agent-instructions-${scala.scalajs.js.URIUtils.encodeURIComponent(id)}"
     val toolsLabel = state.map { s =>
       if s.loading then "Loading tools…"
-      else if s.tools.nonEmpty then "Collapse tools"
       else if s.error.nonEmpty then "Retry tools"
-      else "Inspect tools"
+      else "Tools"
     }
     val skillsLabel = skillState.map { s =>
       if s.loading then "Loading skills…"
-      else if s.value.nonEmpty then "Collapse skills"
       else if s.error.nonEmpty then "Retry skills"
-      else "Inspect skills"
+      else "Skills"
+    }
+    val instructionsLabel = instructionsState.map { s =>
+      if s.loading then "Loading instructions…"
+      else if s.error.nonEmpty then "Retry instructions"
+      else "Instructions"
     }
     li(
       cls := "agent-tools-card",
-      configured.distinct --> (known => if !known then { model.reset(); skills.reset() }),
-      onUnmountCallback { _ => model.reset(); skills.reset() },
+      configured.distinct --> (known => if !known then { model.reset(); skills.reset(); instructions.reset() }),
+      onUnmountCallback { _ => model.reset(); skills.reset(); instructions.reset() },
       div(
         cls := "agent-tools-heading",
         h3(code(id)),
         div(
           cls := "agent-inspection-actions",
+          span(cls := "muted", "Inspect:"),
           button(
             typ := "button",
-            disabled <-- state.map(_.loading).combineWith(configured).map((loading, known) => loading || !known),
-            aria.label <-- toolsLabel.map(label => s"$label for $id"),
+            disabled <-- configured.map(!_),
+            aria.disabled <-- state.map(_.loading),
+            aria.busy <-- state.map(_.loading),
+            aria.label := s"Inspect tools for $id",
             aria.expanded <-- model.expanded.signal,
             aria.controls := toolsPanelId,
             child.text <-- toolsLabel,
@@ -53,12 +63,25 @@ private[webharness] object AgentToolsView {
           ),
           button(
             typ := "button",
-            disabled <-- skillState.map(_.loading).combineWith(configured).map((loading, known) => loading || !known),
-            aria.label <-- skillsLabel.map(label => s"$label for $id"),
+            disabled <-- configured.map(!_),
+            aria.disabled <-- skillState.map(_.loading),
+            aria.busy <-- skillState.map(_.loading),
+            aria.label := s"Inspect skills for $id",
             aria.expanded <-- skills.expanded.signal,
             aria.controls := skillsPanelId,
             child.text <-- skillsLabel,
             onClick --> (_ => skills.toggle())
+          ),
+          button(
+            typ := "button",
+            disabled <-- configured.map(!_),
+            aria.disabled <-- instructionsState.map(_.loading),
+            aria.busy <-- instructionsState.map(_.loading),
+            aria.label := s"Inspect instructions for $id",
+            aria.expanded <-- instructions.expanded.signal,
+            aria.controls := instructionsPanelId,
+            child.text <-- instructionsLabel,
+            onClick --> (_ => instructions.toggle())
           )
         )
       ),
@@ -66,6 +89,35 @@ private[webharness] object AgentToolsView {
         cls := "muted",
         hidden <-- configured,
         "Presence or registered-only agent: no configured capability context to inspect."
+      ),
+      sectionTag(
+        idAttr := instructionsPanelId,
+        cls := "agent-instructions",
+        hidden <-- instructions.expanded.signal.combineWith(configured).map((expanded, known) => !expanded || !known),
+        p(
+          cls := "muted",
+          role := "status",
+          child.text <-- instructionsState.map(s => if s.loading then "Loading instructions…" else "")
+        ),
+        child <-- instructionsState.map(_.error).map {
+          case Some(error) => p(cls := "error", role := "alert", error)
+          case None        => emptyNode
+        },
+        child <-- instructionsState.map(_.value).map {
+          case Some(value) =>
+            div(
+              h4("System prompt / instructions"),
+              if value.instructions.isEmpty then p(cls := "muted", "This agent does not send model instructions.")
+              else
+                pre(
+                  tabIndex := 0,
+                  role := "region",
+                  aria.label := s"Full instructions for $id",
+                  code(value.instructions)
+                )
+            )
+          case None => emptyNode
+        }
       ),
       sectionTag(
         idAttr := skillsPanelId,

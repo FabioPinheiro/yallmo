@@ -296,6 +296,16 @@ final class YallmoProtocolSuite extends FunSuite {
     assertEquals(availability.toJson.fromJson[SkillsAvailability.Result], Right(availability))
   }
 
+  test("instruction inspection uses strict agent parameters and preserves complete prompt and schemas") {
+    assertEquals(AgentsInstructions.method, "agents.instructions")
+    assertWire(AgentsInstructions.Params(agentId), s"""{"agentId":${agentId.toJson}}""")
+    assert("{}".fromJson[AgentsInstructions.Params].isLeft)
+    assert(s"""{"agentId":${agentId.toJson},"extra":true}""".fromJson[AgentsInstructions.Params].isLeft)
+    assert("""{"agentId":" "}""".fromJson[AgentsInstructions.Params].isLeft)
+    val result = AgentsInstructions.Result("<available_skills>\n" + "guidance 📝\n" * 1000, Chunk.empty)
+    assertEquals(result.toJson.fromJson[AgentsInstructions.Result], Right(result))
+  }
+
   test("manual Scalamode selector is optional, strict and outside persisted code-only input") {
     val message = Message(
       MessageData(

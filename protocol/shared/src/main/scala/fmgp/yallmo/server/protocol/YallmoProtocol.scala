@@ -487,6 +487,18 @@ object YallmoProtocol {
     final case class Result(skills: Chunk[SkillSummary], modelDiscoveryAvailable: Boolean) derives JsonCodec
   }
 
+  /** Explicit configured-context preview, not conversation history or provider-owned instructions. */
+  object AgentsInstructions {
+    val method: String = "agents.instructions"
+    @jsonNoExtraFields
+    final case class Params(agentId: AgentId) derives JsonCodec
+
+    /** Final provider-neutral instruction text (including skill advertisement/guidance), plus separately sent schemas.
+      * Empty instructions indicate a provider-free agent. Content is complete, never abbreviated.
+      */
+    final case class Result(instructions: String, tools: ToolsList.Result) derives JsonCodec
+  }
+
   object SkillsAvailability {
     val method: String = "skills.availability"
     @jsonNoExtraFields

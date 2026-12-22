@@ -1,6 +1,6 @@
 package fmgp.yallmo.webharness
 
-import fmgp.yallmo.server.protocol.YallmoProtocol.{AgentsSkills, SkillSummary, ToolsList}
+import fmgp.yallmo.server.protocol.YallmoProtocol.{AgentsInstructions, AgentsSkills, SkillSummary, ToolsList}
 import fmgp.yallmo.tool.{FunctionKey, FunctionToolDefinition, ScalamodeApi, ScalamodeServiceApi, ToolKey}
 import munit.FunSuite
 import scala.collection.mutable
@@ -205,6 +205,69 @@ final class AgentToolsModelSuite extends FunSuite {
         assert(!h.model.state.now().loading)
         assert(!h.model.expanded.now())
         assertEquals(h.requests.size, 2)
+      }
+    }
+  }
+
+  test("instructions are lazy and independent, preserve full content, and collapse refetches") {
+    val requests = mutable.ArrayBuffer.empty[Promise[AgentsInstructions.Result]]
+    val model = new AgentInstructionsModel(() => {
+      val request = Promise[AgentsInstructions.Result]()
+      requests += request
+      request.future
+    })
+    val skills = new SkillsHarness
+    val toolHarness = new Harness
+    assert(requests.isEmpty)
+    val full = AgentsInstructions.Result("<available_skills>\n" + "Full guidance 📝\n" * 1000, tools)
+    model.toggle()
+    model.toggle()
+    assertEquals(requests.size, 1)
+    assert(skills.requests.isEmpty && toolHarness.requests.isEmpty)
+    requests.head.success(full)
+    tick().flatMap { _ =>
+      assertEquals(model.state.now().value, Some(full))
+      model.toggle()
+      assert(!model.expanded.now())
+      assertEquals(model.state.now().value, None)
+      assertEquals(requests.size, 1)
+      model.toggle()
+      assertEquals(requests.size, 2)
+      requests.last.success(AgentsInstructions.Result("", Chunk.empty))
+      tick().map { _ =>
+        model.toggle()
+        assert(!model.expanded.now())
+        assertEquals(model.state.now().value, None)
+      }
+    }
+  }
+
+  test("instruction errors retry explicitly; reset invalidates late replies without replacing a newer request") {
+    val requests = mutable.ArrayBuffer.empty[Promise[AgentsInstructions.Result]]
+    val model = new AgentInstructionsModel(() => {
+      val request = Promise[AgentsInstructions.Result]()
+      requests += request
+      request.future
+    })
+    model.toggle()
+    requests.head.failure(new RuntimeException("Instruction context unavailable"))
+    tick().flatMap { _ =>
+      assertEquals(model.state.now().error, Some("Instruction context unavailable"))
+      assertEquals(requests.size, 1)
+      model.toggle()
+      model.reset()
+      model.toggle()
+      requests(1).success(AgentsInstructions.Result("stale", Chunk.empty))
+      tick().flatMap { _ =>
+        assert(model.state.now().loading)
+        assertEquals(model.state.now().value, None)
+        requests.last.success(AgentsInstructions.Result("fresh", tools))
+        tick().map { _ =>
+          assertEquals(model.state.now().value, Some(AgentsInstructions.Result("fresh", tools)))
+          model.reset()
+          assert(!model.expanded.now())
+          assertEquals(model.state.now().value, None)
+        }
       }
     }
   }

@@ -122,9 +122,9 @@ handling without resending restart. See [SBX setup](../docker/yallmo-sandbox/kit
 
 ## Skills inspection
 
-Agents offers separate **Inspect tools** and **Inspect skills** buttons. Neither inspection runs automatically.
-Available skills stay hidden until **Inspect skills** is clicked, then appear as linked names only. After inspection,
-**Collapse skills** hides and discards the result, returning the button to **Inspect skills**. Inspecting again makes a new
+Agents offers **Inspect: [Tools] [Skills] [Instructions]**. All three are independent, on-demand reads.
+Available skills stay hidden until **Skills** is clicked, then appear as linked names only. Clicking **Skills** again
+hides and discards the result. Inspecting again makes a new
 read-only server request. Select a name to open
 `#/skills/<name>` with the catalog collapsed and the skill reader visible. Registered-only/presence agents have no
 inspectable configured context; they are not presented as agents with zero skills.
@@ -241,7 +241,7 @@ not duplicated core PlanTask/PlanIntent codecs. The cross-projects use
 
 ## Agent tool inspection
 
-Open **Agents** (`#/agents`) and click **Inspect tools** on a configured agent. The read-only `tools.list` request shows
+Open **Agents** (`#/agents`) and click **Tools** in the Inspect row on a configured agent. The read-only `tools.list` request shows
 its effective tool and function counts after capability filtering and tool wiring. Tools are grouped under their tool keys;
 each function key is a keyboard-accessible disclosure, collapsed initially. Expanding a function shows its description
 directly, with a separate disclosure for input-schema/raw function JSON. An empty list is explicitly identified; presence/human and registered-only IDs have no configured tool
@@ -252,10 +252,24 @@ shows its description and supplied Scala interface declarations/method signature
 **Built-in Scala API (tool / ZIO)** reference is also available. Partial read/list bindings show only permitted methods. Pure bindings
 explicitly report no additional services; bindings without interface documentation say so rather than guessing.
 The full LLM tool description is shown inline inside its function, like other function descriptions. No RPC endpoints, tickets, dispatchers, artifact paths
-or private runtime implementations are included. After inspection, **Collapse tools** hides and discards the result,
-returning the button to **Inspect tools**. Inspecting again makes a new read-only server request; there is no Expand action.
+or private runtime implementations are included. After inspection, clicking **Tools** again hides and discards the result. Inspecting again makes a new read-only server request; there is no Expand action.
 Failed requests can be retried explicitly using **Retry tools** / **Retry skills**. There is no source/configuration reload action.
 Reconnect, page refresh and leaving the page discard inspection state; late replies cannot overwrite a new view.
+
+## Agent instruction inspection
+
+On **Agents**, click **Instructions** to fetch `agents.instructions` for that configured agent. It shows the complete
+provider-neutral system instruction text, including configured guidelines, the default workspace snapshot when applicable,
+and the effective skill advertisement/activation/search guidance produced by the same final-input projection as execution.
+Tool/function schemas remain in **Tools**, rather than being duplicated in **Instructions**; providers receive them as
+separate request fields, not system-prompt text. Instruction content is rendered as text, never interpreted as HTML or Markdown.
+
+This is a fresh default-context preview, not a stored conversation request or provider-internal prompt. It excludes
+conversation directives, history, previously loaded skill bodies, and provider-owned instructions. Provider-free agents
+explicitly report no model instructions. No inference, function invocation or history write occurs. Resolution may lazily
+initialize configured adapters and validate roots, as with tool inspection. Clicking **Instructions** again discards the
+result; retry is explicit after errors, and leaving/reconnecting invalidates late replies. Prompts are not abbreviated;
+an oversized response fails under the existing wire limit rather than silently truncating the content.
 
 ## Providers and ChatGPT login
 

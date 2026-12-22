@@ -12,9 +12,10 @@ import fmgp.yallmo.model.{
   MessageId,
   MessagePayload,
   UserId,
+  WorkspaceContext,
   YallmoError
 }
-import fmgp.yallmo.model.llm.ProviderContinuation
+import fmgp.yallmo.model.llm.{AgentTurnRequest, ProviderContinuation}
 import fmgp.yallmo.orchestration.*
 import fmgp.yallmo.server.jsonrpc.JsonRpc
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
@@ -93,6 +94,30 @@ final class ServerExecutionService private[application] (
   ): IO[YallmoError, ResolvedAgent] =
     application.resolve(agentId, scalamodeOverride).map { selection =>
       if allowGitCommit then selection else selection.withoutFunction(RepositoryChangesToolDefinition.Commit)
+    }
+
+  /** Preview a fresh default workspace context without inference, history writes or tool execution. Uses the same
+    * final-input projection as native model requests; schemas remain separate from the instruction text.
+    */
+  private[server] def inspectInstructions(
+      agentId: AgentId,
+      allowGitCommit: Boolean
+  ): IO[YallmoError, AgentsInstructions.Result] =
+    for {
+      selection <- resolveForCaller(agentId, allowGitCommit)
+      bound <- application.bindAccepted(selection, WorkspaceContext.Here)
+    } yield {
+      val instructions = bound.settings.fold("") { settings =>
+        AgentTurnRequest(
+          model = settings.model,
+          input = Seq(MessagePayload.Instructions(bound.systemPrompt)),
+          tools = bound.context.functions,
+          skills = bound.context.skills
+        ).modelInput
+          .collect { case MessagePayload.Instructions(text) => text }
+          .mkString("\n\n")
+      }
+      AgentsInstructions.Result(instructions, ToolsList.from(bound.context.tools))
     }
 
   /** Admits a session turn, resolves its agent, checks request policy and delegates prompt acceptance to orchestration.

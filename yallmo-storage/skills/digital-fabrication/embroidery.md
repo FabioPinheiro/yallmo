@@ -12,10 +12,12 @@ With `skill` set as in [the main instructions](SKILL.md), supply the output base
 
 ```sh
 blender --background --factory-startup design.blend --python-exit-code 1 \
-  --python "$skill/scripts/embroider.py" -- design
+  --python "$skill/scripts/embroider.py" -- design --jef-plus
 ```
 
-This produces `design.jef` (preferred for the Elna), `design.dst` (no thread colours) and `design.png` (stitch preview, not a physical-scale template). Review the path, check size and placement on the machine and sew a test before using the garment.
+`--jef-plus` adds `design.jef+` to the usual `design.jef` (standard JEF, the Elna fallback), `design.dst` (no thread colours) and `design.png` (stitch preview, not a physical-scale template). Omit the flag for the original three outputs.
+
+**JEF+ is experimental.** The writer follows the [EmbroidePy `-me.jef+` samples](https://github.com/EmbroidePy/samples) and stores one centred design at 100% scale, not separate editable petals or Bézier curves. Keep the `.blend` for editing. Import and editing on the Elna 830L are not yet verified. Check size, orientation, colour and placement on the machine and sew a test on scrap before using the garment.
 
 ## Example: flower
 
@@ -23,7 +25,7 @@ Run in an empty directory to create `flower.blend` and export the example:
 
 ```sh
 blender --background --factory-startup --python-exit-code 1 \
-  --python "$skill/tests/flower.py" --python "$skill/scripts/embroider.py" -- flower
+  --python "$skill/tests/flower.py" --python "$skill/scripts/embroider.py" -- flower --jef-plus
 ```
 
-The exporter test checks that JEF and DST contain the same 257 needle drops across 50 × 50 mm. The flower has not been sewn on the 830L.
+The exporter test checks the JEF+ header and embedded design, and verifies that JEF+, JEF and DST contain the same 257 needle drops across 50 × 50 mm. The flower has not been sewn on the 830L.

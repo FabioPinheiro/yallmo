@@ -31,7 +31,8 @@
 | Maximum machine embroidery area | 200 × 360 mm with the appropriate hoop |
 | Main projects | Children's clothing and decorative illustrations |
 | Transfer | USB flash drive or direct PC connection |
-| Preferred format | JEF, which includes thread colour information |
-| Other supported formats | JEF+, JPX and DST (DST omits thread colours) |
+| Preferred format | JEF+ (editable JEF) when a verified JEF+ writer is available |
+| Fallback format | Standard JEF, which includes thread colour information |
+| Other supported formats | JPX and DST (DST omits thread colours) |
 
 See [Elna’s machine specifications](https://usa.elna.com/produit/expressive-830l/) and the [instruction manual, page 62](https://usa.elna.com/wp-content/uploads/sites/14/2019/11/IM_eXpressive830L_EN_Final.pdf#page=64).

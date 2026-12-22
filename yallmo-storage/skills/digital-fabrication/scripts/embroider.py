@@ -1,8 +1,10 @@
 """Export a continuous Blender Bézier path as single-colour running stitches."""
 
 import argparse
+from io import BytesIO
 from math import ceil, dist
 from pathlib import Path
+import struct
 import sys
 
 import bpy
@@ -66,14 +68,39 @@ def needle_drops(scene):
     return drops
 
 
-def export(base, drops):
+def encode_jef_plus(jef):
+    """Wrap pyembroidery's JEF as one centred, unscaled JEF+ design."""
+    offset, = struct.unpack_from("<I", jef)
+    colours, words = struct.unpack_from("<II", jef, 24)
+    if offset != 116 + 8 * colours or len(jef) != offset + 2 * words or not jef.endswith(b"\x80\x10"):
+        raise ValueError("Unexpected JEF layout; cannot build JEF+")
+
+    # Layout observed in https://github.com/EmbroidePy/samples (*-me.jef+).
+    # Both copies use flag 1 and two padding bytes after the counted END word.
+    design = struct.pack("<II", offset, 1) + jef[8:] + b"\0\0"
+    extension = struct.pack("<8x8sIH", b"JANOME", 1, 0)
+    header = struct.pack("<I", offset + len(extension)) + design[4:offset] + extension
+
+    # One component: directory with byte sum, then a 36-byte placement record
+    # and the original design with its own (unextended) stitch offset.
+    directory = struct.pack("<4I", 1, 1, 36, sum(design))
+    placement = struct.pack("<9I", 0, len(design), 0, 0, 100, 0, 0, 0, 0)
+    return header + design[offset:] + directory + placement + design
+
+
+def export(base, drops, *, jef_plus=False):
     pattern = EmbPattern()
     pattern.add_thread("#6946a6")
     pattern.add_stitch_absolute(JUMP, *drops[0])
     for x, y in drops:
         pattern.add_stitch_absolute(STITCH, x, y)
     pattern.end()
-    write_jef(pattern, str(base) + ".jef")
+    buffer = BytesIO()
+    write_jef(pattern, buffer)
+    jef = buffer.getvalue()
+    Path(str(base) + ".jef").write_bytes(jef)
+    if jef_plus:
+        Path(str(base) + ".jef+").write_bytes(encode_jef_plus(jef))
     write_dst(pattern, str(base) + ".dst")
 
     radius = max(max(abs(x), abs(y)) for x, y in drops)
@@ -85,12 +112,14 @@ def export(base, drops):
     for x, y in coords:
         draw.ellipse((x - 6, y - 6, x + 6, y + 6), fill="#452671")
     image.resize((800, 800), Image.Resampling.LANCZOS).save(str(base) + ".png")
-    print(f"Exported {base}.jef, .dst and .png: {len(drops)} needle drops")
+    formats = ".jef+, .jef" if jef_plus else ".jef"
+    print(f"Exported {base}{formats}, .dst and .png: {len(drops)} needle drops")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base", type=Path, help="output path without extension")
+    parser.add_argument("--jef-plus", action="store_true", help="also export experimental single-design JEF+")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [])
     bpy.context.view_layer.update()  # Apply pending transforms from preceding Blender scripts.
-    export(args.base, needle_drops(bpy.context.scene))
+    export(args.base, needle_drops(bpy.context.scene), jef_plus=args.jef_plus)

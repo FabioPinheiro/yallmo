@@ -1,5 +1,6 @@
 **
 !kit.yaml
 !kit.dockerfile
-!render.py
-!smoke.py
+!tests/
+!tests/probe.py
+!tests/smoke.py

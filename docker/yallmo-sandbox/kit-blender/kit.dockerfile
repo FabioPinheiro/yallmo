@@ -33,11 +33,20 @@ cd /
 rm -rf /tmp/debs /tmp/runtime /var/lib/apt/lists/*
 EXPORT_RUNTIME
 
+# Pure Python wheel shared by Ubuntu's Blender and system Python. Exclude its
+# unrelated top-level test package; keep the distribution metadata and licence.
+ADD --checksum=sha256:bdc63706986d42fd80efb3541e0995e452eb071f36bccd9ecb4d07bf33307c79 \
+    https://files.pythonhosted.org/packages/7a/fa/e1ffc9cf74ae0c952be6f7147abde060a68d2bb3559170914ac19eb9f854/pyembroidery-1.5.1-py2.py3-none-any.whl /tmp/pyembroidery.whl
+RUN --network=none mkdir -p /out/usr/lib/python3/dist-packages && \
+    unzip -q /tmp/pyembroidery.whl 'pyembroidery/*' 'pyembroidery-*.dist-info/*' \
+    -d /out/usr/lib/python3/dist-packages && \
+    chmod -R u=rwX,go=rX /out/usr/lib/python3/dist-packages/pyembroidery*
+
 # Test only the exported files on a fresh workload, offline and unprivileged.
 FROM ${YALLMO_IMAGE} AS blender-check
 USER root
 COPY --from=blender-runtime /out/ /
-COPY --chmod=644 render.py smoke.py /tmp/kit-blender/
+COPY --chmod=644 tests/probe.py tests/smoke.py /tmp/kit-blender/
 RUN chmod 755 /tmp/kit-blender
 USER agent
 RUN --network=none python3 /tmp/kit-blender/smoke.py && touch /tmp/blender-checked

@@ -1,4 +1,4 @@
-"""Check the headless render and image/video preview dependencies as agent."""
+"""Check the kit's dependencies without a checkout or mounted skills."""
 
 import json
 from pathlib import Path
@@ -7,13 +7,18 @@ from tempfile import TemporaryDirectory
 
 import numpy as np
 from PIL import Image
+from pyembroidery import read_dst, read_jef
 
 
 def check(work):
     subprocess.run([
         "blender", "--background", "--factory-startup", "--threads", "2",
-        "--python-exit-code", "1", "--python", str(Path(__file__).with_name("render.py")),
+        "--python-exit-code", "1", "--python", str(Path(__file__).resolve().with_name("probe.py")),
     ], cwd=work, check=True)
+    for reader, name in [(read_jef, "probe.jef"), (read_dst, "probe.dst")]:
+        probe = reader(str(work / name))
+        assert probe.stitches[0][:2] == [10, 10], name
+    print("OK: Blender and system Python share Pillow and pyembroidery")
     assert (work / "scene.blend").stat().st_size > 0
     with Image.open(work / "frame-0001.png") as still:
         still.thumbnail((48, 32))

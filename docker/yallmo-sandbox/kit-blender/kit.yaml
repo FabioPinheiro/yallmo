@@ -1,7 +1,7 @@
 # syntax=docker/sandbox-kit:3
 schemaVersion: "3"
 kind: mixin
-displayName: Headless Blender and visual preview dependencies
+displayName: Headless Blender, preview and embroidery dependencies
 dockerfile: ./kit.dockerfile
 args:
   image:

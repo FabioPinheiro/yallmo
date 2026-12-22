@@ -26,6 +26,8 @@ The first version of Yallmo extracted the LLM and TTS logic from my ASAR applica
 
 Yallmo is now a personal laboratory for learning how to manage context and knowledge in AI-agent systems, and how to orchestrate agent loops.
 
+"The meta of Software Engineering is figuring out, how to maintain or even improve the quality of the code, while massively increase your productivity" - by Lauren Tan
+
 - Optimize for short/small context windows!
 - Keep the codebase clean and maintainable. AI is like the *meme of the dog saying everything is fine when the house is burning down in the background*.
   - No need to review all the code or even understand it exactly, but it should not be burning.

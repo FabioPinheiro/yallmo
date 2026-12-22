@@ -19,6 +19,9 @@ debug/
 *.log
 .DS_Store
 
+# Local Blender projects
+/blender/
+
 # lixo
 lixo/
 

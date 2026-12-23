@@ -7,8 +7,21 @@ import zio.json.*
 import java.nio.file.Path
 
 final class RemoteTargetConfigSuite extends FunSuite {
-  private val target =
-    RemoteTargetConfig("example.invalid", "fixture", "/temporary/key", "/temporary/known_hosts", "/srv/project")
+  private val target = RemoteTargetConfig(
+    host = "example.invalid",
+    user = "fixture",
+    directory = "/srv/project",
+    privateKey = Some("/temporary/key"),
+    knownHosts = Some("/temporary/known_hosts")
+  )
+  private val fingerprint = "SHA256:w+RUg/QJFranEFijXJA/3LtXO0YB3p6VxhMd+1jwYBQ"
+  private val agentTarget = RemoteTargetConfig(
+    host = "example.invalid",
+    user = "fixture",
+    directory = "/srv/project",
+    sshAgent = Some(RemoteTargetConfig.AgentEnvironment),
+    hostKeyFingerprint = Some(fingerprint)
+  )
 
   test("remotes are inert named config data with port 22 by default and no implicit selection") {
     val yaml = """remotes:
@@ -25,14 +38,46 @@ final class RemoteTargetConfigSuite extends FunSuite {
     assertEquals(config.toJson.fromJson[Config], Right(config))
     assertEquals("{}".fromJson[Config].toOption.get.remotes, Map.empty[MachineId, RemoteTargetConfig])
     assertEquals(target.toString, "RemoteTargetConfig(<redacted>)")
+    assertEquals(agentTarget.toString, "RemoteTargetConfig(<redacted>)")
+  }
+
+  test("a remote can authenticate through an SSH agent and pin one host-key fingerprint") {
+    val yaml = s"""remotes:
+  rpi:
+    host: example.invalid
+    user: fixture
+    sshAgent: ${RemoteTargetConfig.AgentEnvironment}
+    hostKeyFingerprint: $fingerprint
+    directory: /srv/project
+"""
+    val config = ConfigDocument.parse(Path.of("isolated.yaml"), yaml, Map.empty).toOption.get.config
+    assertEquals(config.remotes, Map(MachineId("rpi") -> agentTarget))
+    assertEquals(agentTarget.toJson.fromJson[RemoteTargetConfig], Right(agentTarget))
+    assert(ConfigFile.validate(Config(remotes = Map(MachineId("rpi") -> agentTarget))).isRight)
+    val socketTarget = agentTarget.copy(sshAgent = Some("/run/ssh-agent.sock"))
+    assertEquals(socketTarget.toJson.fromJson[RemoteTargetConfig], Right(socketTarget))
+    assert(ConfigFile.validate(Config(remotes = Map(MachineId("rpi") -> socketTarget))).isRight)
   }
 
   test("target validation rejects relative directories, invalid ports and incomplete credentials") {
     val invalid = List(
       target.copy(host = ""),
       target.copy(user = "\nfixture"),
-      target.copy(privateKey = " "),
-      target.copy(knownHosts = ""),
+      target.copy(privateKey = Some(" ")),
+      target.copy(privateKey = None),
+      target.copy(sshAgent = Some(RemoteTargetConfig.AgentEnvironment)),
+      target.copy(knownHosts = Some("")),
+      target.copy(knownHosts = None),
+      agentTarget.copy(privateKey = Some("/temporary/key")),
+      agentTarget.copy(sshAgent = Some("relative/agent.sock")),
+      agentTarget.copy(sshAgent = Some("/run/ssh-agent.sock\n")),
+      agentTarget.copy(sshAgent = Some("")),
+      agentTarget.copy(sshAgent = None),
+      agentTarget.copy(knownHosts = Some("/temporary/known_hosts")),
+      agentTarget.copy(hostKeyFingerprint = Some("MD5:aa:bb")),
+      agentTarget.copy(hostKeyFingerprint = Some("SHA256:short")),
+      agentTarget.copy(hostKeyFingerprint = Some("SHA256:w+RUg/QJFranEFijXJA/3LtXO0YB3p6VxhMd+1jwYBQ=")),
+      agentTarget.copy(hostKeyFingerprint = None),
       target.copy(port = 0),
       target.copy(port = 65536),
       target.copy(directory = "relative"),
@@ -40,6 +85,7 @@ final class RemoteTargetConfigSuite extends FunSuite {
       target.copy(directory = "/contains\u0000nul")
     )
     invalid.foreach { value =>
+      assert(!value.isValid)
       val error = ConfigFile.validate(Config(remotes = Map(MachineId("example") -> value))).swap.toOption.get
       assert(!error.getMessage.contains("/temporary"))
     }

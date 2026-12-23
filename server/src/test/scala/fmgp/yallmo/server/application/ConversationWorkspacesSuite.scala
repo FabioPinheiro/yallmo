@@ -57,7 +57,15 @@ final class ConversationWorkspacesSuite extends FunSuite {
   )
 
   private val withTarget = config(
-    Map(MachineId("fixture") -> RemoteTargetConfig("example.invalid", "runner", "key", "hosts", "/workspace"))
+    Map(
+      MachineId("fixture") -> RemoteTargetConfig(
+        host = "example.invalid",
+        user = "runner",
+        directory = "/workspace",
+        privateKey = Some("key"),
+        knownHosts = Some("hosts")
+      )
+    )
   )
 
   test("without targets, inherited tools and the conversation prompt stay local") {
@@ -569,12 +577,12 @@ final class ConversationWorkspacesSuite extends FunSuite {
           s"[127.0.0.1]:${server.getPort} ${PublicKeyEntry.toString(host.getPublic)}\n"
         )
         RemoteTargetConfig(
-          "127.0.0.1",
-          "fixture",
-          identity.toString,
-          hosts.toString,
-          directory.toString,
-          server.getPort
+          host = "127.0.0.1",
+          user = "fixture",
+          directory = directory.toString,
+          privateKey = Some(identity.toString),
+          knownHosts = Some(hosts.toString),
+          port = server.getPort
         )
       }
     } yield target
@@ -766,8 +774,8 @@ final class ConversationWorkspacesSuite extends FunSuite {
               message("role").str == "system" && message("content").str.contains("target=fixture, cwd=/workspace")
             )
         )
-        assert(!captured.mkString.contains(target.privateKey))
-        assert(!captured.mkString.contains(target.knownHosts))
+        assert(!captured.mkString.contains(target.privateKey.getOrElse("")))
+        assert(!captured.mkString.contains(target.knownHosts.getOrElse("")))
       }
     })
   }

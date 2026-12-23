@@ -17,6 +17,16 @@ remotes:
     privateKey: ./yallmo-storage/ssh/docker-sshd/identity
     knownHosts: ./yallmo-storage/ssh/docker-sshd/known_hosts
     directory: /workspace
+  rpi5:
+    host: rpi5
+    port: 22
+    user: fabio
+    # SBX forwards its agent to the sandbox, and the service process reads SSH_AUTH_SOCK
+    # (see docs/yallmo-guide/ssh.md).
+    sshAgent: env
+    # ssh-keyscan rpi5 | ssh-keygen -lf -   (the ED25519 host key, not the ECDSA one)
+    hostKeyFingerprint: SHA256:w+RUg/QJFranEFijXJA/3LtXO0YB3p6VxhMd+1jwYBQ
+    directory: /home/fabio
 agents:
   portfolio:
     agentType: ChatGPTAgent

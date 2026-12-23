@@ -472,11 +472,15 @@ final class SshWorkspaceSuite extends FunSuite {
         fixture.target
           .copy(directory = fixture.directory.resolve("missing").toString) -> SshWorkspace.Failure.Directory,
         fixture.target.copy(user = "rejected") -> SshWorkspace.Failure.Authentication,
-        fixture.target.copy(knownHosts = fixture.emptyKnownHosts.toString) -> SshWorkspace.Failure.HostKey,
-        fixture.target.copy(knownHosts = fixture.changedKnownHosts.toString) -> SshWorkspace.Failure.HostKey,
-        fixture.target.copy(privateKey =
-          fixture.root.resolve("missing-key").toString
-        ) -> SshWorkspace.Failure.Credentials
+        fixture.target.copy(knownHosts = Some(fixture.emptyKnownHosts.toString)) -> SshWorkspace.Failure.HostKey,
+        fixture.target.copy(knownHosts = Some(fixture.changedKnownHosts.toString)) -> SshWorkspace.Failure.HostKey,
+        fixture.target.copy(hostKeyFingerprint = Some("SHA256:" + "A" * 43), knownHosts = None) ->
+          SshWorkspace.Failure.HostKey,
+        fixture.target.copy(knownHosts = None) -> SshWorkspace.Failure.InvalidTarget,
+        fixture.target.copy(sshAgent = Some("/nonexistent/ssh-agent.sock"), privateKey = None) ->
+          SshWorkspace.Failure.Credentials,
+        fixture.target.copy(privateKey = Some(fixture.root.resolve("missing-key").toString)) ->
+          SshWorkspace.Failure.Credentials
       )
       targets.foreach { case (target, expected) =>
         val error = run(ZIO.scoped(SshWorkspace.open(target)).either).swap.toOption.get
@@ -484,6 +488,62 @@ final class SshWorkspaceSuite extends FunSuite {
         assertEquals(error.getCause, null)
         assert(!error.getMessage.contains(fixture.root.toString))
       }
+    }
+  }
+
+  test("a pinned host-key fingerprint trusts only that exact key") {
+    withServer { fixture =>
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.pinnedTarget)
+          result <- workspace.execute("printf pinned", 2.seconds, 1024)
+          wrong <- ZIO.scoped(
+            SshWorkspace.open(fixture.pinnedTarget.copy(hostKeyFingerprint = Some("SHA256:" + "A" * 43))).either
+          )
+        } yield {
+          assertEquals(result.output, "pinned")
+          assertEquals(wrong, Left(SshWorkspace.Failure.HostKey))
+          assertEquals(fixture.fingerprint, SshWorkspace.fingerprint(fixture.hostPublicKey))
+        }
+      })
+    }
+  }
+
+  test("an SSH agent identity authenticates without any key file on the server host") {
+    withServer { fixture =>
+      run(ZIO.scoped {
+        for {
+          workspace <- SshWorkspace.open(fixture.agentTarget)
+          result <- workspace.execute("printf agent", 2500.millis, 1024)
+          authenticated <- ZIO.succeed(fixture.authentications.get())
+          status <- workspace.status
+        } yield {
+          assertEquals(result.output, "agent")
+          assertEquals(status, SshWorkspace.TransportState.Ready)
+          assert(authenticated > 0)
+          assert(fixture.agentTarget.isValid)
+          assert(fixture.agentTarget.privateKey.isEmpty)
+          assertEquals(fixture.agentTarget.toString, "RemoteTargetConfig(<redacted>)")
+        }
+      })
+    }
+  }
+
+  test("an unreachable or empty SSH agent fails as a credential error, never as a local fallback") {
+    withServer { fixture =>
+      run(ZIO.scoped {
+        for {
+          missing <- ZIO.scoped(
+            SshWorkspace.open(fixture.agentTarget.copy(sshAgent = Some("/absent/agent.sock"))).either
+          )
+          empty <- ZIO.scoped(
+            SshWorkspace.open(fixture.agentTarget.copy(sshAgent = Some(fixture.emptyAgentSocket.toString))).either
+          )
+        } yield {
+          assertEquals(missing, Left(SshWorkspace.Failure.Credentials))
+          assertEquals(empty, Left(SshWorkspace.Failure.Credentials))
+        }
+      })
     }
   }
 
@@ -642,15 +702,105 @@ final class SshWorkspaceSuite extends FunSuite {
     val emptyKnownHosts: Path = Files.createFile(root.resolve("empty_known_hosts"))
     val changedKnownHosts: Path = Files.writeString(root.resolve("changed_known_hosts"), hostLine(clientKey.getPublic))
     val target: RemoteTargetConfig = RemoteTargetConfig(
-      "127.0.0.1",
-      "fixture",
-      privateKey.toString,
-      knownHosts.toString,
-      directory.toString,
-      server.getPort
+      host = "127.0.0.1",
+      user = "fixture",
+      directory = directory.toString,
+      privateKey = Some(privateKey.toString),
+      knownHosts = Some(knownHosts.toString),
+      port = server.getPort
     )
 
+    /** The same machine trusted by fingerprint only, and authenticated by an agent instead of a key file. */
+    val fingerprint: String = SshWorkspace.fingerprint(hostKey.getPublic)
+    lazy val pinnedTarget: RemoteTargetConfig =
+      target.copy(knownHosts = None, hostKeyFingerprint = Some(fingerprint))
+    lazy val agentTarget: RemoteTargetConfig =
+      pinnedTarget.copy(privateKey = None, sshAgent = Some(agentSocket.toString))
+
+    /** Minimal ssh-agent protocol server: lists one RSA identity and signs with the fixture client key. */
+    val agentSocket: Path = root.resolve("agent.sock")
+
+    /** A second socket that answers the identity request with an empty list. */
+    val emptyAgentSocket: Path = root.resolve("empty-agent.sock")
+    val hostPublicKey: java.security.PublicKey = hostKey.getPublic
+    private val agentChannel = java.nio.channels.ServerSocketChannel
+      .open(java.net.StandardProtocolFamily.UNIX)
+      .bind(java.net.UnixDomainSocketAddress.of(agentSocket))
+    private val agentThread = new Thread(() => serveAgent(agentChannel, withIdentity = true), "fixture-ssh-agent")
+    agentThread.setDaemon(true)
+    agentThread.start()
+    private val emptyAgentChannel = java.nio.channels.ServerSocketChannel
+      .open(java.net.StandardProtocolFamily.UNIX)
+      .bind(java.net.UnixDomainSocketAddress.of(emptyAgentSocket))
+    private val emptyAgentThread =
+      new Thread(() => serveAgent(emptyAgentChannel, withIdentity = false), "fixture-empty-ssh-agent")
+    emptyAgentThread.setDaemon(true)
+    emptyAgentThread.start()
+
+    private def serveAgent(channel: java.nio.channels.ServerSocketChannel, withIdentity: Boolean): Unit =
+      try
+        while channel.isOpen do
+          val accepted = channel.accept()
+          try handleAgentRequest(accepted, withIdentity)
+          catch case scala.util.control.NonFatal(_) => ()
+          finally accepted.close()
+      catch case scala.util.control.NonFatal(_) => ()
+
+    private def handleAgentRequest(channel: java.nio.channels.SocketChannel, withIdentity: Boolean): Unit =
+      def read(length: Int): Array[Byte] =
+        val buffer = java.nio.ByteBuffer.allocate(length)
+        while buffer.hasRemaining do if channel.read(buffer) < 0 then return Array.emptyByteArray
+        buffer.array()
+      val header = read(4)
+      if header.length != 4 then return
+      val request = new net.schmizz.sshj.common.Buffer.PlainBuffer(read(java.nio.ByteBuffer.wrap(header).getInt))
+      val reply = request.readByte() match
+        case 11 => // SSH_AGENTC_REQUEST_IDENTITIES
+          val answer = new net.schmizz.sshj.common.Buffer.PlainBuffer().putByte(12.toByte)
+          if withIdentity then
+            answer
+              .putUInt32(1L)
+              .putString(
+                new net.schmizz.sshj.common.Buffer.PlainBuffer().putPublicKey(clientKey.getPublic).getCompactData
+              )
+              .putString("fixture")
+          else answer.putUInt32(0L)
+          answer.getCompactData
+        case 13 => // SSH_AGENTC_SIGN_REQUEST
+          if !withIdentity then Array[Byte](5.toByte)
+          else
+            val _ = request.readStringAsBytes()
+            val data = request.readStringAsBytes()
+            val flags = request.readUInt32AsInt()
+            val algorithm = flags match
+              case 0x04 => "rsa-sha2-512"
+              case 0x02 => "rsa-sha2-256"
+              case _    => "ssh-rsa"
+            val jca = algorithm match
+              case "rsa-sha2-512" => "SHA512withRSA"
+              case "rsa-sha2-256" => "SHA256withRSA"
+              case _              => "SHA1withRSA"
+            val signer = java.security.Signature.getInstance(jca)
+            signer.initSign(clientKey.getPrivate)
+            signer.update(data)
+            new net.schmizz.sshj.common.Buffer.PlainBuffer()
+              .putByte(14.toByte)
+              .putString(
+                new net.schmizz.sshj.common.Buffer.PlainBuffer()
+                  .putString(algorithm)
+                  .putString(signer.sign())
+                  .getCompactData
+              )
+              .getCompactData
+        case _ =>
+          Array[Byte](5.toByte)
+      val framed = java.nio.ByteBuffer.allocate(4 + reply.length).putInt(reply.length).put(reply).array()
+      val remaining = java.nio.ByteBuffer.wrap(framed)
+      while remaining.hasRemaining do channel.write(remaining)
+
     override def close(): Unit = {
+      agentChannel.close()
+      emptyAgentChannel.close()
       server.stop(true)
       val paths = Files.walk(root)
       try paths.iterator.asScala.toVector.reverse.foreach(Files.deleteIfExists(_))

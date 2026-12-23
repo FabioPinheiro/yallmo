@@ -41,6 +41,13 @@ remotes:
     privateKey: /absolute/host/path/to/identity
     knownHosts: /absolute/host/path/to/known_hosts
     directory: /srv/project
+  agentbox:
+    host: agentbox.example.invalid
+    port: 22
+    user: developer
+    sshAgent: env
+    hostKeyFingerprint: SHA256:w+RUg/QJFranEFijXJA/3LtXO0YB3p6VxhMd+1jwYBQ
+    directory: /srv/project
 agents:
   remote-developer:
     agentType: OAIAgent
@@ -51,8 +58,9 @@ agents:
       tools: [remote, bash, filesystem, repositoryChanges, skills]
 ```
 
-- Host-key checking uses the configured known-hosts file; changed or unknown keys fail closed. There is no accept-all verifier.
-- V1 supports file-held, unencrypted private keys; passwords, SSH agents, interactive authentication, jump hosts and passphrase prompts are not supported.
+- Exactly one authentication source per target: `privateKey` (an unencrypted key file) or `sshAgent`. `sshAgent: env` resolves the server process's `SSH_AUTH_SOCK` at connect time; any other value is a literal absolute Unix socket path (in Docker SBX, `/run/ssh-agent.sock`). An agent-held key never leaves the agent: only a public-key listing and sign requests cross the socket, and the first identity the agent lists that the server accepts is used.
+- Exactly one host-key trust source per target: `knownHosts` (an OpenSSH known_hosts file) or `hostKeyFingerprint` (`SHA256:<unpadded base64>`, exactly as `ssh-keyscan host | ssh-keygen -lf -` prints it). Unknown or changed keys fail closed; there is no accept-all verifier.
+- V1 supports file-held, unencrypted private keys and agent-held keys; passwords, interactive authentication, jump hosts, passphrase prompts and `ProxyCommand`-style agent constraints are not supported.
 - **No tilde expansion:** credential references are literal host paths (relative paths use the server process directory). Remote directories must be absolute POSIX paths without control characters and are never host-side `Path` values. Config's explicit `${NAME}` substitution still applies when loading a configuration file.
 - **Normal tool inheritance:** the server offers `remote` when `remotes` has at least one target. Omitting `capabilities.tools` inherits all available tools, including `remote`. This gives unrestricted agents access to every configured SSH target. To keep an agent local, set an explicit tool allowlist without `remote` (or `tools: []` for no tools). A `capabilities.functions` allowlist can hide controls but cannot override tool restrictions or detach an authorized agent from the conversation's workspace.
 - Bash is separately authorized: enabling `remote` does not enable `bash`. Selection grants no additional functions. Native request filtering and trusted tool wiring respect these restrictions.

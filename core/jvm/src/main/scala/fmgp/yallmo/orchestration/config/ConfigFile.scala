@@ -180,7 +180,7 @@ object ConfigFile {
         config.remotes.values.forall(_.isValid),
         (),
         YallmoError.InvalidConfig(
-          "Remotes require a nonblank host, user, privateKey and knownHosts files, a valid port and an absolute POSIX directory"
+          "Remotes require a nonblank host, user and absolute POSIX directory, a valid port, exactly one of privateKey or sshAgent (env or an absolute socket path), and exactly one of knownHosts or a SHA256 hostKeyFingerprint"
         )
       )
       _ <- config.skillSearch.validate

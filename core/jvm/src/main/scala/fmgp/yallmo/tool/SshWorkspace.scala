@@ -6,15 +6,21 @@ import fmgp.yallmo.orchestration.config.RemoteTargetConfig
 import zio.*
 
 import net.schmizz.sshj.{DefaultConfig, SSHClient}
-import net.schmizz.sshj.common.LoggerFactory
+import net.schmizz.sshj.common.{Buffer, LoggerFactory}
 import net.schmizz.sshj.transport.verification.{HostKeyVerifier, OpenSSHKnownHosts}
 import net.schmizz.keepalive.{KeepAliveProvider, KeepAliveRunner}
 import org.slf4j.helpers.NOPLogger
 import net.schmizz.sshj.userauth.UserAuthException
+import net.schmizz.sshj.userauth.keyprovider.KeyProvider
+import net.schmizz.sshj.userauth.method.AuthMethod
 
-import java.io.{ByteArrayOutputStream, File, InputStream}
+import java.io.{ByteArrayOutputStream, File, IOException, InputStream}
 import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Path
+import java.security.{MessageDigest, PublicKey}
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
+import scala.jdk.CollectionConverters.*
 
 /** Application-scoped transport for one immutable configured machine. Invocation directories are never cached. Status
   * never dials. Idle expiry releases the socket; only pending readiness may retry, never dispatched commands.
@@ -166,19 +172,11 @@ final class SshWorkspace private (
             .mapError(_ => Failure.Unavailable)
         )((client, exit) => ZIO.when(exit.isFailure)(close(client)).unit)
         rejected <- ZIO.succeed(new AtomicBoolean(false))
-        key <- ZIO
+        agentFailed <- ZIO.succeed(new AtomicBoolean(false))
+        credential <- ZIO
           .attemptBlocking {
-            val verifier = new OpenSSHKnownHosts(new File(target.knownHosts), silentLoggerFactory)
-            client.addHostKeyVerifier(new HostKeyVerifier {
-              override def verify(hostname: String, port: Int, key: java.security.PublicKey): Boolean = {
-                val accepted = verifier.verify(hostname, port, key)
-                if !accepted then rejected.set(true)
-                accepted
-              }
-              override def findExistingAlgorithms(hostname: String, port: Int): java.util.List[String] =
-                verifier.findExistingAlgorithms(hostname, port)
-            })
-            client.loadKeys(target.privateKey, Array.emptyCharArray)
+            client.addHostKeyVerifier(hostVerifier(rejected))
+            credentialFor(client, agentFailed)
           }
           .mapError(_ => Failure.Credentials)
         _ <- ZIO
@@ -188,7 +186,7 @@ final class SshWorkspace private (
             client.getTransport.setTimeoutMs(10000)
             client.getConnection.setTimeoutMs(10000)
             client.connect(target.host, target.port)
-            client.authPublickey(target.user, key)
+            credential.authenticate(client, target.user)
             // Bound handshakes, not quiet commands: liveness after authentication is owned by keepalives.
             client.getSocket.setSoTimeout(0)
             client.getConnection.getKeepAlive.setKeepAliveInterval(15)
@@ -196,6 +194,7 @@ final class SshWorkspace private (
           }(close(client))
           .mapError { error =>
             if rejected.get() then Failure.HostKey
+            else if agentFailed.get() then Failure.Credentials
             else if error.isInstanceOf[UserAuthException] then Failure.Authentication
             else if !client.isConnected then Failure.Unavailable
             else Failure.Credentials
@@ -207,6 +206,45 @@ final class SshWorkspace private (
         _ <- state.update(_.copy(client = Some(client)))
       } yield client
     }
+
+  /** Exactly one host-key trust source: a configured known_hosts file or a pinned SHA-256 fingerprint. */
+  private def hostVerifier(rejected: AtomicBoolean): HostKeyVerifier =
+    val delegate: HostKeyVerifier = target.knownHosts match
+      case Some(path) => new OpenSSHKnownHosts(new File(path), silentLoggerFactory)
+      case None       => new PinnedHostKeyVerifier(target.hostKeyFingerprint.getOrElse(""))
+    new HostKeyVerifier {
+      override def verify(hostname: String, port: Int, key: PublicKey): Boolean = {
+        val accepted = delegate.verify(hostname, port, key)
+        if !accepted then rejected.set(true)
+        accepted
+      }
+      override def findExistingAlgorithms(hostname: String, port: Int): java.util.List[String] =
+        delegate.findExistingAlgorithms(hostname, port)
+    }
+
+  /** Exactly one credential source: a key file, or identities held by the configured SSH agent. */
+  private def credentialFor(client: SSHClient, agentFailed: AtomicBoolean): Credential =
+    target.privateKey match
+      case Some(path) => Credential.KeyFile(client.loadKeys(path, Array.emptyCharArray))
+      case None       =>
+        val socket = agentSocket
+        val identities = SshAgent.identities(socket)
+        if identities.isEmpty then throw new IOException("SSH agent holds no identities")
+        val methods = identities.map { identity =>
+          val provider = SshAgent.AgentKeyProvider(socket, identity, agentFailed)
+          new SshAgent.AgentAuthPublickey(provider).asInstanceOf[AuthMethod]
+        }
+        Credential.Agent(methods.asJava)
+
+  /** `env` resolves the server process environment at connect time; a literal absolute socket path is used as given. */
+  private def agentSocket: Path =
+    val reference = target.sshAgent.getOrElse(throw new IOException("Missing SSH agent reference"))
+    val value =
+      if reference == RemoteTargetConfig.AgentEnvironment then
+        sys.env.getOrElse("SSH_AUTH_SOCK", throw new IOException("SSH_AUTH_SOCK is not set"))
+      else reference
+    if value.isEmpty || value.exists(Character.isISOControl) then throw new IOException("Invalid SSH agent socket")
+    else Path.of(value)
 
   private def run(client: SSHClient, command: String, maxOutputBytes: Int): IO[Failure, CommandOutput] =
     ZIO.scoped {
@@ -259,6 +297,29 @@ object SshWorkspace {
     case Ready, Disconnected, Unavailable, Closed
   }
 
+  /** One target's credential source; the SSH agent path never exports a private key. */
+  private enum Credential {
+    case KeyFile(provider: KeyProvider)
+    case Agent(methods: java.util.List[AuthMethod])
+
+    def authenticate(client: SSHClient, user: String): Unit = this match
+      case KeyFile(provider) => client.authPublickey(user, provider)
+      case Agent(methods)    => client.auth(user, methods)
+  }
+
+  /** Pins one host key by its OpenSSH SHA-256 fingerprint; unknown or changed keys fail closed. */
+  private[tool] final class PinnedHostKeyVerifier(expected: String) extends HostKeyVerifier {
+    override def verify(hostname: String, port: Int, key: PublicKey): Boolean = fingerprint(key) == expected
+
+    override def findExistingAlgorithms(hostname: String, port: Int): java.util.List[String] =
+      java.util.Collections.emptyList()
+  }
+
+  /** The `ssh-keygen -lf` rendering: SHA-256 over the SSH wire-format public key, unpadded base64. */
+  private[tool] def fingerprint(key: PublicKey): String =
+    val blob = new Buffer.PlainBuffer().putPublicKey(key).getCompactData
+    "SHA256:" + Base64.getEncoder.withoutPadding.encodeToString(MessageDigest.getInstance("SHA-256").digest(blob))
+
   /** Deliberately excludes underlying SSH exceptions, hosts, key paths and credential material. */
   enum Failure(message: String) extends RuntimeException(message) {
     case InvalidTarget extends Failure("Invalid SSH target configuration")
@@ -266,7 +327,7 @@ object SshWorkspace {
     case Unavailable extends Failure("SSH transport unavailable; command was not dispatched")
     case HostKey extends Failure("SSH host key verification failed")
     case Authentication extends Failure("SSH authentication rejected")
-    case Credentials extends Failure("Unable to load SSH credentials or known hosts")
+    case Credentials extends Failure("Unable to load SSH credentials, agent or known hosts")
     case Directory extends Failure("Remote directory is unavailable or Bash/GNU timeout is missing")
     case OutcomeUnknown extends Failure("SSH command failed; remote outcome may be unknown; command was not replayed")
     case MissingExitStatus extends Failure("SSH command did not report an exit status; remote outcome may be unknown")

@@ -51,6 +51,36 @@ sets the public signing key. When both kits are present and the socket is
 available at bootstrap, the service uses the same forwarded agent from its
 private namespace. The grant remains unrestricted; only load intended keys.
 
+## Yallmo remote workspace over the forwarded agent
+
+The server never needs the private key file. Configure the target in `yallmo.yaml`
+with `sshAgent: env` (the service process reads `SSH_AUTH_SOCK`, which `kit-yallmo`
+sets to `/run/ssh-agent.sock`) or an explicit absolute socket path, plus a pinned
+host-key fingerprint instead of a `known_hosts` file:
+
+```yaml
+remotes:
+  rpi5:
+    host: rpi5
+    port: 22
+    user: fabio
+    sshAgent: env
+    hostKeyFingerprint: SHA256:w+RUg/QJFranEFijXJA/3LtXO0YB3p6VxhMd+1jwYBQ
+    directory: /home/fabio
+```
+
+Read the fingerprint from the host key type you intend to pin and never from an
+unverified connection:
+
+```bash
+ssh-keyscan rpi5 | ssh-keygen -lf -
+```
+
+Each target requires exactly one of `privateKey`/`sshAgent` and exactly one of
+`knownHosts`/`hostKeyFingerprint`; a changed host key fails closed. The first agent
+identity the remote accepts is used. Loading configuration never dials and never
+lists agent keys; the listing happens on the first validation or Bash call.
+
 ## Authorize the key on rpi3 (optional)
 
 Only needed for SSH login, not for Git signing. On the Mac, generate the key

@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="160" viewBox="0 0 520 160" role="img" aria-labelledby="title desc">
+  <title id="title">Procedural Bézier geometry</title>
+  <desc id="desc">Two handles shape a petal. Sampling the cubic produces straight stitches between drops.</desc>
+  <rect width="520" height="160" rx="12" fill="#f5f7fc"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <defs>
+      <marker id="drop" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="4" refY="4">
+        <circle cx="4" cy="4" r="3" fill="#203255" stroke="white" stroke-width="0.8"/>
+      </marker>
+    </defs>
+    <polyline points="54,117 54,6" stroke="#8795ac" stroke-width="1.6" stroke-dasharray="6 6"/>
+    <polyline points="180,117 180,6" stroke="#8795ac" stroke-width="1.6" stroke-dasharray="6 6"/>
+    <path d="M54 117 C54 6 180 6 180 117" stroke="#6745b4" stroke-width="3"/>
+    <rect x="50" y="2" width="8" height="8" fill="#007868"/>
+    <rect x="176" y="2" width="8" height="8" fill="#007868"/>
+    <polyline points="244,75 276,75" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="269,70 276,75 269,80" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="340,117 342,92 350,70 363,51 381,39 403,34 425,39 443,51 456,70 464,92 466,117" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <text x="117" y="144" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Cubic curve</text>
+    <text x="403" y="144" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Needle drops</text>
+  </g>
+</svg>

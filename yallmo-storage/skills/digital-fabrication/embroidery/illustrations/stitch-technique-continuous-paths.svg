@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="160" viewBox="0 0 520 160" role="img" aria-labelledby="title desc">
+  <title id="title">Continuous paths</title>
+  <desc id="desc">Two loops share a needle position. Sew the left loop, then the right, with no jump.</desc>
+  <rect width="520" height="160" rx="12" fill="#f5f7fc"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <defs>
+      <marker id="drop" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="4" refY="4">
+        <circle cx="4" cy="4" r="3" fill="#203255" stroke="white" stroke-width="0.8"/>
+      </marker>
+    </defs>
+    <polyline points="260,80 222,59 185,42 152,30 122,26 98,30 80,42 69,59 65,80 69,101 80,118 98,130 122,134 152,130 185,118 222,101 260,80" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="260,80 298,59 335,42 368,30 398,26 422,30 440,42 451,59 455,80 451,101 440,118 422,130 398,134 368,130 335,118 298,101 260,80" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <text x="139" y="85" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">1</text>
+    <text x="381" y="85" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">2</text>
+    <polyline points="151,16 119,16" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="126,11 119,16 126,21" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="369,16 401,16" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="394,11 401,16 394,21" stroke="#007868" stroke-width="2.4"/>
+    <text x="260" y="131" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Shared point</text>
+  </g>
+</svg>

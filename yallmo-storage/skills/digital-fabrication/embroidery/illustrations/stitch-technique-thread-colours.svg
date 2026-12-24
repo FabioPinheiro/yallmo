@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="160" viewBox="0 0 520 160" role="img" aria-labelledby="title desc">
+  <title id="title">Multiple thread colours</title>
+  <desc id="desc">Sew the first colour block, request a colour change and continue with the second thread.</desc>
+  <rect width="520" height="160" rx="12" fill="#f5f7fc"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <defs>
+      <marker id="drop" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="4" refY="4">
+        <circle cx="4" cy="4" r="3" fill="#203255" stroke="white" stroke-width="0.8"/>
+      </marker>
+    </defs>
+    <polyline points="35,72 51,55 67,44 83,44 99,55 115,72 131,89 147,100 163,100 179,89 195,72" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="325,72 341,55 357,44 373,44 389,55 405,72 421,89 437,100 453,100 469,89 485,72" stroke="#007868" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="244,72 276,72" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="269,67 276,72 269,77" stroke="#007868" stroke-width="2.4"/>
+    <text x="260" y="48" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Change</text>
+    <text x="115" y="132" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Thread 1</text>
+    <text x="405" y="132" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#007868">Thread 2</text>
+  </g>
+</svg>

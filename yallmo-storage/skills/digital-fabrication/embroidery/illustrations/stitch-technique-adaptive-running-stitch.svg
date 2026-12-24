@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="160" viewBox="0 0 520 160" role="img" aria-labelledby="title desc">
+  <title id="title">Adaptive running stitch</title>
+  <desc id="desc">An upper bound on chord error adds needle positions at a sharp bend while leaving straight runs alone.</desc>
+  <rect width="520" height="160" rx="12" fill="#f5f7fc"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <defs>
+      <marker id="drop" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="4" refY="4">
+        <circle cx="4" cy="4" r="3" fill="#203255" stroke="white" stroke-width="0.8"/>
+      </marker>
+    </defs>
+    <path d="M26 32 h131 a36 36 0 0 1 36 36 v46" stroke="#8795ac" stroke-width="2" stroke-dasharray="4 4"/>
+    <polyline points="26,32 70,32 114,32 157,32 193,68 193,114" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <text x="111" y="139" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Coarse bend</text>
+    <path d="M292 32 h131 a36 36 0 0 1 36 36 v46" stroke="#8795ac" stroke-width="2" stroke-dasharray="4 4"/>
+    <polyline points="292,32 336,32 380,32 423,32 437,35 448,43 456,54 459,68 459,114" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <text x="377" y="139" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Refined bend</text>
+    <polyline points="230,76 262,76" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="255,71 262,76 255,81" stroke="#007868" stroke-width="2.4"/>
+  </g>
+</svg>

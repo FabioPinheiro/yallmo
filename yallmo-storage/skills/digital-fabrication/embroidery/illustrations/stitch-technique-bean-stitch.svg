@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="160" viewBox="0 0 520 160" role="img" aria-labelledby="title desc">
+  <title id="title">Triple or bean stitch</title>
+  <desc id="desc">Traverse each interval forward, back and forward before starting the next. Rows show time, not spacing.</desc>
+  <rect width="520" height="160" rx="12" fill="#f5f7fc"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <defs>
+      <marker id="drop" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="4" refY="4">
+        <circle cx="4" cy="4" r="3" fill="#203255" stroke="white" stroke-width="0.8"/>
+      </marker>
+    </defs>
+    <polyline points="62,24 260,24" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="145,14 177,14" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="170,9 177,14 170,19" stroke="#007868" stroke-width="2.4"/>
+    <text x="97" y="18" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">1</text>
+    <polyline points="62,62 260,62" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="177,52 145,52" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="152,47 145,52 152,57" stroke="#007868" stroke-width="2.4"/>
+    <text x="97" y="56" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">2</text>
+    <polyline points="62,100 260,100" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="145,90 177,90" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="170,85 177,90 170,95" stroke="#007868" stroke-width="2.4"/>
+    <text x="97" y="94" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">3</text>
+    <polyline points="260,24 458,24" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="343,14 375,14" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="368,9 375,14 368,19" stroke="#007868" stroke-width="2.4"/>
+    <text x="295" y="18" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">4</text>
+    <polyline points="260,62 458,62" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="375,52 343,52" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="350,47 343,52 350,57" stroke="#007868" stroke-width="2.4"/>
+    <text x="295" y="56" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">5</text>
+    <polyline points="260,100 458,100" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="343,90 375,90" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="368,85 375,90 368,95" stroke="#007868" stroke-width="2.4"/>
+    <text x="295" y="94" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">6</text>
+    <text x="62" y="140" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">A</text>
+    <text x="260" y="140" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">B</text>
+    <text x="458" y="140" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">C</text>
+  </g>
+</svg>

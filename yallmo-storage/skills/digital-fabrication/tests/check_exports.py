@@ -1,15 +1,13 @@
-"""Run the skill's Blender exporters against temporary example designs."""
+"""Check a combined print/cut project, then run the embroidery suite."""
 
 from pathlib import Path
-import struct
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
 import numpy as np
-from PIL import Image
-from pyembroidery import END, STITCH, read_dst, read_jef
 
 
 TESTS = Path(__file__).resolve().parent
@@ -63,52 +61,12 @@ def check_exports(work):
         xy = np.array([p.split() for p in d[2:-2].split(" L ")], dtype=float)
         contours.append([*xy.min(axis=0), *xy.max(axis=0)])
     assert np.allclose(sorted(contours), [[0, 0, 40, 40], [17.5, 2.5, 22.5, 7.5]])
-    print("OK: two registered 3MF parts, matching binary STL and two closed SVG paths at 40 mm scale")
-
-
-def check_jef_plus(work, jef):
-    # A JEF reader sees only the flattened pattern. Check the JEF+ extension
-    # and the embedded component separately, including the placement and sum.
-    path = work / "flower.jef+"
-    assert read_jef(str(path)).stitches == jef.stitches
-    data = path.read_bytes()
-    standard = (work / "flower.jef").read_bytes()
-    offset, flags = struct.unpack_from("<II", data)
-    assert flags == 1 and offset == 116 + 8 + 22  # one colour
-    assert data[8:offset - 22] == standard[8:124]
-    assert data[offset - 22:offset] == b"\0" * 8 + b"JANOME\0\0\x01" + b"\0" * 5
-    words, = struct.unpack_from("<I", data, 28)
-    end = offset + 2 * words
-    assert data[offset:end] == standard[124:] and data[end:end + 2] == b"\0\0"
-    trailer = data[end + 2:]
-    component = trailer[52:]
-    assert struct.unpack_from("<13I", trailer) == (
-        1, 1, 36, sum(component), 0, len(component), 0, 0, 100, 0, 0, 0, 0,
-    )
-    assert component == standard[:4] + b"\x01\0\0\0" + standard[8:] + b"\0\0"
-
-
-def check_embroidery(work):
-    subprocess.run([*BLENDER, "--python", str(TESTS / "flower.py")], cwd=work, check=True)
-    # Reopen the editable file to make sure export doesn't rely on generator state.
-    subprocess.run([
-        *BLENDER, "flower.blend", "--python", str(SCRIPTS / "embroider.py"), "--", "flower", "--jef-plus",
-    ], cwd=work, check=True)
-    jef = read_jef(str(work / "flower.jef"))
-    dst = read_dst(str(work / "flower.dst"))
-    assert jef.stitches == dst.stitches and jef.stitches[-1][2] == END
-    assert len(jef.threadlist) == 1 and jef.bounds() == (-250, -250, 250, 250)
-    check_jef_plus(work, jef)
-    drops = [(x, y) for x, y, command in jef.stitches if command == STITCH]
-    assert len(drops) == 257 and drops[0] == drops[-1]
-    lengths = np.linalg.norm(np.diff(drops, axis=0), axis=1) / 10
-    assert lengths.min() >= 1 and lengths.max() <= 1.7
-    with Image.open(work / "flower.png") as preview:
-        assert preview.size == (800, 800) and preview.getextrema()[0][0] < preview.getextrema()[0][1]
-    print("OK: editable 50 mm flower, matching JEF+, JEF and DST (257 needle drops) and PNG preview")
+    print("OK: two registered 3MF parts, matching binary STL and two closed SVG paths at 40 mm scale", flush=True)
 
 
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
         check_exports(Path(directory))
-        check_embroidery(Path(directory))
+    embroidery = TESTS.parent / "embroidery" / "tests"
+    for test in ("test_embroidery_digitizer.py", "check_exports.py"):
+        subprocess.run([sys.executable, str(embroidery / test)], check=True)

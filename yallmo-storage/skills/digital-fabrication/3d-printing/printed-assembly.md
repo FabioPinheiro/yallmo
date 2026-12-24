@@ -1,6 +1,6 @@
 # Assembling separately printed parts
 
-Use with the [3D printing workflow](3d-printing.md). Choose a joint **for each seam** before separating the colours. For example, glue a thin emblem to a lid but use a sliding dovetail between the lid and the box.
+Use with the [3D printing workflow](README.md). Choose a joint **for each seam** before separating the colours. For example, glue a thin emblem to a lid but use a sliding dovetail between the lid and the box.
 
 | Need | Joint | What holds it together |
 | --- | --- | --- |

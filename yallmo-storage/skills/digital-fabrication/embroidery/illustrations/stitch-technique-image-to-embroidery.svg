@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="160" viewBox="0 0 520 160" role="img" aria-labelledby="title desc">
+  <title id="title">Image to embroidery</title>
+  <desc id="desc">A raster diamond becomes a vector region and finally a set of connected fill rows.</desc>
+  <rect width="520" height="160" rx="12" fill="#f5f7fc"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <defs>
+      <marker id="drop" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="4" refY="4">
+        <circle cx="4" cy="4" r="3" fill="#203255" stroke="white" stroke-width="0.8"/>
+      </marker>
+    </defs>
+    <rect x="44" y="65" width="13" height="13" fill="#8974c4"/>
+    <rect x="58" y="51" width="13" height="13" fill="#8974c4"/>
+    <rect x="58" y="65" width="13" height="13" fill="#8974c4"/>
+    <rect x="58" y="79" width="13" height="13" fill="#8974c4"/>
+    <rect x="72" y="37" width="13" height="13" fill="#8974c4"/>
+    <rect x="72" y="51" width="13" height="13" fill="#8974c4"/>
+    <rect x="72" y="65" width="13" height="13" fill="#8974c4"/>
+    <rect x="72" y="79" width="13" height="13" fill="#8974c4"/>
+    <rect x="72" y="93" width="13" height="13" fill="#8974c4"/>
+    <rect x="86" y="23" width="13" height="13" fill="#8974c4"/>
+    <rect x="86" y="37" width="13" height="13" fill="#8974c4"/>
+    <rect x="86" y="51" width="13" height="13" fill="#8974c4"/>
+    <rect x="86" y="65" width="13" height="13" fill="#8974c4"/>
+    <rect x="86" y="79" width="13" height="13" fill="#8974c4"/>
+    <rect x="86" y="93" width="13" height="13" fill="#8974c4"/>
+    <rect x="86" y="107" width="13" height="13" fill="#8974c4"/>
+    <rect x="100" y="37" width="13" height="13" fill="#8974c4"/>
+    <rect x="100" y="51" width="13" height="13" fill="#8974c4"/>
+    <rect x="100" y="65" width="13" height="13" fill="#8974c4"/>
+    <rect x="100" y="79" width="13" height="13" fill="#8974c4"/>
+    <rect x="100" y="93" width="13" height="13" fill="#8974c4"/>
+    <rect x="114" y="51" width="13" height="13" fill="#8974c4"/>
+    <rect x="114" y="65" width="13" height="13" fill="#8974c4"/>
+    <rect x="114" y="79" width="13" height="13" fill="#8974c4"/>
+    <rect x="128" y="65" width="13" height="13" fill="#8974c4"/>
+    <polyline points="260,19 313,72 260,125 207,72 260,19" stroke="#8795ac" stroke-width="1.6" stroke-dasharray="6 6"/>
+    <polyline points="437,32 427,32 417,32 407,42 427,42 447,42 457,52 427,52 397,52 387,62 427,62 467,62 477,72 427,72 377,72 387,82 427,82 467,82 457,92 427,92 397,92 407,102 427,102 447,102 437,112 427,112 417,112" stroke="#6745b4" stroke-width="2.5" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="161,72 193,72" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="186,67 193,72 186,77" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="327,72 359,72" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="352,67 359,72 352,77" stroke="#007868" stroke-width="2.4"/>
+    <text x="93" y="147" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Pixels</text>
+    <text x="260" y="147" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Outline</text>
+    <text x="427" y="147" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Stitches</text>
+  </g>
+</svg>

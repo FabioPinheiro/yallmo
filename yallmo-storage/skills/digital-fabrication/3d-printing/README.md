@@ -1,6 +1,6 @@
 # 3D printing
 
-Use the [printer profile](machines.md) unless the user specifies another nozzle or filament. Design for the installed 0.4 mm nozzle and PLA by default. Allow clearance for moving parts and test fitted features on a small sample before committing to a large print.
+Use the [printer profile](../machines.md) unless the user specifies another nozzle or filament. Design for the installed 0.4 mm nozzle and PLA by default. Allow clearance for moving parts and test fitted features on a small sample before committing to a large print.
 
 ## Choose the print method before splitting
 
@@ -11,9 +11,9 @@ For a multicolour design, ask whether to use the **AMS Lite (Automatic Material 
 
 ## Blender to Bambu Studio
 
-Put one closed, outward-facing solid per physical piece or AMS colour volume in the `Print` collection. Use meaningful object names. `scripts/fabricate.py` evaluates modifiers, world transforms and scene Unit Scale. It processes the entire collection and its children, not just selected objects. Keep unrelated objects and helper geometry out of it.
+Put one closed, outward-facing solid per physical piece or AMS colour volume in the `Print` collection. Use meaningful object names. The [shared Blender command](../scripts/fabricate.py) passes objects to the [3MF/STL exporter](scripts/print_export.py), which evaluates modifiers, world transforms and scene Unit Scale. It processes the entire collection and its children, not just selected objects. Keep unrelated objects and helper geometry out of it.
 
-With `skill` set as in [the main instructions](SKILL.md), export both files:
+With `skill` set as in [the main instructions](../SKILL.md), export both files:
 
 ```sh
 blender --background --factory-startup design.blend --python-exit-code 1 \
@@ -23,7 +23,7 @@ blender --background --factory-startup design.blend --python-exit-code 1 \
 - **3MF** is the preferred design exchange format. A Bambu Studio project can store **multiple build plates in one `.3mf` file**, including their layouts and slicer settings. The skill’s Blender exporter writes geometry only: one assembly with millimetres and named parts, without plate layouts, slicer settings or AMS Lite slot assignments.
 - **STL** is the compatibility copy. Import it in millimetres. It stores all parts as separate shells in the same positions, not a Boolean union. It has no units, part names or filament assignments.
 
-Use `--collection MyParts` after `--` to change the source collection. For a combined print and laser project, add `design.svg` to the default command to also export the [Cut collection](laser-cutting.md).
+Use `--collection MyParts` after `--` to change the source collection. For a combined print and laser project, add `design.svg` to the default command to also export the [Cut collection](../laser-cutting/README.md).
 
 In Bambu Studio, import as geometry, verify dimensions and select the A1, installed nozzle and actual filament.
 

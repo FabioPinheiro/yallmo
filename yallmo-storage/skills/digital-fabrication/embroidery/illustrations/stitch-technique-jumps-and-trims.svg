@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="160" viewBox="0 0 520 160" role="img" aria-labelledby="title desc">
+  <title id="title">Jumps and trims</title>
+  <desc id="desc">Finish one group, optionally cut the thread, then travel without piercing the fabric to the next start.</desc>
+  <rect width="520" height="160" rx="12" fill="#f5f7fc"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <defs>
+      <marker id="drop" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="4" refY="4">
+        <circle cx="4" cy="4" r="3" fill="#203255" stroke="white" stroke-width="0.8"/>
+      </marker>
+    </defs>
+    <polyline points="28,78 41,63 55,54 68,54 82,63 95,78 108,93 122,102 135,102 149,93 162,78" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="358,78 371,63 385,54 398,54 412,63 425,78 438,93 452,102 465,102 479,93 492,78" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="168,78 352,78" stroke="#b5461b" stroke-width="2" stroke-dasharray="6 6"/>
+    <text x="260" y="45" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#b5461b">Jump</text>
+    <polyline points="244,97 276,97" stroke="#b5461b" stroke-width="2.4"/>
+    <polyline points="269,92 276,97 269,102" stroke="#b5461b" stroke-width="2.4"/>
+    <text x="161" y="134" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Trim here?</text>
+    <text x="385" y="134" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Restart</text>
+  </g>
+</svg>

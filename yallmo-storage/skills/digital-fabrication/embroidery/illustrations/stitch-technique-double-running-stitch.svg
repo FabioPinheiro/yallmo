@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="160" viewBox="0 0 520 160" role="img" aria-labelledby="title desc">
+  <title id="title">Double running stitch</title>
+  <desc id="desc">The second pass goes back over the first. The two passes are separated here for clarity.</desc>
+  <rect width="520" height="160" rx="12" fill="#f5f7fc"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <defs>
+      <marker id="drop" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="4" refY="4">
+        <circle cx="4" cy="4" r="3" fill="#203255" stroke="white" stroke-width="0.8"/>
+      </marker>
+    </defs>
+    <polyline points="164,51 190,43 216,37 242,35 267,37 293,43 319,51 345,59 371,65 396,67 422,65 448,59 474,51" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="474,112 448,120 422,126 396,128 371,126 345,120 319,112 293,104 267,98 242,96 216,98 190,104 164,112" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <text x="58" y="56" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Out</text>
+    <text x="58" y="117" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Back</text>
+    <polyline points="99,51 131,51" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="124,46 131,51 124,56" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="131,112 99,112" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="106,107 99,112 106,117" stroke="#007868" stroke-width="2.4"/>
+  </g>
+</svg>

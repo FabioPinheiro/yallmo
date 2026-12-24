@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="160" viewBox="0 0 520 160" role="img" aria-labelledby="title desc">
+  <title id="title">Contour fill</title>
+  <desc id="desc">Four separate closed loops follow the boundary inward. Connections between loops are omitted.</desc>
+  <rect width="520" height="160" rx="12" fill="#f5f7fc"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <defs>
+      <marker id="drop" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="4" refY="4">
+        <circle cx="4" cy="4" r="3" fill="#203255" stroke="white" stroke-width="0.8"/>
+      </marker>
+    </defs>
+    <polyline points="468,80 464,92 452,104 433,114 407,124 376,132 340,137 301,141 260,142 219,141 180,137 144,132 113,124 87,114 68,104 56,92 52,80 56,68 68,56 87,46 113,36 144,28 180,23 219,19 260,18 301,19 340,23 376,28 407,36 433,46 452,56 464,68 468,80" stroke="#6745b4" stroke-width="2.5" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="446,80 442,89 432,98 415,106 392,113 363,118 331,122 296,125 260,126 224,125 189,122 157,118 128,113 105,106 88,98 78,89 74,80 78,71 88,62 105,54 128,47 157,42 189,38 224,35 260,34 296,35 331,38 363,42 392,47 415,54 432,62 442,71 446,80" stroke="#6745b4" stroke-width="2.5" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="424,80 421,86 412,91 396,97 376,101 351,105 323,108 292,109 260,110 228,109 197,108 169,105 144,101 124,97 108,91 99,86 96,80 99,74 108,69 124,63 144,59 169,55 197,52 228,51 260,50 292,51 323,52 351,55 376,59 396,63 412,69 421,74 424,80" stroke="#6745b4" stroke-width="2.5" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="402,80 399,83 391,85 378,88 360,90 339,92 314,93 288,94 260,94 232,94 206,93 181,92 160,90 142,88 129,85 121,83 118,80 121,77 129,75 142,72 160,70 181,68 206,67 232,66 260,66 288,66 314,67 339,68 360,70 378,72 391,75 399,77 402,80" stroke="#6745b4" stroke-width="2.5" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+  </g>
+</svg>

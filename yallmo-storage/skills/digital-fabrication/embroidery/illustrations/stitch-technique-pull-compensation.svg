@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="160" viewBox="0 0 520 160" role="img" aria-labelledby="title desc">
+  <title id="title">Pull compensation</title>
+  <desc id="desc">The planned crossings extend beyond the dashed target edges to compensate for contraction along the thread.</desc>
+  <rect width="520" height="160" rx="12" fill="#f5f7fc"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <defs>
+      <marker id="drop" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="4" refY="4">
+        <circle cx="4" cy="4" r="3" fill="#203255" stroke="white" stroke-width="0.8"/>
+      </marker>
+    </defs>
+    <polyline points="169,26 79,33 169,40 79,47 169,54 79,61 169,68 79,75 169,82 79,89 169,96 79,103 169,110" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="79,13 79,118" stroke="#8795ac" stroke-width="1.6" stroke-dasharray="6 6"/>
+    <polyline points="169,13 169,118" stroke="#8795ac" stroke-width="1.6" stroke-dasharray="6 6"/>
+    <text x="124" y="142" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Target width</text>
+    <polyline points="459,26 333,33 459,40 333,47 459,54 333,61 459,68 333,75 459,82 333,89 459,96 333,103 459,110" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="351,13 351,118" stroke="#8795ac" stroke-width="1.6" stroke-dasharray="6 6"/>
+    <polyline points="441,13 441,118" stroke="#8795ac" stroke-width="1.6" stroke-dasharray="6 6"/>
+    <text x="396" y="142" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Wider stitch plan</text>
+    <polyline points="244,68 276,68" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="269,63 276,68 269,73" stroke="#007868" stroke-width="2.4"/>
+  </g>
+</svg>

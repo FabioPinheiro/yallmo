@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="160" viewBox="0 0 520 160" role="img" aria-labelledby="title desc">
+  <title id="title">Zigzag stitch</title>
+  <desc id="desc">Wider spacing along the same two rails leaves open fabric between crossings.</desc>
+  <rect width="520" height="160" rx="12" fill="#f5f7fc"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <defs>
+      <marker id="drop" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="4" refY="4">
+        <circle cx="4" cy="4" r="3" fill="#203255" stroke="white" stroke-width="0.8"/>
+      </marker>
+    </defs>
+    <polyline points="40,103 62,48 84,100 106,32 128,100 150,22 172,105 194,21 216,115 238,28 260,127 282,39 304,136 326,50 348,140 370,58 392,134 414,61 436,121 458,59 480,103" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="79,133 111,133" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="104,128 111,133 104,138" stroke="#007868" stroke-width="2.4"/>
+    <text x="258" y="145" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Open crossings</text>
+  </g>
+</svg>

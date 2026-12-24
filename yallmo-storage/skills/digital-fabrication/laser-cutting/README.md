@@ -1,19 +1,19 @@
 # Laser cutting
 
-Check the [SCULPFUN profile](machines.md) and measure the actual stock thickness. For fitted joints, test the kerf on matching stock and account for it once, either in the design or in CAM.
+Check the [SCULPFUN profile](../machines.md) and measure the actual stock thickness. For fitted joints, test the kerf on matching stock and account for it once, either in the design or in CAM.
 
 ## Blender to SVG
 
-Put closed, flat XY outlines or flat faces in the `Cut` collection. `scripts/fabricate.py` uses all meshes and curves in the collection and its children. Modifiers, curve resolution, world transforms and scene Unit Scale apply. It traces wire loops and face boundaries, not interior face edges or a projection of a solid. Make a separate flat profile for a 3D part.
+Put closed, flat XY outlines or flat faces in the `Cut` collection. The [shared Blender command](../scripts/fabricate.py) passes all meshes and curves in the collection and its children to the [SVG exporter](scripts/laser_export.py). Modifiers, curve resolution, world transforms and scene Unit Scale apply. It traces wire loops and face boundaries, not interior face edges or a projection of a solid. Make a separate flat profile for a 3D part.
 
-With `skill` set as in [the main instructions](SKILL.md), export:
+With `skill` set as in [the main instructions](../SKILL.md), export:
 
 ```sh
 blender --background --factory-startup design.blend --python-exit-code 1 \
   --python "$skill/scripts/fabricate.py" -- design.svg
 ```
 
-Use `--collection MyOutlines` after `--` for a different source. The [tag example](3d-printing.md#example-two-colour-tag) should have exactly two cut contours: a 40 mm blank and a 5 mm hole, no star.
+Use `--collection MyOutlines` after `--` for a different source. The [tag example](../3d-printing/README.md#example-two-colour-tag) should have exactly two cut contours: a 40 mm blank and a 5 mm hole, no star.
 
 SVG is geometry, not GRBL commands. In laser CAM software such as LightBurn, check the imported size, use line mode, inspect for overlapping cuts, put internal holes first and preview and frame the job. Set speed, power and passes for the specific laser and tested stock. Do not assume the S9 can cut a sheet just because it is available. Use only known laser-safe sheets and adhesives with suitable extraction. Validate on scrap.
 

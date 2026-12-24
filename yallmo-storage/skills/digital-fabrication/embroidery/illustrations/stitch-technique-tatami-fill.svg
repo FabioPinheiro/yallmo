@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="160" viewBox="0 0 520 160" role="img" aria-labelledby="title desc">
+  <title id="title">Tatami fill</title>
+  <desc id="desc">Parallel rows reverse direction at the edges. Interior needle drops are staggered between rows.</desc>
+  <rect width="520" height="160" rx="12" fill="#f5f7fc"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <defs>
+      <marker id="drop" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="4" refY="4">
+        <circle cx="4" cy="4" r="3" fill="#203255" stroke="white" stroke-width="0.8"/>
+      </marker>
+    </defs>
+    <polyline points="42,24 74,24" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="67,19 74,24 67,29" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="478,40 446,40" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="453,35 446,40 453,45" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="42,56 74,56" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="67,51 74,56 67,61" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="478,72 446,72" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="453,67 446,72 453,77" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="42,88 74,88" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="67,83 74,88 67,93" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="478,104 446,104" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="453,99 446,104 453,109" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="42,120 74,120" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="67,115 74,120 67,125" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="478,136 446,136" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="453,131 446,136 453,141" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="137,24 162,24 214,24 266,24 318,24 370,24 383,24 401,40 396,40 344,40 292,40 240,40 188,40 119,40 107,56 162,56 214,56 266,56 318,56 370,56 413,56 419,72 396,72 344,72 292,72 240,72 188,72 101,72 101,88 162,88 214,88 266,88 318,88 370,88 419,88 413,104 396,104 344,104 292,104 240,104 188,104 107,104 119,120 162,120 214,120 266,120 318,120 370,120 401,120 383,136 396,136 344,136 292,136 240,136 188,136 137,136" stroke="#6745b4" stroke-width="2.5" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+  </g>
+</svg>

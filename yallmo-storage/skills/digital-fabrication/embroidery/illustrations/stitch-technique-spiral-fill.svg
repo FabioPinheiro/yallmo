@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="160" viewBox="0 0 520 160" role="img" aria-labelledby="title desc">
+  <title id="title">Spiral fill</title>
+  <desc id="desc">One path winds continuously out from the centre without closing each turn.</desc>
+  <rect width="520" height="160" rx="12" fill="#f5f7fc"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <defs>
+      <marker id="drop" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="4" refY="4">
+        <circle cx="4" cy="4" r="3" fill="#203255" stroke="white" stroke-width="0.8"/>
+      </marker>
+    </defs>
+    <polyline points="265,80 266,81 266,82 266,83 266,84 264,85 262,86 260,87 257,88 254,88 250,87 247,86 244,84 242,82 241,80 240,77 241,75 243,72 245,69 249,67 254,65 260,64 266,64 272,65 278,66 284,69 288,72 292,76 294,80 294,85 292,89 289,93 283,97 277,101 269,103 260,104 251,104 241,103 233,100 225,96 219,92 214,86 212,80 212,74 215,67 220,61 228,56 237,52 248,49 260,48 272,48 285,50 296,53 306,58 314,65 320,72 322,80 321,88 318,96 311,104 301,110 289,116 275,119 260,121 244,120 229,118 215,113 203,107 193,99 187,90 184,80 185,70 189,60 198,51 210,43 225,37 242,33 260,31 279,31 297,35 314,40 328,48 340,57 347,68 351,80 349,92 343,104 333,114 319,124 301,131 282,136 260,138 238,137 217,133 197,126 180,117 167,106 159,94 155,80 157,66 164,53 176,40 192,30 212,22 235,16 260,14 285,15 309,19 332,27 351,37 365,50" stroke="#6745b4" stroke-width="2.5" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <text x="78" y="85" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Centre</text>
+    <polyline points="111,80 143,80" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="136,75 143,80 136,85" stroke="#007868" stroke-width="2.4"/>
+    <text x="439" y="85" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Edge</text>
+    <polyline points="423,105 455,105" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="448,100 455,105 448,110" stroke="#007868" stroke-width="2.4"/>
+  </g>
+</svg>

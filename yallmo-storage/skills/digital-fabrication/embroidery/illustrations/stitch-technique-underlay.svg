@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="160" viewBox="0 0 520 160" role="img" aria-labelledby="title desc">
+  <title id="title">Underlay stitches</title>
+  <desc id="desc">First sew a central running line; then cover it with a satin column. The steps are shown separately.</desc>
+  <rect width="520" height="160" rx="12" fill="#f5f7fc"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <defs>
+      <marker id="drop" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="4" refY="4">
+        <circle cx="4" cy="4" r="3" fill="#203255" stroke="white" stroke-width="0.8"/>
+      </marker>
+    </defs>
+    <polyline points="36,38 218,38 218,102 36,102 36,38" stroke="#8795ac" stroke-width="1.6" stroke-dasharray="6 6"/>
+    <polyline points="36,70 62,70 88,70 114,70 140,70 166,70 192,70 218,70" stroke="#007868" stroke-width="2.5" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="302,38 484,38 484,102 302,102 302,38" stroke="#8795ac" stroke-width="1.6" stroke-dasharray="6 6"/>
+    <polyline points="302,70 328,70 354,70 380,70 406,70 432,70 458,70 484,70" stroke="#007868" stroke-width="2.5" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="302,102 309,38 316,102 323,38 330,102 337,38 344,102 351,38 358,102 365,38 372,102 379,38 386,102 393,38 400,102 407,38 414,102 421,38 428,102 435,38 442,102 449,38 456,102 463,38 470,102 477,38 484,102" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="244,70 276,70" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="269,65 276,70 269,75" stroke="#007868" stroke-width="2.4"/>
+    <text x="127" y="135" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">1   Centre run</text>
+    <text x="393" y="135" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">2   Cover stitches</text>
+  </g>
+</svg>

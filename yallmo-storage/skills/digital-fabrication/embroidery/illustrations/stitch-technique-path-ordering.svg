@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="160" viewBox="0 0 520 160" role="img" aria-labelledby="title desc">
+  <title id="title">Automatic path ordering</title>
+  <desc id="desc">Visit the same three segments in a different order to reduce travel. Dashed orange lines are jumps.</desc>
+  <rect width="520" height="160" rx="12" fill="#f5f7fc"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <defs>
+      <marker id="drop" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="4" refY="4">
+        <circle cx="4" cy="4" r="3" fill="#203255" stroke="white" stroke-width="0.8"/>
+      </marker>
+    </defs>
+    <text x="125" y="26" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Long travel</text>
+    <polyline points="76,93 172,57" stroke="#b5461b" stroke-width="2" stroke-dasharray="6 6"/>
+    <polyline points="218,93 101,57" stroke="#b5461b" stroke-width="2" stroke-dasharray="6 6"/>
+    <polyline points="30,57 53,75 76,93" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <text x="53" y="128" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">1</text>
+    <polyline points="172,57 195,75 218,93" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <text x="195" y="128" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">2</text>
+    <polyline points="101,57 124,75 147,93" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <text x="124" y="128" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">3</text>
+    <text x="394" y="26" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Short travel</text>
+    <polyline points="345,93 370,57" stroke="#b5461b" stroke-width="2" stroke-dasharray="6 6"/>
+    <polyline points="416,93 441,57" stroke="#b5461b" stroke-width="2" stroke-dasharray="6 6"/>
+    <polyline points="299,57 322,75 345,93" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <text x="322" y="128" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">1</text>
+    <polyline points="370,57 393,75 416,93" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <text x="393" y="128" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">2</text>
+    <polyline points="441,57 464,75 487,93" stroke="#6745b4" stroke-width="3" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <text x="464" y="128" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">3</text>
+  </g>
+</svg>

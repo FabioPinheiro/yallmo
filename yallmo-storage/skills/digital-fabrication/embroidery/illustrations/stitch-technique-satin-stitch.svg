@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="520" height="160" viewBox="0 0 520 160" role="img" aria-labelledby="title desc">
+  <title id="title">Satin stitch</title>
+  <desc id="desc">Closely spaced stitches alternate between two curved rails. Only the edges receive needle drops.</desc>
+  <rect width="520" height="160" rx="12" fill="#f5f7fc"/>
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <defs>
+      <marker id="drop" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="4" refY="4">
+        <circle cx="4" cy="4" r="3" fill="#203255" stroke="white" stroke-width="0.8"/>
+      </marker>
+    </defs>
+    <polyline points="40,103 45,55 50,102 55,51 60,101 65,46 70,101 75,42 80,100 85,39 90,100 95,35 100,99 105,32 110,99 115,29 120,100 125,26 130,100 135,24 140,101 145,23 150,102 155,21 160,103 165,21 170,105 175,20 180,107 185,21 190,109 195,21 200,111 205,22 210,114 215,23 220,116 225,25 230,119 235,27 240,122 245,29 250,124 255,32 260,127 265,34 270,130 275,37 280,132 285,40 290,134 295,42 300,136 305,45 310,137 315,48 320,138 325,50 330,139 335,52 340,140 345,54 350,139 355,56 360,139 365,57 370,138 375,59 380,137 385,60 390,135 395,60 400,132 405,61 410,130 415,61 420,127 425,61 430,123 435,60 440,119 445,60 450,116 455,59 460,111 465,58 470,107 475,57 480,103" stroke="#6745b4" stroke-width="2.5" marker-start="url(#drop)" marker-mid="url(#drop)" marker-end="url(#drop)"/>
+    <polyline points="79,133 111,133" stroke="#007868" stroke-width="2.4"/>
+    <polyline points="104,128 111,133 104,138" stroke="#007868" stroke-width="2.4"/>
+    <text x="258" y="145" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#203255">Closely spaced crossings</text>
+  </g>
+</svg>

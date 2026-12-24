@@ -7,10 +7,14 @@ description: "Design and export physical objects and embroidery from Blender. Us
 
 Read [Workshop machines](machines.md) for the owner's equipment and defaults. Use the user's current specifications if they differ. Load the relevant workflow before designing:
 
-- [3D printing](3d-printing.md): choose AMS Lite or separate single-colour plates, design named solids and export 3MF and STL. A single Bambu Studio `.3mf` project can hold multiple plates.
-- [Printed part assembly](printed-assembly.md): load when printing parts separately. Covers PLA glue, friction fits, sliding dovetails, kit-card joints and snap-fits.
-- [Laser cutting](laser-cutting.md): planar profiles, holes, material thickness, kerf and SVG.
-- [Embroidery](embroidery.md): continuous running stitches, garment and hoop fit, experimental JEF+, JEF, DST and PNG.
+- [3D printing](3d-printing/README.md): choose AMS Lite or separate single-colour plates, design named solids and export 3MF and STL. A single Bambu Studio `.3mf` project can hold multiple plates.
+- [Printed part assembly](3d-printing/printed-assembly.md): load when printing parts separately. Covers PLA glue, friction fits, sliding dovetails, kit-card joints and snap-fits.
+- [Laser cutting](laser-cutting/README.md): planar profiles, holes, material thickness, kerf and SVG.
+- [Embroidery](embroidery/README.md): line, column and fill styles, ordered multi-colour designs, garment and hoop fit, stitch diagnostics, SVG and PNG previews, experimental JEF+, JEF and DST.
+- [Stitch generation techniques](embroidery/stitch-technique.md): illustrated reference, exporter support and the difference between design geometry and machine stitches.
+- [Embroidery evolution plan](embroidery/evolution-plan.md): current capabilities, next development steps and physical validation still needed.
+
+Each workflow owns its guide, exporters and dedicated examples. Keep shared resources at the skill root: `machines.md`, `scripts/` for the combined print/cut CLI and Blender geometry, and `tests/` for the combined tag example and suite runner. `skill` always points to this root.
 
 ## Working conventions
 
@@ -23,4 +27,4 @@ Read [Workshop machines](machines.md) for the owner's equipment and defaults. Us
 
 The optional `kit-blender` supplies Blender, Pillow, NumPy and pyembroidery. The skill owns the exporters and examples. Editing them does not require rebuilding the image unless dependencies change.
 
-Run `python3 "$skill/tests/check_exports.py"` to check the exporters with temporary 40 mm tag and 50 mm flower designs. This verifies 3MF, STL, SVG, JEF+, JEF, DST and PNG without a connected machine. It does not slice, cut or sew.
+Run `python3 "$skill/tests/check_exports.py"` for the full suite, including the pure Python stitch tests and temporary tag, flower, multi-object collection and nine-style sampler designs. This verifies 3MF, STL, SVG, JEF+, JEF, DST and PNG without a connected machine. It does not slice, cut or sew.

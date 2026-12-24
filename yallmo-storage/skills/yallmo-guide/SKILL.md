@@ -12,6 +12,7 @@ See [Yallmo Glossary](yallmo-glossary.md):
 - Tool
 - Function
 - Skill
+- Resource (planned)
 - Provider
 - Memory
 
@@ -57,6 +58,8 @@ It's very important to update this documentation / skill when:
 - [ASAR]: TODO link to the project
 
 ## PLANS
+
+- [Resources and multimodal messages: plan and open questions](resources-and-multimodal-messages/README.md) **(draft, not implemented)**: [typed ResourceId, content mutability and ResourceService](resources-and-multimodal-messages/resources.md), [inline `$Ref(...)` mentions](resources-and-multimodal-messages/inline-references.md), [references, automatic attachments and OpenAI mappings](resources-and-multimodal-messages/multimodal-messages.md), and future [pipes and sockets for agents and Scalamode](resources-and-multimodal-messages/open-questions/pipes-and-sockets.md).
 
 - [Blender kit and visual feedback](kit-blender-plan.md): optional Docker SBX `kit-blender` provides headless rendering, preview and embroidery dependencies; Yallmo `viewImage` and `viewVideo` for agent review are still proposed.
 

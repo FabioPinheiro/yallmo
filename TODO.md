@@ -64,6 +64,11 @@ Explore before choosing a fix:
 - [ ] Add regression coverage for reasoning before/after assistant text, multiple output items, tool-call turns, and consistent ordering between live updates and history reloads.
 - [ ] When implementing the proposed Auto-read toggle near agent selection, select eligible completed assistant replies explicitly—not the last transcript record. Exclude reasoning/continuations and tool traffic; avoid speech replay on reload or conversation switches.
 
+## ERROT
+
+- [ ] the reasoning_content is Specifical model. We cannot go from open AI to DeepSek. If we have reasoning_content. We need tracibility on Reasoning message and cache, It needs to be by provider id + model name!
+AgentRunner failed: Agent 'flash' failed: OpenAI-compatible endpoint returned HTTP 400: {"error":{"message":"The `reasoning_content` in the thinking mode must be passed back to the API. (request_id: 72c22090-74d9-4faf-ac89-10c7f0af2070)","type":"invalid_request_error","param":null,"code":"invalid_request_error"}}
+
 ## Provider timeout handling
 
 - [x] Report Astra/OpenAI Codex request timeouts to the frontend separately from agent run timeouts, without replaying the turn.

@@ -109,6 +109,14 @@ Tools can bring their own skills as intended composition, and planned profiles d
 
 This glossary is itself a skill: it records the meaning of project terms rather than providing an executable capability.
 
+## Resource — planned
+
+A **resource** is something participants can identify and discuss without opening it. A reference uses its immutable **ResourceId**. The resource kind determines whether its content can change. A skill package, a particular message and a live stream can all be resources, but naming one does not grant access or load it into a model.
+
+A message **reference** passes just the identifier. A user or model can write an [inline reference](resources-and-multimodal-messages/inline-references.md) as `$Ref(workspace:HERE:/docs/plan.md)` without a tool call. An **attachment** uses the same identifier but asks Yallmo to include the content automatically when preparing model input. The source may be unavailable. Attaching a document neither creates a Blob copy nor guarantees the content will remain unchanged.
+
+**ResourceInfo** is an optional entry held by `ResourceService` for a `ResourceId`. Its `lastUpdate` tracks changes to the entry, including descriptions, TTL and metadata, even if the underlying resource is immutable. A missing entry does not mean the resource is missing. See the [resources and multimodal messages draft](resources-and-multimodal-messages/README.md).
+
 ## Provider
 
 A **provider** is the abstraction layer that handles communication between Yallmo and a model, whether through a remote API or a locally running model.

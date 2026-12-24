@@ -5,6 +5,12 @@ users:
     defaultAgentId: astra
     admin: true
     enableGitCommit: true
+  rafael:
+    secretHash: pbkdf2-sha256$600000$086fd1c466dfa51db828c77fed58be35$e5763c699fd6cc587502071d756915a0a95fe9b3a6c096efda38512b14940308
+    defaultAgentId: astra
+  # nuno:
+  #   secretHash: pbkdf2-sha256$600000$9dedbbf3000ced7bd840eebbdaddba22$e5422df43d9311d463f72a94b2c2e147eb96adb9b78e9edc93ba91a39ebea30a
+  #   defaultAgentId: astra
   fabiopinheiro_portfolio: # this password is 'nopassword'
     defaultAgentId: portfolio
     secretHash: 'pbkdf2-sha256$600000$3d48d3c3d4336b6d2b31c26006944e6a$75896d63dc4985e68484762817b1b9fe9a77583fda99f5afc47c59a56718abb0'

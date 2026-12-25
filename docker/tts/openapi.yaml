@@ -1,0 +1,144 @@
+openapi: 3.1.0
+info:
+  title: Yallmo local speech
+  version: 1.0.0
+  description: OpenAI-style speech subset with local voice discovery, SSML and silence controls. Each service hosts one model.
+servers:
+  - url: http://127.0.0.1:6016
+    description: Piper
+  - url: http://127.0.0.1:6017
+    description: Kokoro
+paths:
+  /v1/models:
+    get:
+      operationId: listModels
+      responses:
+        '200':
+          description: The installed model
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object: {const: list}
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [object, id, created, owned_by]
+                      properties:
+                        object: {const: model}
+                        id: {$ref: '#/components/schemas/ModelId'}
+                        created: {type: integer, description: Local installation time in Unix seconds}
+                        owned_by: {const: local}
+  /v1/voices:
+    get:
+      operationId: listVoices
+      parameters:
+        - name: model
+          in: query
+          schema: {$ref: '#/components/schemas/ModelId'}
+      responses:
+        '200':
+          description: Installed voices
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object: {const: list}
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [object, model, id, name, language]
+                      properties:
+                        object: {const: voice}
+                        model: {$ref: '#/components/schemas/ModelId'}
+                        id: {type: string}
+                        name: {type: string}
+                        language: {type: string, description: BCP 47 language tag}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/audio/speech:
+    post:
+      operationId: createSpeech
+      description: |
+        UTF-8 body up to 8192 bytes. Use query parameters only for native XML.
+        At most 500 spoken characters, 32 segments, 10 seconds of explicit breaks,
+        and 90 seconds of output. Additional phoneme limits apply. See README-TTS.md
+        for the supported SSML subset. No streaming or voice fallback.
+      parameters:
+        - name: model
+          in: query
+          description: Required for native XML only. For JSON use the request body.
+          schema: {$ref: '#/components/schemas/ModelId'}
+        - name: voice
+          in: query
+          description: Native XML default voice. May be omitted if all speech has a voice element.
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Speech'}
+            example: {model: piper, voice: en_US-lessac-medium, input: Hello!, speed: 1.1, response_format: wav}
+          application/ssml+xml:
+            schema: {type: string}
+            example: '<speak>Hello!<break time="500ms"/>Welcome back.</speak>'
+      responses:
+        '200':
+          description: Complete mono 16-bit PCM WAV. Read the sample rate from its header.
+          content:
+            audio/wav:
+              schema: {type: string, format: binary}
+        default: {$ref: '#/components/responses/Error'}
+components:
+  schemas:
+    ModelId:
+      type: string
+      enum: [piper, kokoro]
+    Speech:
+      type: object
+      additionalProperties: false
+      required: [model, input]
+      properties:
+        model: {$ref: '#/components/schemas/ModelId'}
+        voice:
+          type: string
+          minLength: 1
+          description: Installed voice ID. May be omitted for fully voiced SSML.
+        input: {type: string, minLength: 1}
+        input_type: {type: string, enum: [text, ssml], default: text}
+        response_format: {type: string, const: wav, default: wav}
+        speed: {type: number, minimum: 0.5, maximum: 2, default: 1}
+        options:
+          type: object
+          additionalProperties: false
+          properties:
+            silence_scale: {type: number, minimum: 0, maximum: 2, default: 0.2}
+      if:
+        properties:
+          input_type: {const: text}
+      then:
+        required: [voice]
+        properties:
+          input: {maxLength: 500}
+  responses:
+    Error:
+      description: Invalid request (400), unknown model/voice (404), limit exceeded (413), wrong media type (415), no speech (422), synthesis failed (500) or busy (503).
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: object
+                required: [message, type, param, code]
+                properties:
+                  message: {type: string}
+                  type: {enum: [invalid_request_error, server_error]}
+                  param: {type: [string, 'null']}
+                  code: {type: string}

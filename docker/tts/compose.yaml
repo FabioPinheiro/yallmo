@@ -1,0 +1,44 @@
+name: yallmo-tts
+
+x-tts: &tts
+  init: true
+  cpus: 2.0
+  mem_limit: 2g
+  restart: unless-stopped
+  healthcheck:
+    test:
+      - CMD
+      - python
+      - -c
+      - >-
+        import json, os, urllib.request;
+        url = 'http://127.0.0.1:' + os.environ['TTS_PORT'] + '/v1/voices';
+        data = json.load(urllib.request.urlopen(url, timeout=2));
+        raise SystemExit(0 if data.get('data') else 1)
+    interval: 15s
+    timeout: 5s
+    retries: 3
+    start_period: 30s
+
+services:
+  piper:
+    <<: *tts
+    image: yallmo-piper:dev
+    build:
+      context: .
+      args:
+        TTS_ENGINE: piper
+        TTS_PORT: "6016"
+    ports:
+      - "127.0.0.1:${PIPER_PORT:-6016}:6016"
+
+  kokoro:
+    <<: *tts
+    image: yallmo-kokoro:dev
+    build:
+      context: .
+      args:
+        TTS_ENGINE: kokoro
+        TTS_PORT: "6017"
+    ports:
+      - "127.0.0.1:${KOKORO_PORT:-6017}:6017"

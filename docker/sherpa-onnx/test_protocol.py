@@ -7,6 +7,8 @@ from pathlib import Path
 from unittest.mock import Mock
 import websockets
 from server import Engine, parse_config
+from unified import PROFILE, MODEL
+from evaluate import replay
 
 FIXTURES = json.loads((Path(__file__).parent / "fixtures/protocol-v1.json").read_text())
 START = FIXTURES["start"]
@@ -105,6 +107,52 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
             await ws.send(json.dumps(START)); await ws.recv()
             await ws.send(b"x")
             self.assertEqual(json.loads(await ws.recv())["type"], "error")
+
+    async def test_unified_replay_buffers_until_finish_and_has_no_partials(self):
+        self.engine.profile = PROFILE
+        self.recognizer.transcribe.return_value = {"text": "olá"}
+        pcm = b"\x01\x00" * 1700
+        text, metrics = await replay(self.url, "pt-PT", pcm)
+        self.assertEqual(text, "olá")
+        self.assertEqual(metrics["model"], MODEL)
+        self.assertIsNone(metrics["first_partial_ms"])
+        self.recognizer.select_language.assert_called_once_with("pt-PT")
+        self.recognizer.transcribe.assert_called_once_with(pcm)
+        self.recognizer.create_stream.assert_not_called()
+
+    async def test_unified_cancel_or_limit_does_not_decode(self):
+        self.engine.profile = PROFILE
+        for count in (1, 151):
+            async with websockets.connect(self.url) as ws:
+                await ws.send(json.dumps(START))
+                self.assertEqual(json.loads(await ws.recv())["type"], "ready")
+                for _ in range(count):
+                    await ws.send(b"\0" * 6400)
+                if count == 151:
+                    self.assertEqual(json.loads(await ws.recv()), dict(type="error", code="Limit"))
+            for _ in range(100):
+                if not self.engine.busy:
+                    break
+                await asyncio.sleep(0.001)
+            self.recognizer.transcribe.assert_not_called()
+
+    async def test_unified_disconnect_during_prompt_load_holds_admission(self):
+        self.engine.profile = PROFILE
+        entered, release = threading.Event(), threading.Event()
+
+        def load(_language):
+            entered.set()
+            release.wait(5)
+
+        self.recognizer.select_language.side_effect = load
+        try:
+            async with websockets.connect(self.url) as ws:
+                await ws.send(json.dumps(START))
+                self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+            async with websockets.connect(self.url) as ws:
+                self.assertEqual(json.loads(await ws.recv()), dict(type="error", code="Busy"))
+        finally:
+            release.set()
 
     def test_unknown_format_protocol_and_fields_rejected(self):
         for request in [{**START, "version": True}, {**START, "version": 2},

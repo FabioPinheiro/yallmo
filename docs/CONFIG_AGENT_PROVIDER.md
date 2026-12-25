@@ -250,7 +250,8 @@ streaming agent automatically; if several are configured, choose one explicitly 
 `audio.start` names an `agentId`; omitted language uses that agent's default. Streaming-only agents are excluded from
 the normal chat-agent picker. No transcript is automatically submitted to chat.
 
-Build/run the independent engine using [its deployment guide](../docker/sherpa-onnx/README.md). The endpoint must use
+Build/run the independent engine using [its deployment guide](../docker/sherpa-onnx/README-SHERPA-ONNX-DOCKER.md).
+The default Unified engine streams audio but returns text only on Finish. The endpoint must use
 `ws`/`wss`, end in `/stream`, and have no userinfo, query or fragment. The address is relative to the **server process**:
 loopback only for the same network namespace; peer containers use a named network and e.g. `ws://sherpa:6006/stream`.
 Remote deployments require TLS termination or a trusted encrypted private network. Supply `SHERPA_AUTH_TOKEN` to the

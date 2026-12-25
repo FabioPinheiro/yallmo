@@ -1,22 +1,31 @@
 name: yallmo-sherpa-onnx
 
+x-asr-runtime: &asr-runtime
+  init: true
+  cpus: 2.0
+  mem_limit: 2g
+
 services:
-  sherpa:
+  # docker compose up -d
+  nemotron-unified:
+    <<: *asr-runtime
+    networks:
+      default:
+        aliases: [sherpa]
     image: yallmo-sherpa-onnx:dev
     container_name: yallmo-sherpa-onnx
     build:
       context: .
       args:
-        ASR_MODEL: ${ASR_MODEL:-nemotron-multilingual}
+        ASR_MODEL: nemotron-unified-offline
     ports:
       - "127.0.0.1:${SHERPA_PORT:-6006}:6006"
     environment:
       SHERPA_AUTH_TOKEN: ${SHERPA_AUTH_TOKEN:-}
-    init: true
+      # Let glibc return large allocations when changing the prompt/model session.
+      MALLOC_MMAP_THRESHOLD_: "131072"
     restart: unless-stopped
-    cpus: 2.0
-    mem_limit: 2g
-    healthcheck:
+    healthcheck: &asr-healthcheck
       test:
         - CMD
         - python
@@ -24,8 +33,34 @@ services:
         - >-
           import json, urllib.request;
           data = json.load(urllib.request.urlopen('http://127.0.0.1:6006/ready', timeout=2));
-          raise SystemExit(0 if data.get('ready') is True and data.get('version') == 1 else 1)
+          raise SystemExit(0 if data.get('ready') is True and data.get('version') == 1
+          and data.get('model', '').startswith('pisar-nemotron-unified-') else 1)
       interval: 15s
       timeout: 5s
       retries: 3
       start_period: 60s
+
+  # Deprecated: start explicitly with docker compose up -d nemotron-streaming
+  nemotron-streaming:
+    <<: *asr-runtime
+    profiles: [deprecated]
+    image: yallmo-sherpa-streaming:deprecated
+    build:
+      context: .
+      args:
+        ASR_MODEL: nemotron-multilingual
+    ports:
+      - "127.0.0.1:6007:6006"
+    environment:
+      SHERPA_AUTH_TOKEN: ${SHERPA_AUTH_TOKEN:-}
+    healthcheck:
+      <<: *asr-healthcheck
+      test:
+        - CMD
+        - python
+        - -c
+        - >-
+          import json, urllib.request;
+          data = json.load(urllib.request.urlopen('http://127.0.0.1:6006/ready', timeout=2));
+          raise SystemExit(0 if data.get('ready') is True and data.get('version') == 1
+          and data.get('model', '').startswith('sherpa-onnx-nemotron-3.5-') else 1)

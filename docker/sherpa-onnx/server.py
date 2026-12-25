@@ -1,4 +1,4 @@
-"""Standalone version-1 streaming recognizer. Never logs recognition payloads."""
+"""Standalone version-1 WebSocket recognizer. Never logs recognition payloads."""
 import argparse
 import asyncio
 import hmac
@@ -12,15 +12,20 @@ import numpy as np
 import sherpa_onnx
 import websockets
 
+import unified
+
 VERSION = 1
 MAX_CHUNK_BYTES = 6400
 MAX_RECORDING_BYTES = 960000
 MODELS = {
+    unified.PROFILE: unified.MODEL,
     "nemotron-multilingual": "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11",
     "zipformer-en": "sherpa-onnx-streaming-zipformer-en-2023-06-26",
 }
 
-def create_recognizer(model_dir, threads, profile="zipformer-en"):
+def create_recognizer(model_dir, threads, profile=unified.PROFILE):
+    if profile == unified.PROFILE:
+        return unified.UnifiedOffline(model_dir, threads)
     model = Path(model_dir)
     options = dict(decoding_method="greedy_search")
     if profile == "zipformer-en":
@@ -42,7 +47,7 @@ def create_recognizer(model_dir, threads, profile="zipformer-en"):
     )
 
 
-def parse_config(message, profile="zipformer-en"):
+def parse_config(message, profile=unified.PROFILE):
     if not isinstance(message, str):
         raise ValueError("Send a JSON config before audio")
     request = json.loads(message)
@@ -57,11 +62,12 @@ def parse_config(message, profile="zipformer-en"):
         raise ValueError("Unsupported format")
     rate = 16000
     language = config.get("language", "en")
-    allowed = ("en", "pt-PT", "auto") if profile == "nemotron-multilingual" else ("en",)
+    multilingual = profile in ("nemotron-multilingual", unified.PROFILE)
+    allowed = ("en", "pt-PT", "auto") if multilingual else ("en",)
     if not isinstance(language, str) or language not in allowed:
-        raise ValueError("Language not supported by this model. Rebuild with nemotron-multilingual for Portuguese/Auto.")
+        raise ValueError("Language not supported by this model.")
     words = config.get("hotwords", [])
-    if profile == "nemotron-multilingual" and words:
+    if multilingual and words:
         raise ValueError("Vocabulary hints are not enabled for the multilingual model yet; clear the hints box.")
     if not isinstance(words, list) or len(words) > 50:
         raise ValueError("Use at most 50 hotwords/phrases")
@@ -135,9 +141,21 @@ class Engine:
             return
         self.busy = True
         operation = None
+
+        async def native(function, *args):
+            nonlocal operation
+            # Retain the admission slot through native loading/decoding, even on timeout.
+            operation = asyncio.create_task(asyncio.to_thread(function, *args))
+            return await asyncio.wait_for(asyncio.shield(operation), 15)
+
         try:
             rate, hints, language = parse_config(await asyncio.wait_for(ws.recv(), 10), self.profile)
-            stream = create_stream(self.recognizer, hints, language, self.profile)
+            offline = self.profile == unified.PROFILE
+            if offline:
+                await native(self.recognizer.select_language, language)
+                recording = bytearray()
+            else:
+                stream = create_stream(self.recognizer, hints, language, self.profile)
             await ws.send(json.dumps(dict(type="ready", version=VERSION, model=MODELS[self.profile],
                                          language=language, format="pcm16le-mono-16000",
                                          maxChunkBytes=MAX_CHUNK_BYTES, maxRecordingBytes=MAX_RECORDING_BYTES)))
@@ -155,11 +173,14 @@ class Engine:
                     if total > MAX_RECORDING_BYTES:
                         await error("Limit")
                         return
-                operation = asyncio.create_task(asyncio.to_thread(
-                    decode, self.recognizer, stream, rate, None if finish else message, finish,
-                    1.0 if self.profile == "nemotron-multilingual" else 0.5))
-                # Shield native inference: keep the admission slot until native ownership ends.
-                result = await asyncio.wait_for(asyncio.shield(operation), 15)
+                if offline:
+                    if not finish:
+                        recording.extend(message)
+                        continue
+                    result = await native(self.recognizer.transcribe, recording)
+                else:
+                    result = await native(decode, self.recognizer, stream, rate, None if finish else message,
+                                          finish, 1.0 if self.profile == "nemotron-multilingual" else 0.5)
                 revision += 1
                 final = "text" in result
                 await asyncio.wait_for(ws.send(json.dumps(dict(
@@ -205,7 +226,7 @@ def main(argv=None):
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=6006)
     parser.add_argument("--threads", type=int, default=2)
-    parser.add_argument("--profile", choices=tuple(MODELS), default=os.environ.get("ASR_MODEL", "nemotron-multilingual"))
+    parser.add_argument("--profile", choices=tuple(MODELS), default=os.environ.get("ASR_MODEL", unified.PROFILE))
     try:
         asyncio.run(serve(parser.parse_args(argv)))
     except KeyboardInterrupt:

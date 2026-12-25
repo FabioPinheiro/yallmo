@@ -583,7 +583,7 @@ See [graph composer/API details](../docs/CONVERSATION_GRAPH.md#unnamed-branch-co
 ## Streaming live dictation
 
 The optional [live-dictation configuration](../docs/CONFIG_AGENT_PROVIDER.md#optional-streaming-live-dictation) selects a
-named `SherpaOnnx` provider backed by the [independent engine image](../docker/sherpa-onnx/README.md). No Python/JNI
+named `SherpaOnnx` provider backed by the [independent engine image](../docker/sherpa-onnx/README-SHERPA-ONNX-DOCKER.md). No Python/JNI
 runtime is added to the Yallmo JVM. Authenticated Operators use the same `/rpc` socket; there is no new unauthenticated
 speech endpoint or capability-discovery call. See [the protocol](PROTOCOL.md#streaming-live-audio) for messages.
 

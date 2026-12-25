@@ -2,4 +2,5 @@
 !Dockerfile
 !requirements.txt
 !prepare_model.py
+!unified.py
 !server.py

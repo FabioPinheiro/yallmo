@@ -21,7 +21,7 @@ final class SherpaOnnxIntegrationSuite extends FunSuite {
       AudioLanguage.PortuguesePortugal -> "SHERPA_TEST_PT_WAV"
     )
   )
-    test(s"actual engine streams ${language.value} with partials before EOF and explicit completion") {
+    test(s"actual engine transcribes ${language.value} with model-specific previews and explicit completion") {
       val endpoint = sys.env.get("SHERPA_TEST_ENDPOINT")
       val fixture = sys.env.get(variable)
       assume(
@@ -45,6 +45,7 @@ final class SherpaOnnxIntegrationSuite extends FunSuite {
               Chunk.fromArray(input.readAllBytes())
             } finally input.close()
           }
+          model <- Ref.make("")
           ended <- Ref.make(false)
           livePartials <- Ref.make(0)
           finals <- Ref.make(0)
@@ -55,19 +56,26 @@ final class SherpaOnnxIntegrationSuite extends FunSuite {
             .mapZIO(value => ZIO.fromEither(AudioChunk.from(value)))
             .tap(_ => ZIO.sleep(100.millis)) ++ ZStream.fromZIO(ended.set(true)).drain
           _ <- provider.inferenceWithAudioStream(AudioStreamConfig(language), audio).runForeach {
+            case AudioStreamEvent.Started(name)     => model.set(name)
             case AudioStreamEvent.TextPartial(_, _) =>
               ended.get.flatMap(value => if value then ZIO.unit else livePartials.update(_ + 1))
             case AudioStreamEvent.TextFinal(_, _) => finals.update(_ + 1)
             case AudioStreamEvent.Completed       => done.set(true)
-            case _                                => ZIO.unit
           }
+          name <- model.get
           partialCount <- livePartials.get
           finalCount <- finals.get
           completed <- done.get
           end <- Clock.nanoTime
           _ <- ZIO.succeed {
-            assert(partialCount > 0)
-            assert(finalCount > 0)
+            assert(name.nonEmpty)
+            if name.startsWith("pisar-nemotron-unified-") then {
+              assertEquals(partialCount, 0)
+              assertEquals(finalCount, 1)
+            } else {
+              assert(partialCount > 0)
+              assert(finalCount > 0)
+            }
             assert(completed)
             println(
               s"Engine integration language=${language.value} pcmBytes=${bytes.size} pacedMs=100 partialsBeforeEOF=$partialCount finals=$finalCount totalMs=${(end - started) / 1000000}"

@@ -18,7 +18,9 @@ Produce a reproducible comparison on Fábio's target Mac, with a recommendation 
 
 Success means a justified decision, not necessarily a migration. A candidate that cannot meet local resource, correctness or latency requirements is a valid negative result.
 
-## Verified baseline
+## Historical baseline (before Unified)
+
+The observations below describe the original streaming deployment. [Nemotron Unified offline](../../docker/sherpa-onnx/README-SHERPA-ONNX-DOCKER.md) now defaults to `6006`; Nemotron 3.5 streaming is deprecated and opt-in on `6007`. Revisit the comparison before implementing this draft.
 
 - `docker/sherpa-onnx/compose.yaml` defaults to `nemotron-multilingual`, with 2 CPUs and a 2 GiB container limit. This is a provisional deployment budget, not measured headroom.
 - The pinned model is `sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11`.

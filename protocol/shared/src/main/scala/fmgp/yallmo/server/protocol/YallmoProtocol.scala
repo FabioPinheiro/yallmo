@@ -621,7 +621,7 @@ object YallmoProtocol {
   }
 
   enum ProviderKind derives JsonCodec {
-    case OAI, ChatGPT, SherpaOnnx
+    case OAI, ChatGPT, SherpaOnnx, LocalTts
   }
 
   /** Presence only; configured credentials may be expired or revoked. No secrets or endpoints are exposed. */

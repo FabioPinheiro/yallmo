@@ -81,6 +81,24 @@ final class ProviderAdministrationSuite extends FunSuite {
     })
   }
 
+  test("local speech appears as its own provider kind without login or endpoint disclosure") {
+    run(ZIO.scoped {
+      for {
+        f <- fixtureScope
+        speech = ProviderConfig.LocalTts("http://localhost:6017/v1", "kokoro")
+        config = Config(providers = Map(ProviderId.unsafe("speech") -> speech))
+        _ <- ZIO.attemptBlocking(Files.writeString(f.path, config.toJson))
+        entries <- f.service.list
+        login <- f.service.start(owner, "speech").either
+      } yield {
+        assertEquals(entries.map(_.providerType), Chunk(ProviderKind.LocalTts))
+        assertEquals(entries.head.credentials, ProviderCredentialStatus.NotApplicable)
+        assert(!entries.toJson.contains("localhost"))
+        assertEquals(login.swap.toOption.get.code, ErrorCode.Rejected)
+      }
+    })
+  }
+
   test("attempts are exact-connection owned and single-use even with concurrent completion") {
     run(ZIO.scoped {
       for {

@@ -1,3 +1,7 @@
+# For Kokoro, use providerId: "tts-kokoro" and voice: "af_heart".
+defaultTts:
+  providerId: "tts-piper"
+  voice: "en_US-lessac-medium"
 users:
   fabio:
     # python3 -c 'import getpass, hashlib, secrets; p = getpass.getpass("Password: "); s = secrets.token_bytes(16); print("pbkdf2-sha256$600000$" + s.hex() + "$" + hashlib.pbkdf2_hmac("sha256", p.encode("utf-8"), s, 600000, dklen=32).hex())'
@@ -233,6 +237,14 @@ agents:
       thinkingLevel: high
       systemPrompt: You are Sol, a coding assistant running inside yallmo, a coding agent harness. Help users inspect files, run commands, and modify code.
 providers:
+  tts-piper:
+    providerType: LocalTts
+    model: piper
+    endpoint: http://host.docker.internal:6016/v1
+  tts-kokoro:
+    providerType: LocalTts
+    model: kokoro
+    endpoint: http://host.docker.internal:6017/v1
   sherpa-onnx:
     providerType: SherpaOnnx
     endpoint: ws://host.docker.internal:6006/stream

@@ -176,6 +176,22 @@ object ConfigFile {
         (),
         YallmoError.InvalidConfig("Agent providerIds must reference configured providers")
       )
+      localTtsIds = config.providers.collect { case (id, _: ProviderConfig.LocalTts) => id }.toSet
+      _ <- Either.cond(
+        config.defaultTts.forall(selection => localTtsIds.contains(selection.providerId)),
+        (),
+        YallmoError.InvalidConfig("defaultTts.providerId must reference a configured LocalTts provider")
+      )
+      _ <- Either.cond(
+        config.defaultTts.forall(_.voice.trim.nonEmpty),
+        (),
+        YallmoError.InvalidConfig("defaultTts.voice must not be blank")
+      )
+      _ <- Either.cond(
+        !config.agents.values.exists(_.providerIds.exists(localTtsIds.contains)),
+        (),
+        YallmoError.InvalidConfig("LocalTts providers cannot be used as agent providerIds")
+      )
       _ <- Either.cond(
         config.remotes.values.forall(_.isValid),
         (),

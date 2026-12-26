@@ -156,7 +156,7 @@ object ProviderCatalog {
   }
 
   enum ProviderType {
-    case OAI, ChatGPT, SherpaOnnx
+    case OAI, ChatGPT, SherpaOnnx, LocalTts
   }
 
   /** Presence only, not a claim that credentials are current or usable. */
@@ -227,6 +227,14 @@ object ProviderCatalog {
   }
 
   private def summarize(id: ProviderId, definition: ProviderConfig): Entry = definition match {
+    case provider: ProviderConfig.LocalTts =>
+      Entry(
+        id,
+        displayText(ProviderId.value(id)),
+        ProviderType.LocalTts,
+        displayEndpoint(provider.endpoint),
+        CredentialStatus.NotApplicable
+      )
     case _: ProviderConfig.SherpaOnnx =>
       Entry(
         id,

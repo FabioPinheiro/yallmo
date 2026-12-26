@@ -31,6 +31,7 @@ final class ConnectedProviderService(
             case ProviderKind.OAI        => ProviderCatalog.ProviderType.OAI
             case ProviderKind.ChatGPT    => ProviderCatalog.ProviderType.ChatGPT
             case ProviderKind.SherpaOnnx => ProviderCatalog.ProviderType.SherpaOnnx
+            case ProviderKind.LocalTts   => ProviderCatalog.ProviderType.LocalTts
           },
           "", // Endpoints are deliberately not part of the remote display contract.
           entry.credentials match {

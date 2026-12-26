@@ -34,7 +34,19 @@ agents:
       guidelines:
         - Show file paths clearly.
         - Verify changes before reporting success.
+# Optional. For Kokoro, use providerId: "tts-kokoro" and voice: "af_heart".
+defaultTts:
+  providerId: "tts-piper"
+  voice: "en_US-lessac-medium"
 providers:
+  tts-piper:
+    providerType: LocalTts
+    model: piper
+    endpoint: http://127.0.0.1:6016/v1
+  tts-kokoro:
+    providerType: LocalTts
+    model: kokoro
+    endpoint: http://127.0.0.1:6017/v1
   local:
     providerType: OAI
     endpoint: http://127.0.0.1:12434/v1

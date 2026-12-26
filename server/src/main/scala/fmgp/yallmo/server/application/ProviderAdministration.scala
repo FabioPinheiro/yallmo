@@ -32,6 +32,7 @@ final class ProviderAdministration private (
                 case ProviderCatalog.ProviderType.OAI        => ProviderKind.OAI
                 case ProviderCatalog.ProviderType.ChatGPT    => ProviderKind.ChatGPT
                 case ProviderCatalog.ProviderType.SherpaOnnx => ProviderKind.SherpaOnnx
+                case ProviderCatalog.ProviderType.LocalTts   => ProviderKind.LocalTts
               },
               entry.credentials match {
                 case ProviderCatalog.CredentialStatus.NotApplicable => ProviderCredentialStatus.NotApplicable

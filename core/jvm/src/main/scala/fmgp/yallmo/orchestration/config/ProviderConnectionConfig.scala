@@ -9,6 +9,7 @@ private[yallmo] enum ProviderConnectionConfig {
   case OAI(settings: OAIConfig)
   case ChatGPT(settings: ChatGPTConnectionConfig.Resolved)
   case SherpaOnnx(settings: ProviderConfig.SherpaOnnx)
+  case LocalTts(settings: ProviderConfig.LocalTts)
 
   override def toString: String = "ProviderConnectionConfig(<redacted>)"
 }
@@ -19,6 +20,22 @@ private[yallmo] object ProviderConnectionConfig {
       environment: Map[String, String]
   ): Either[YallmoError, ProviderConnectionConfig] =
     provider match {
+      case settings: ProviderConfig.LocalTts if settings.model.isBlank =>
+        Left(YallmoError.InvalidConfig("LocalTts.model must not be blank"))
+      case settings: ProviderConfig.LocalTts =>
+        val endpoint = settings.endpoint.stripSuffix("/")
+        val valid = scala.util.Try(new java.net.URI(endpoint)).toOption.exists { uri =>
+          Set("http", "https").contains(uri.getScheme) && uri.getHost != null &&
+          uri.getUserInfo == null && uri.getQuery == null && uri.getFragment == null &&
+          (uri.getPort == -1 || (uri.getPort > 0 && uri.getPort <= 65535)) && uri.getRawPath.endsWith("/v1")
+        }
+        Either.cond(
+          valid,
+          LocalTts(settings.copy(endpoint = endpoint)),
+          YallmoError.InvalidConfig(
+            "LocalTts requires an HTTP(S) base URL ending in /v1 without credentials, query or fragment"
+          )
+        )
       case settings: ProviderConfig.OAI =>
         for {
           config <- OAIConfig.fromEndpoint(settings.endpoint)

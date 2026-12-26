@@ -34,12 +34,28 @@ trait ConfigService {
   private[yallmo] def providerConnection(id: ProviderId): IO[YallmoError, ProviderConnectionConfig] =
     provider(id).flatMap(definition => ZIO.fromEither(ProviderConnectionConfig.resolve(definition, Map.empty)))
 
+  /** Resolves the selected speech provider and voice together without contacting the service. */
+  def defaultTts: IO[YallmoError, Option[ConfigService.ResolvedTts]] =
+    for {
+      config <- freeze
+      current <- config.snapshot
+      selected <- ZIO.foreach(current.defaultTts) { selection =>
+        config.providerConnection(selection.providerId).flatMap {
+          case ProviderConnectionConfig.LocalTts(settings) =>
+            ZIO.succeed(ConfigService.ResolvedTts(selection.providerId, settings, selection.voice))
+          case _ => ZIO.fail(YallmoError.InvalidConfig("defaultTts.providerId must reference a LocalTts provider"))
+        }
+      }
+    } yield selected
+
   def users: UIO[Map[UserId, User]] = snapshot.map(_.users)
 
   def browserAudioPort: UIO[Int] = snapshot.map(_.browserAudioPort)
 }
 
 object ConfigService {
+
+  final case class ResolvedTts(providerId: ProviderId, provider: ProviderConfig.LocalTts, voice: String)
 
   /** In-memory configuration for embedded callers. Environment references are resolved only when loading a file. */
   def fixed(config: Config): ConfigService = prepared(config, Map.empty)

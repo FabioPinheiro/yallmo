@@ -28,6 +28,10 @@ final case class OAuthCredentialsConfig(
 
 object ProviderConfig {
 
+  /** The endpoint includes the versioned API base (/v1). The service defines which model IDs it accepts. */
+  @jsonHint("LocalTts")
+  final case class LocalTts(endpoint: String, model: String) extends ProviderConfig derives JsonCodec
+
   /** Standalone streaming recognition engine; token must never appear in display projections. */
   @jsonHint("SherpaOnnx")
   final case class SherpaOnnx(

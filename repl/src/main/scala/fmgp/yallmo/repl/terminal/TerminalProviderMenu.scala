@@ -138,16 +138,13 @@ private[terminal] final class TerminalProviderMenu(remoteConnection: Boolean = f
               case Input.Enter if index == 1 => input(Input.Cancel)
               case Input.Enter               =>
                 val draft = current.draft
-                request(
-                  Operation.Save(
-                    draft.id,
-                    draft.providerType match {
-                      case ProviderType.OAI        => Creation.OAI(draft.endpoint)
-                      case ProviderType.ChatGPT    => Creation.ChatGPT
-                      case ProviderType.SherpaOnnx => Creation.SherpaOnnx(draft.endpoint)
-                    }
-                  )
-                )
+                draft.providerType match {
+                  case ProviderType.OAI        => request(Operation.Save(draft.id, Creation.OAI(draft.endpoint)))
+                  case ProviderType.ChatGPT    => request(Operation.Save(draft.id, Creation.ChatGPT))
+                  case ProviderType.SherpaOnnx => request(Operation.Save(draft.id, Creation.SherpaOnnx(draft.endpoint)))
+                  case ProviderType.LocalTts   =>
+                    current = current.copy(notice = Some("Configure LocalTts in yallmo.yaml"))
+                }
               case _ => ()
             }
         }

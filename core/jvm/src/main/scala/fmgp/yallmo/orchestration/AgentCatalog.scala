@@ -367,6 +367,8 @@ final class AgentCatalog[-R] private (
           YallmoError.InvalidConfig("Configured providers require an HTTP client")
         )
       provider <- settings match {
+        case ProviderConnectionConfig.LocalTts(_) =>
+          ZIO.fail(YallmoError.InvalidConfig("LocalTts is a speech output provider, not an agent provider"))
         case ProviderConnectionConfig.SherpaOnnx(config) =>
           ZIO.fromEither(fmgp.yallmo.provider.sherpa.SherpaOnnxProvider.make(client, config))
         case ProviderConnectionConfig.OAI(config) =>

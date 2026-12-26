@@ -1,4 +1,4 @@
-import { hexColor } from "./mermaid-policy.js";
+import { hexColor, MAX_EDGES } from "./mermaid-policy.js";
 
 export function mermaidConfig(palette) {
   // Isolated SVG documents cannot inherit the app's CSS variables. Resolve the
@@ -17,7 +17,7 @@ export function mermaidConfig(palette) {
     htmlLabels: false,
     flowchart: { htmlLabels: false },
     maxTextSize: 50000,
-    maxEdges: 500,
+    maxEdges: MAX_EDGES,
     theme: "base",
     themeVariables: {
       darkMode: true,

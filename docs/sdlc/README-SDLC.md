@@ -230,9 +230,11 @@ flowchart LR
 ````
 
 Rendering is local and lazy-loaded, with strict security, HTML labels disabled,
-and sanitized SVG displayed only as an inert image. Diagram links/callbacks are
-not enabled. Invalid diagrams, configuration directives/frontmatter, raw HTML,
-image/icon nodes, custom CSS (`classDef`, `style`, `linkStyle`), backslash escapes,
+and sanitized SVG displayed in an isolated frame. Diagram links/callbacks are
+not enabled. Standalone `classDef`, `style` and `linkStyle` accept only `fill`,
+`stroke`, `color` (3-/6-digit hex), `stroke-width` (0–10, unitless or `px`) and
+`opacity` (0–1). Invalid diagrams, configuration directives/frontmatter, raw HTML,
+image/icon nodes, arbitrary CSS, backslash escapes,
 oversized sources (>50,000 characters), or library failures fall back to readable
 source. Resource-bearing features are excluded before temporary rendering;
 Mermaid also limits edges to 500. Other code fences remain literal code.

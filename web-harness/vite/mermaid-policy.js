@@ -1,10 +1,39 @@
 // A deliberately small formatting grammar, not a general HTML/CSS sanitizer.
 export const MAX_SOURCE = 50000;
+export const MAX_EDGES = 500;
 export const MAX_SVG = 5_000_000;
 export const hexColor = value => typeof value === "string" && /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(value);
 const identifier = "[A-Za-z_][A-Za-z0-9_]*";
-const definition = new RegExp(`^classDef[ \\t]+(${identifier})[ \\t]+(.+?);?$`);
+const nodeStyle = new RegExp(`^(classDef|style)[ \\t]+(${identifier})[ \\t]+(.+?);?$`);
+const linkStyle = /^linkStyle[ \t]+(default|\d+(?:[ \t]*,[ \t]*\d+)*)[ \t]+(.+?);?$/;
 const assignment = new RegExp(`^class[ \\t]+(${identifier}(?:[ \\t]*,[ \\t]*${identifier})*)[ \\t]+(${identifier});?$`);
+
+// Rebuild each declaration from allowlisted tokens. Check decimal bounds as
+// text so a value just above the limit cannot round down to it.
+function prepareDeclarations(text) {
+  return text.split(",").map(declaration => {
+    const match = /^(fill|stroke|color|stroke-width|opacity)[ \t]*:[ \t]*(\S+)$/i.exec(declaration.trim());
+    if (!match) throw new Error("Unsupported diagram declaration");
+    const property = match[1].toLowerCase();
+    const value = match[2];
+    if (property === "stroke-width") {
+      if (!/^(?:\d|\d?\.\d+|10(?:\.0+)?)(?:px)?$/i.test(value)) throw new Error("Invalid stroke width");
+    } else if (property === "opacity") {
+      if (!/^(?:0|0?\.\d+|1(?:\.0+)?)$/.test(value)) throw new Error("Invalid opacity");
+    } else if (!hexColor(value)) throw new Error("Invalid hex color");
+    return `${property}:${value}`;
+  }).join(",");
+}
+
+function prepareLinkTarget(target) {
+  if (target === "default") return target;
+  return target.split(",").map(index => {
+    // Mermaid checks that each referenced edge exists during parsing.
+    const number = Number(index);
+    if (number >= MAX_EDGES) throw new Error("Invalid edge index");
+    return number;
+  }).join(",");
+}
 
 export function prepareMermaid(source) {
   if (typeof source !== "string" || source.length > MAX_SOURCE || /^\s*---/.test(source)
@@ -17,15 +46,10 @@ export function prepareMermaid(source) {
   }
   return normalized.split("\n").map(line => {
     const text = line.trim();
-    const match = definition.exec(text);
-    if (match) {
-      const declarations = match[2].replace(/;$/, "").split(",").map(declaration => {
-        const property = /^(fill|stroke|color)[ \t]*:[ \t]*(#[\da-f]+)$/i.exec(declaration.trim());
-        if (!property || !hexColor(property[2])) throw new Error("Only hex fill, stroke and color are supported");
-        return `${property[1].toLowerCase()}:${property[2]}`;
-      });
-      return `classDef ${match[1]} ${declarations.join(",")}`;
-    }
+    const node = nodeStyle.exec(text);
+    if (node) return `${node[1]} ${node[2]} ${prepareDeclarations(node[3])}`;
+    const link = linkStyle.exec(text);
+    if (link) return `linkStyle ${prepareLinkTarget(link[1])} ${prepareDeclarations(link[2])}`;
     if (/\b(?:classDef|linkStyle|style)\b/i.test(line)) throw new Error("Unsupported diagram styling");
     // Flowchart assignments are standalone, validated statements. Other diagram
     // grammars (e.g. classDiagram) retain their own ordinary `class` syntax.

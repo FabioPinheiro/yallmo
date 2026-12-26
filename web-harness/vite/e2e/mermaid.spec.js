@@ -130,6 +130,34 @@ test('Raw/unmount removes display documents; unchanged messages keep existing do
   expect(await page.evaluate(() => window.diagramUrls)).toEqual([]);
 });
 
+test('node and link styles survive sandbox rendering and SVG sanitization', async ({ page }) => {
+  const { card, publish, externalRequests } = await setup(page, 'chat');
+  const content = fence(`flowchart LR
+    A[User prompt] --> B[Tool call]
+    B --> C[Missing result]
+    A --> D[New continuation]
+
+    style C fill:#b91c1c,color:#fff
+    style D fill:#228B22,color:#fff
+    linkStyle default stroke:#123456,stroke-width:3px
+    linkStyle 1 stroke:#abcdef,opacity:0.6`);
+  publish({ id: id('c'), parentId: id('b'), role: 'assistant', agentId: 'assistant',
+    timestamp: '2026-01-01T00:00:01Z', blobIds: [], content });
+  await expect(page.locator('.chat-main .message')).toHaveCount(3);
+  const iframe = card.locator('figure iframe');
+  await expect(iframe).toHaveAttribute('data-ready', 'true');
+  const frame = iframe.contentFrame();
+  const node = label => frame.locator('g.node').filter({ hasText: label }).locator('rect').first();
+  await expect(node('Missing result')).toHaveCSS('fill', 'rgb(185, 28, 28)');
+  await expect(node('continuation')).toHaveCSS('fill', 'rgb(34, 139, 34)');
+  const edges = frame.locator('path.flowchart-link');
+  await expect(edges.first()).toHaveCSS('stroke-width', '3px');
+  const styledEdge = frame.locator('path.flowchart-link[id*="B_C"]');
+  await expect(styledEdge).toHaveCSS('stroke', 'rgb(171, 205, 239)');
+  await expect(styledEdge).toHaveCSS('opacity', '0.6');
+  expect(externalRequests).toEqual([]);
+});
+
 test('original skills-refresh diagram keeps its colors/line breaks, without images or controls', async ({ page }) => {
   await setup(page, 'chat');
   const original = readFileSync(new URL('./fixtures/skills-refresh.mmd', import.meta.url), 'utf8');

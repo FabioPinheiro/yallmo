@@ -9,6 +9,35 @@ test("line breaks and standalone hex-only class definitions are canonicalized", 
   for (const br of ['<br>', '<BR/>', '<br />']) assert.match(prepareMermaid(`flowchart LR\n A["a${br}b"]`), /a<br\/>b/);
 });
 
+test("standalone styling shares a canonical, bounded declaration grammar", () => {
+  for (const target of ['style A', 'classDef main', 'linkStyle 0', 'linkStyle default']) {
+    const source = `flowchart LR\n A-->B\n ${target} FILL: #abc, stroke:#228B22, color:#fff, stroke-width:2.5px, opacity:.8;`;
+    const prepared = prepareMermaid(source);
+    assert.equal(prepared, `flowchart LR\n A-->B\n${target} fill:#abc,stroke:#228B22,color:#fff,stroke-width:2.5px,opacity:.8`);
+    assert.equal(prepareMermaid(prepared), prepared); // The sandbox validates again.
+  }
+  assert.equal(prepareMermaid('linkStyle 0, 1,499 stroke-width:0,opacity:0'), 'linkStyle 0,1,499 stroke-width:0,opacity:0');
+  for (const width of ['.5px', '1', '2.25', '10', '10.00px']) {
+    const style = `style A stroke-width:${width},opacity:1`;
+    assert.equal(prepareMermaid(style), style);
+  }
+});
+
+test("all styling statements reject the whole diagram for a single invalid declaration", () => {
+  for (const target of ['style A', 'classDef main', 'linkStyle 0', 'linkStyle default']) {
+    for (const declaration of [
+      'stroke-width:-1', 'stroke-width:11', 'stroke-width:10.0000000000000001px', 'stroke-width:2em',
+      'stroke-width:1e1', 'stroke-width:calc(1px)', 'opacity:1.0000000000000001', 'opacity:-.2',
+      'opacity:2', 'opacity:50%', 'opacity:1px', 'opacity:NaN', 'opacity:var(--x)',
+      'fill:url(https://tracker.test)', 'color:red', 'stroke:#ffff', 'position:fixed',
+      'color:#fff!important', 'color:#fff; A-->B', 'color:#fff;;', '',
+    ]) {
+      const input = `flowchart LR\n A-->B\n ${target} fill:#fff,${declaration}`;
+      assert.throws(() => prepareMermaid(input), input);
+    }
+  }
+});
+
 test("unsafe HTML and non-allowlisted styling are rejected, not stripped", () => {
   for (const input of [
     'A["<br onmouseover=alert(1)>x"]', 'A["<img src=https://tracker.test>"]',
@@ -18,7 +47,10 @@ test("unsafe HTML and non-allowlisted styling are rejected, not stripped", () =>
     'classDef a fill:url(#local)', 'classDef a font-family:evil',
     'classDef a fill:#fff,background:#fff', 'classDef a fill:#fff}body{color:red',
     'classDef a fill:#fff; A-->B', 'classDef a,b fill:#fff',
-    'style A fill:#fff', 'linkStyle 0 stroke:#fff', 'class A evil;click A "https://evil.test"',
+    'style A.foo fill:#fff', 'A-->B;style A fill:#fff', 'style A', 'style A fill:#fff; style B fill:#fff',
+    'linkStyle -1 stroke:#fff', 'linkStyle 0.1 stroke:#fff', 'linkStyle 0,500 stroke:#fff',
+    'linkStyle default,0 stroke:#fff', 'linkStyle 0,,1 stroke:#fff', 'linkStyle A stroke:#fff',
+    'class A evil;click A "https://evil.test"',
     'class A bad-name', 'class A a,b', 'classDef a fill:#fff\\75rl',
     '%%{init: {"securityLevel":"loose"}}%%', 'A@{img: "https://tracker.test"}',
   ]) assert.throws(() => prepareMermaid(`flowchart LR\n ${input}`), input);

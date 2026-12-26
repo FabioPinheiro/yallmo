@@ -190,10 +190,11 @@ to avoid an opaque browser canvas on dark pages. Node/label colors remain unchan
 Unrelated message appends/metadata updates do not remount existing diagrams; Raw/processed switches deliberately do.
 
 Configuration remains application-owned with strict security and HTML labels disabled. Attribute-free `<br>`, `<br/>`
-and `<br />` are canonicalized as text line-break syntax. Standalone `classDef` accepts **only** `fill`, `stroke`, `color`
-with 3-/6-digit hex colors. Flowchart `class` assignments accept simple ASCII identifiers and comma-separated node names.
-Arbitrary HTML/CSS, named/function colors, `style`, `linkStyle`, backslash escapes, images/icons and configuration in source
-remain unsupported. Validation runs before rendering and inside the renderer, then output is sanitized/resource-checked
+and `<br />` are canonicalized as text line-break syntax. Standalone `classDef` and `style` target one simple ASCII
+identifier. `linkStyle` targets `default` or comma-separated zero-based edge indices (0–499, referencing existing edges).
+All three accept only comma-separated `fill`, `stroke`, `color` (3-/6-digit hex), `stroke-width` (0–10, unitless or `px`)
+and `opacity` (0–1) declarations. Flowchart `class` assignments accept simple ASCII identifiers and comma-separated node names.
+Arbitrary HTML/CSS, named/function colors, backslash escapes, images/icons and configuration in source remain unsupported. Validation runs before rendering and inside the renderer, then output is sanitized/resource-checked
 while detached before display. Display CSS disables animations. Raw retains the original editable source.
 
 Run `npm --prefix web-harness/vite run test:diagrams` for diagram browser validation. Its dedicated Playwright config runs

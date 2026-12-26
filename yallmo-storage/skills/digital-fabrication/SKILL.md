@@ -1,6 +1,6 @@
 ---
 name: digital-fabrication
-description: "Design and export physical objects and embroidery from Blender. Use for 3D printing (Bambu Lab A1, with or without AMS Lite, colour-separated plates, glued and mechanical joints, 3MF, STL), laser cutting (SCULPFUN S9, SVG) and embroidery digitization (Elna eXpressive 830L, JEF+, JEF, DST), including workshop equipment, material choices and fit checks."
+description: "Design and export physical objects and embroidery from Blender. Use for 3D printing (Bambu Lab A1, with or without AMS Lite, colour-separated plates, glued and mechanical joints, 3MF, STL), laser cutting and engraving (SCULPFUN S9, GRBL, SVG, photo PNG) and embroidery digitization (Elna eXpressive 830L, JEF+, JEF, DST), including workshop equipment, material choices and fit checks."
 ---
 
 # Digital fabrication
@@ -9,8 +9,8 @@ Read [Workshop machines](machines.md) for the owner's equipment and defaults. Us
 
 - [3D printing](3d-printing/README.md): choose AMS Lite or separate single-colour plates, design named solids and export 3MF and STL. A single Bambu Studio `.3mf` project can hold multiple plates.
 - [Printed part assembly](3d-printing/printed-assembly.md): load when printing parts separately. Covers PLA glue, friction fits, sliding dovetails, kit-card joints and snap-fits.
-- [Laser cutting](laser-cutting/README.md): planar profiles, holes, material thickness, kerf and SVG.
-- [Embroidery](embroidery/README.md): line, column and fill styles, ordered multi-colour designs, garment and hoop fit, stitch diagnostics, SVG and PNG previews, experimental JEF+, JEF and DST.
+- [Laser cutting and engraving](laser-cutting/README.md): planar profiles, holes, material thickness, kerf, SVG, photo engraving, power tests and operation order.
+- [Embroidery](embroidery/README.md): line, column and fill styles, ordered multi-colour designs, garment and hoop fit, stitch diagnostics, SVG and PNG previews, experimental JEF+, JEF and DST. Include the required PDF sewing guide with design, part and thread-colour statistics for every finished design.
 - [Stitch generation techniques](embroidery/stitch-technique.md): illustrated reference, exporter support and the difference between design geometry and machine stitches.
 - [Embroidery evolution plan](embroidery/evolution-plan.md): current capabilities, next development steps and physical validation still needed.
 

@@ -6,6 +6,39 @@ See [Stitch generation techniques](stitch-technique.md) for illustrated sewing s
 
 For development priorities and machine checks, follow the [embroidery evolution plan](evolution-plan.md). The next milestone is sewing simulation.
 
+## Hoops Sizer
+
+- 140 x 140 mm
+- 200 x 200 mm
+
+## Required PDF sewing guide
+
+Deliver `<design>-guide.pdf` alongside the machine files for every finished design or revision. Generate it in the design workflow; the stock `embroider.py` export alone does not produce a PDF. Use the same versioned basename and the same centred, rounded machine coordinates as the export. Keep the design's part names, object IDs and intended thread IDs attached to the runs before converting to machine formats.
+
+The PDF **must include** these sections. Use additional pages for long tables rather than omitting parts or shrinking the type.
+
+| Section | Required information |
+|---|---|
+| Design summary | Design name and version, sewn width and height (mm), rectangular design area (cm²), needle drops, total jump count, average stitch length (mm), sewn path length (m), number of colour blocks, number of distinct thread colours and usable hoop width × height (mm). |
+| Parts | One row per named design part: part name, needle drops, jump count, average stitch length (mm) and sewn path length (m). Combine its runs across all colours. Distinguish different parts with the same label, e.g. left and right eye. |
+| Objects | Show the jump count for every source object, including zero. Use its unique ID and name. If each part is one object, use the parts table; otherwise list each object's count under its part. Sum all runs for that object. |
+| Thread colours | One row per distinct intended thread: swatch and name or code, block numbers, needle drops, jump count, average stitch length (mm), sewn path length (m) and estimated sewing time when available. Combine repeated uses of one thread, not different threads mapped to the same machine palette entry. |
+| Sewing order | Numbered blocks in actual stitch order, with thread and parts sewn. A thread used in blocks 4 and 10 appears twice here but only once in the colour totals. Never colour-sort the design to make the report. |
+
+### Counting and checking
+
+- Use the bounds of needle drops, not the hoop, preview margins or travel moves. **Design area = width (mm) × height (mm) / 100**. Label this as bounding-box area, not filled fabric area.
+- Count every `STITCH` as a needle drop, including first drops, repeats and programmed ties. Exclude jumps, trims, colour changes and end commands. Sum the distances between consecutive drops **within each uninterrupted sewn run**. Never connect runs across travel. This sewn path is not a thread-consumption estimate.
+- Count one **jump** per nonzero unsewn move to the next sewn run in the rounded plan, including the initial move from hoop centre if needed. Assign it once to the **destination** object, part and thread, even across colour changes. Count moves between runs of the same object too. A long jump split into multiple machine commands still counts once. Do not count stationary moves, trim codes, colour changes or a final return after sewing. Report trims separately. Verify that object, part and colour jump totals each match the design total.
+- Average stitch length = total sewn distance in mm / number of sewn spans, not number of drops. Use the group's summed distances and span counts, not an average of run averages. Show `N/A` for no spans. Assign each drop and span to one part and one thread. Before rounding for display, check that each table independently sums to the design's drops, spans and path length. Check the exported stitch sequence and block order against readback.
+- For a known constant sewing speed, estimate **minutes = needle drops / stitches per minute**. Print the speed and label this as sewing-only time; it excludes acceleration, jumps, trims, stops and manual thread changes. For a machine or simulator estimate, identify the source and what it includes. If no speed or estimate is available for a colour, show `N/A` rather than guessing or using the machine's maximum speed.
+
+### Recommended additions
+
+- A placement preview at actual size with a 50 mm scale bar, print-at-100% instructions and minimum hoop clearance. Label any reduced preview with its scale.
+- Tatami row pitch and rows/mm by region, shortest and longest sewn spans, peak needle drops in a 1 mm² cell, trim count and longest jump. Keep fill-row density distinct from local needle concentration.
+- For revisions, show changes in dimensions, needle drops, row density and sewn path versus the previous version. Include space for fabric, stabiliser, needle, actual sewing time and test-sew notes.
+
 ## Blender to stitches
 
 For a single outline, use a flat XY Bézier curve object named `Embroidery`, without modifiers. The default is still a continuous purple running stitch. For separate motifs add `--collection Parts` after the output basename. This selects **all direct objects** of the named collection instead, in alphabetical order. Prefix names with `01`, `02`, etc. Keep unrelated objects out of the collection. See [the Blender fixture](tests/embroidery_collection.py).

@@ -22,6 +22,10 @@ sbt --server -no-server 'repl/run --user-name fabio --server ws://127.0.0.1:8080
 
 ## SBX with systemd
 
+If `ssh-add` reports `Error connecting to agent: No such file or directory`,
+[recreate the SSH agent socket on the Mac](ssh.md#create-or-recreate-the-ssh-agent-socket-on-the-mac)
+and reload the key.
+
 ```sh
 sbx stop yallmo-sandbox; sbx env rm . # sbx env plan .
 sbx env run .

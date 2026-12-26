@@ -4,17 +4,24 @@ SBX forwards a dedicated Mac SSH agent at `~/.ssh/agent/sbx-ssh-agent.sock`.
 The private key stays on the Mac. The `kit-ssh-agent` grant in `sbxenv.yaml`
 is unrestricted, so load only keys you intend to expose to the sandbox.
 
-## One-time setup on the Mac
+## Create or recreate the SSH agent socket on the Mac
 
-Start the dedicated agent at the fixed path. Skip `ssh-agent` if the dedicated
-agent is already running there:
+Run this on the **Mac**, not inside SBX, on first setup or if `ssh-add` reports
+`Error connecting to agent: No such file or directory` after a reboot or agent
+exit. Skip this step if the agent is already running. The 90-minute key expiry
+only removes the key, not the socket.
 
 ```bash
 SBX_AGENT_SOCK="$HOME/.ssh/agent/sbx-ssh-agent.sock"
 mkdir -p -m 700 "$HOME/.ssh/agent"
-eval "$(/usr/bin/ssh-agent -a "$SBX_AGENT_SOCK" -s)"
+/usr/bin/ssh-agent -a "$SBX_AGENT_SOCK" -s
 ```
 
+If SBX is already configured, [reload the key](#reload-the-key-on-the-mac)
+and [verify forwarding inside SBX](#verify-inside-sbx). No need to repeat the
+one-time settings.
+
+## One-time SBX configuration on the Mac
 
 ```bash
 sbx settings set ssh.agentSocketPath "$HOME/.ssh/agent/sbx-ssh-agent.sock"

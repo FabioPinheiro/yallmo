@@ -182,7 +182,7 @@ agents:
     budget:
       maxTurns: 128
       maxActions: 512
-      timeoutSeconds: 600
+      timeoutSeconds: 900
     agentType: OAIAgent
     scalamodeExecution: jvm-unrestricted
     providerIds:
@@ -195,7 +195,7 @@ agents:
   #   budget:
   #     maxTurns: 128
   #     maxActions: 512
-  #     timeoutSeconds: 600
+  #     timeoutSeconds: 900
   #   agentType: ChatGPTAgent
   #   scalamodeExecution: jvm-unrestricted
   #   providerIds:
@@ -208,7 +208,7 @@ agents:
     budget:
       maxTurns: 128
       maxActions: 512
-      timeoutSeconds: 600
+      timeoutSeconds: 900
     agentType: ChatGPTAgent
     scalamodeExecution: jvm-unrestricted
     providerIds:
@@ -227,7 +227,7 @@ agents:
     budget:
       maxTurns: 128
       maxActions: 512
-      timeoutSeconds: 600
+      timeoutSeconds: 900
     agentType: ChatGPTAgent
     scalamodeExecution: jvm-unrestricted
     providerIds:

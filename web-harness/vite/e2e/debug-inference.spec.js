@@ -53,6 +53,8 @@ async function setup(page, route) {
     }
   }));
   await page.goto(`/#/${route}`);
+  // Exercise individual card disclosures independently of the enclosing compact tool group.
+  if (route === 'chat') await page.getByRole('button', { name: 'Compact view', exact: true }).click();
   return requests;
 }
 

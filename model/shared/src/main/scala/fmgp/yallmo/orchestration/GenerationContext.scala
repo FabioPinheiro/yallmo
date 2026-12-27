@@ -1,7 +1,7 @@
 package fmgp.yallmo.orchestration
 
 import fmgp.yallmo.model.*
-import fmgp.yallmo.tool.{FunctionCall, FunctionCallId}
+import fmgp.yallmo.tool.FunctionCallId
 
 /** A saved user task and its original prompt, selected from authoritative stored history.
   *
@@ -71,6 +71,46 @@ object GenerationContext {
     }
     if validPrompt then candidate.foreach(answers += _)
     answers.result()
+  }
+
+  /** A read-only suggestion, not authorization to move the head. Hidden workspace records can separate the actual
+    * target from the visible prompt or result. The caller must still check execution ownership and the observed head.
+    */
+  final case class RecoveryPoint(
+      observedHead: MessageId,
+      targetHead: MessageId,
+      visibleMessage: MessageId,
+      missing: Set[FunctionCallId],
+      excludedCount: Int
+  )
+
+  /** Only a missing result permits rewind. Inspect the entire path first so a late result or duplicate ID in the
+    * excluded suffix cannot be mistaken for an unanswered call.
+    */
+  def recoveryPoint(session: Session): Option[RecoveryPoint] = {
+    val messages = session.messages
+    for {
+      _ <- validateAncestry(messages).toOption
+      gap <- ToolExchanges.inspect(messages.iterator.map(_.payload)) match {
+        case missing: ToolExchanges.Missing => Some(missing)
+        case _                              => None
+      }
+      prefix = messages.take(gap.completePrefixSize)
+      index = prefix.lastIndexWhere(message =>
+        message.payload.role == MessageRole.User || message.payload.role == MessageRole.ToolResult
+      )
+      if index >= 0
+      if !prefix
+        .drop(index + 1)
+        .exists(_.payload match {
+          case MessagePayload.Assistant(_, Some(AssistantPhase.FinalAnswer)) => true
+          case _                                                             => false
+        })
+      // Retain the workspace selection following this row, but not commentary from the failed inference.
+      target = prefix
+        .take(index + 1) ++ prefix.drop(index + 1).takeWhile(_.payload.isInstanceOf[MessagePayload.Workspace])
+      _ <- continueFrom(session.copy(messages = target)).toOption
+    } yield RecoveryPoint(messages.last.id, target.last.id, prefix(index).id, gap.ids, messages.size - target.size)
   }
 
   /** Selects the unfinished task at the session's current saved head. No caller-supplied head is required. */
@@ -146,35 +186,4 @@ object GenerationContext {
         Right(GenerationContext(id, AgentTask(text)))
       case _ => Left(YallmoError.InvalidMessage("No nonblank user task in this history"))
     }
-}
-
-/** Complete independent exchanges only. A call cannot span a new user task or be paired twice. */
-private[orchestration] object ToolExchanges {
-  def validate(messages: Seq[Message], requireTaskBoundaries: Boolean = true): Either[YallmoError, Unit] =
-    messages
-      .foldLeft[Either[YallmoError, (Map[FunctionCallId, FunctionCall], Set[FunctionCallId])]](
-        Right((Map.empty, Set.empty))
-      ) { (state, message) =>
-        state.flatMap { case (calls, outputs) =>
-          def invalid = Left(YallmoError.InvalidMessage("Invalid or incomplete tool exchange"))
-          message.payload match {
-            case MessagePayload.ToolCall(call) =>
-              if calls.contains(call.id) || call.id.value.trim.isEmpty || call.validate.isLeft then invalid
-              else Right((calls.updated(call.id, call), outputs))
-            case MessagePayload.ToolOutput(output) =>
-              if outputs(output.callId) || !calls
-                  .get(output.callId)
-                  .exists(call => call.name == output.name && call.workspace == output.workspace) ||
-                output.validate.isLeft
-              then invalid
-              else Right((calls, outputs + output.callId))
-            case payload if requireTaskBoundaries && payload.role == MessageRole.User && calls.size != outputs.size =>
-              invalid
-            case _ => Right((calls, outputs))
-          }
-        }
-      }
-      .flatMap { case (calls, outputs) =>
-        Either.cond(calls.keySet == outputs, (), YallmoError.InvalidMessage("Incomplete tool exchange"))
-      }
 }

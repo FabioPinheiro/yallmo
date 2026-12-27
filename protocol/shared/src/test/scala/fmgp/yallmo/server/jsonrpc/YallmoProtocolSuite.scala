@@ -671,6 +671,49 @@ final class YallmoProtocolSuite extends FunSuite {
     }
   }
 
+  test("tool recovery is head-bound, safe for deferred history and distinguishes blocked paths") {
+    import fmgp.yallmo.tool.{FunctionCall, FunctionCallId}
+    val call = FunctionCall(
+      FunctionCallId.unsafe("gap"),
+      FunctionKey.unsafe("bash"),
+      "PRIVATE",
+      workspace = WorkspaceContext.Here
+    )
+    def history(payloads: MessagePayload*) = Session(
+      sessionId,
+      List(agentId),
+      payloads.foldLeft(List.empty[Message]) { (messages, payload) =>
+        messages :+ Message(MessageData(agentId, messages.lastOption.map(_.id), Instant.EPOCH, payload))
+      }
+    )
+    val request = MessagePayload.ToolCall(call)
+    val prompt = MessagePayload.User("PRIVATE prompt")
+    val session = history(prompt, MessagePayload.Workspace(WorkspaceContext.Local("/project")), request, prompt)
+    val messages = session.messages
+    val observed = messages.last.id
+    val snapshot = SessionSnapshot.from(session)
+    val missing = MissingToolCall(messages(2).id, call.id, call.name)
+    val rewind = ToolRecovery.Rewind(observed, messages(1).id, messages.head.id, Seq(missing), 2)
+    assertEquals(snapshot.toolRecovery, Some(rewind))
+    assert(!snapshot.canContinue)
+    val deferred = snapshot.copy(messages = Seq.empty, historyHead = Some(observed))
+    assert(!deferred.toJson.contains("PRIVATE"))
+    assertEquals(deferred.toJson.fromJson[SessionSnapshot], Right(deferred))
+    assertEquals(SessionState.from(snapshot), SessionState.from(session))
+    val confirm = SessionsMoveHead.Params(sessionId, Some(observed), rewind.targetHead, Some(true))
+    assertEquals(confirm.toJson.fromJson[SessionsMoveHead.Params], Right(confirm))
+    val noPoint = SessionState.from(history(request))
+    val invalid = SessionState.from(history(prompt, request, request))
+    val active = SessionState.from(session, active = true)
+    assert(noPoint.toolRecovery.exists(_.isInstanceOf[ToolRecovery.NoPoint]))
+    assertEquals(invalid.toolRecovery, Some(ToolRecovery.Invalid(invalid.head.get)))
+    assertEquals(active.toolRecovery, Some(ToolRecovery.Active(observed)))
+    List(noPoint, invalid, active, SessionState.from(session)).foreach { state =>
+      assertEquals(state.toJson.fromJson[SessionState], Right(state))
+      assert(!state.toJson.contains("PRIVATE"))
+    }
+  }
+
   test("turn.submit uses an optional expected-head message ID") {
     val params =
       TurnSubmit.Params(TurnSubmit.Target.Existing(sessionId), agentId, AgentTask("Hello"), AgentId("user-human"))

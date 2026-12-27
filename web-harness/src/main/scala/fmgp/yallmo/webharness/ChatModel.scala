@@ -7,6 +7,10 @@ import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import scala.concurrent.ExecutionContext
 import scala.util.{Failure, Success, Try}
 
+private[webharness] enum ToolCheck {
+  case Ready, Checking, Failed
+}
+
 /** Retained composer and canonical transcript. Captured input is bookkeeping, never a transcript message. */
 private[webharness] final case class ChatConversation(
     snapshot: Option[SessionSnapshot] = None,
@@ -26,7 +30,10 @@ private[webharness] final case class ChatConversation(
     feedReady: Boolean = false,
     serverPending: List[MessageSnapshot] = Nil,
     notice: String = "",
-    failure: Option[ChatFailure] = None
+    failure: Option[ChatFailure] = None,
+    toolCheck: ToolCheck = ToolCheck.Ready,
+    moveToCheck: Option[MessageId] = None,
+    recoveredHead: Option[MessageId] = None
 )
 
 /** In-memory only. A recovered failure acquires its head from the first fresh scoped baseline. */
@@ -53,6 +60,8 @@ private[webharness] final case class ChatGeneration(
 
 private[webharness] object ChatGeneration {
   def actions(session: SessionSnapshot, failure: Option[ChatFailure]): Map[MessageId, ChatGeneration] = {
+    if session.toolRecovery.nonEmpty then return Map.empty
+    val visible = session.messages.reverseIterator.find(_.role != "workspace_changed")
     session.messages.lastOption match {
       case None       => Map.empty
       case Some(last) =>
@@ -69,10 +78,10 @@ private[webharness] object ChatGeneration {
               Some(message.agentId)
             )
         }
-        if session.canContinue && (last.role == "user" || last.role == "tool_result") then {
+        visible.filter(row => session.canContinue && (row.role == "user" || row.role == "tool_result")).foreach { row =>
           val failed = failure.filter(_.head.contains(last.id))
-          val original = failed.map(_.agent).orElse(Option.when(last.role != "user")(last.agentId))
-          actions += last.id -> ChatGeneration(
+          val original = failed.map(_.agent).orElse(Option.when(row.role != "user")(row.agentId))
+          actions += row.id -> ChatGeneration(
             session.id,
             last.id,
             TurnGenerate.Mode.Continue,
@@ -107,6 +116,8 @@ private[webharness] final case class ChatState(
     defaultAgentId: Option[AgentId] = None,
     enabled: Boolean = false,
     generationEnabled: Boolean = false,
+    rewindEnabled: Boolean = false,
+    moving: Option[SessionId] = None,
     pending: Option[ChatPendingTurn] = None,
     voiceBusy: Boolean = false,
     branchBusy: Boolean = false,
@@ -133,6 +144,7 @@ private[webharness] final case class ChatState(
   /** First reason Send cannot proceed, shared by the button gate and rejected-keyboard-send notifications. */
   private def executionBlockedReason: Option[String] =
     if !enabled then Some("Reconnect to a chat-enabled server before sending.")
+    else if moving.nonEmpty then Some("Wait for the conversation move to finish.")
     else if branchBusy then Some("Wait for the unnamed branch execution before sending.")
     else if voiceBusy then Some("Finish or discard dictation before sending.")
     else if pending.nonEmpty then Some("Wait for the pending turn to finish before sending.")
@@ -141,28 +153,41 @@ private[webharness] final case class ChatState(
     else if current.terminalHead.nonEmpty then Some("Wait for canonical history to reconcile the completed turn.")
     else if !current.feedReady then Some("Wait for the live session subscription before sending.")
     else if current.loading then Some("Wait for history to load before sending.")
+    else if current.toolCheck == ToolCheck.Checking then Some("Wait for tool history to be checked.")
+    else if current.toolCheck == ToolCheck.Failed then Some("Reload history to verify the current head.")
     else if current.reviewRequired || current.reloadRequired || (!current.creating && current.snapshot.isEmpty) then
       Some("Reload history and review the transcript before sending again.")
     else None
 
-  def sendBlockedReason: Option[String] = executionBlockedReason.orElse {
+  def toolRecovery: Option[ToolRecovery] = current.snapshot.filter(_.id.value == active).flatMap(_.toolRecovery)
+
+  def rewind: Option[ToolRecovery.Rewind] = toolRecovery.collect {
+    case point: ToolRecovery.Rewind
+        if rewindEnabled && executionBlockedReason.isEmpty && !current.creating &&
+          !current.publicationPending && current.serverPending.isEmpty =>
+      point
+  }
+
+  def sendBlockedReason: Option[String] = executionBlockedReason.orElse(toolRecovery.map(_.guidance)).orElse {
     if current.draft.trim.isEmpty then Some("Write a message before sending.")
     else if needsAgent then Some("Choose an agent before sending.")
     else None
   }
 
-  def canGenerate: Boolean = generationEnabled && executionBlockedReason.isEmpty && !current.creating &&
-    !current.publicationPending && current.serverPending.isEmpty && agents.nonEmpty
+  def canGenerate: Boolean =
+    generationEnabled && toolRecovery.isEmpty && executionBlockedReason.isEmpty && !current.creating &&
+      !current.publicationPending && current.serverPending.isEmpty && agents.nonEmpty
 
   /** A bare Graph message has no mounted Chat feed. Its confirmed graph path supplies the history, but existing
     * per-session review and publication guards still apply, even if a different composer is active.
     */
-  def canGenerateFromGraph(source: SessionId): Boolean =
-    enabled && generationEnabled && agents.nonEmpty && pending.isEmpty && !voiceBusy && !branchBusy &&
+  def canGenerateFromGraph(action: ChatGeneration): Boolean =
+    enabled && generationEnabled && agents.nonEmpty && pending.isEmpty && moving.isEmpty && !voiceBusy && !branchBusy &&
       conversations
-        .get(source.value)
+        .get(action.source.value)
         .forall(c =>
-          !c.reviewRequired && !c.publicationPending && c.terminalHead.isEmpty && c.serverPending.isEmpty && !c.loading
+          !c.snapshot.flatMap(_.toolRecovery).exists(_.observedHead == action.head) &&
+            !c.reviewRequired && !c.publicationPending && c.terminalHead.isEmpty && c.serverPending.isEmpty && !c.loading
         )
 
   /** Only the canonical feed can supply these actions. Neither pending cards nor inventory summaries qualify. */
@@ -238,7 +263,81 @@ private[webharness] final class ChatModel(
     cancelRecovery = None
   }
 
+  private var inspectionVersion = 0L
+  private var cancelInspection = Option.empty[() => Unit]
+  private var moveVersion = 0L
+
+  private def stopInspection(): Unit = {
+    inspectionVersion += 1
+    cancelInspection.foreach(_())
+    cancelInspection = None
+  }
+
+  /** A feed revision proves ancestry, not execution ownership. Only a fresh read of that same head can offer a move. */
+  private def inspectTools(snapshot: SessionSnapshot): Unit = {
+    val version = inspectionVersion
+    val id = snapshot.id
+    val head = snapshot.messages.lastOption.map(_.id)
+    def current: Boolean = version == inspectionVersion && state.now().active == id.value &&
+      state.now().current.snapshot.exists(s => s.id == id && s.messages.lastOption.map(_.id) == head)
+    def read(): Unit = if current then {
+      client.sessionState(id).onComplete {
+        case Success(result)
+            if current && result.id == id && result.head == head && result.toolRecovery
+              .forall(r => head.contains(r.observedHead)) =>
+          edit(id.value)(c =>
+            c.copy(toolCheck = ToolCheck.Ready, snapshot = c.snapshot.map(_.copy(toolRecovery = result.toolRecovery)))
+          )
+          // Ownership can end without a final publication (e.g. failed cleanup).
+          if result.toolRecovery.exists(_.isInstanceOf[ToolRecovery.Active]) && current then
+            cancelInspection = Some(schedule(2000, () => read()))
+        case _ if current =>
+          edit(id.value)(_.copy(toolCheck = ToolCheck.Failed))
+        case _ => ()
+      }
+    }
+    read()
+  }
+
+  /** Confirm the reviewed observation once. Even a failed reply may mean the server committed the move. */
+  def confirmRewind(id: SessionId, point: ToolRecovery.Rewind): Unit = {
+    val s = state.now()
+    if s.active == id.value && s.rewind.contains(point) && s.current.snapshot.exists { snapshot =>
+        snapshot.messages.lastOption.exists(_.id == point.observedHead) &&
+        snapshot.messages.lift(snapshot.messages.size - point.excludedCount - 1).exists(_.id == point.targetHead)
+      }
+    then {
+      moveVersion += 1
+      val version = moveVersion
+      stopInspection()
+      state.update(_.copy(moving = Some(id)))
+      edit(id.value)(
+        _.copy(
+          moveToCheck = Some(point.targetHead),
+          failure = None,
+          resetContinuation = true,
+          notice = "Moving conversation back…"
+        )
+      )
+      client
+        .moveSessionHead(SessionsMoveHead.Params(id, Some(point.observedHead), point.targetHead, Some(true)))
+        .onComplete { _ =>
+          if version == moveVersion then finishMove(id)
+        }
+    }
+  }
+
+  private def finishMove(id: SessionId): Unit = {
+    moveVersion += 1
+    val selected = state.now().active == id.value
+    if selected then retire()
+    edit(id.value)(_.copy(reloadRequired = true, notice = "Checking the saved conversation head…"))
+    state.update(_.copy(moving = None))
+    if selected then attach()
+  }
+
   private def retire(): Unit = {
+    stopInspection()
     stopPublicationRead()
     val previous = feed
     feed = None
@@ -284,14 +383,26 @@ private[webharness] final class ChatModel(
       target,
       (scope, callback) => client.subscribeEvents(callback, scope),
       value => {
+        val previous = state.now().conversations(feedOwner)
+        val changed = value.baseline || previous.snapshot.flatMap(_.messages.lastOption.map(_.id)) !=
+          value.snapshot.flatMap(
+            _.messages.lastOption.map(_.id)
+          ) || previous.serverPending.nonEmpty && value.pending.isEmpty
+        val check = changed && !value.loading && value.error.isEmpty && connectionInfo.exists(
+          _.methods.contains(SessionsState.method)
+        ) &&
+          value.snapshot.exists(s => s.id.value == feedOwner && s.messages.nonEmpty)
+        if changed || value.loading || value.error.nonEmpty then stopInspection()
+        val baseline = value.baseline && !value.loading && value.error.isEmpty
+        val head = value.snapshot.flatMap(_.messages.lastOption.map(_.id))
+        val checkedMove = previous.moveToCheck.filter(_ => baseline && state.now().moving.isEmpty)
+        val moved = checkedMove.exists(head.contains)
         edit(feedOwner) { c =>
           val collision = c.creating && !c.newSubmitted && value.snapshot.nonEmpty
           val converged = c.terminalHead.exists(head => value.snapshot.exists(_.messages.exists(_.id == head))) ||
             (value.baseline && !value.loading && value.error.isEmpty && value.snapshot.nonEmpty && terminalAtSubscribe == c.terminalHead)
           val reconciled = c.publicationPending && (c.terminalHead.isEmpty || converged) &&
             !value.loading && value.error.isEmpty && value.pending.isEmpty
-          val baseline = value.baseline && !value.loading && value.error.isEmpty
-          val head = value.snapshot.flatMap(_.messages.lastOption.map(_.id))
           val failure = c.failure.flatMap { failed =>
             if value.loading || value.error.nonEmpty then Some(failed)
             else if failed.head.isEmpty && baseline then
@@ -299,9 +410,16 @@ private[webharness] final class ChatModel(
               head.filterNot(failed.priorHead.contains).map(id => failed.copy(head = Some(id)))
             else Option.when(failed.head == head)(failed)
           }
+          val observed = value.snapshot.map { snapshot =>
+            if changed then snapshot else snapshot.copy(toolRecovery = c.snapshot.flatMap(_.toolRecovery))
+          }
           c.copy(
+            toolCheck =
+              if check && !collision then ToolCheck.Checking else if changed then ToolCheck.Ready else c.toolCheck,
+            moveToCheck = if checkedMove.nonEmpty then None else c.moveToCheck,
+            recoveredHead = checkedMove.orElse(c.recoveredHead).filter(head.contains),
             snapshot =
-              if collision then c.snapshot else if baseline then value.snapshot else value.snapshot.orElse(c.snapshot),
+              if collision then c.snapshot else if baseline then observed else observed.orElse(c.snapshot),
             failure = failure,
             creating = c.creating && !(c.newSubmitted && value.snapshot.nonEmpty),
             nameCollision = collision,
@@ -316,7 +434,10 @@ private[webharness] final class ChatModel(
               else c.reloadRequired,
             reviewRequired =
               if reviewed && c.loading && !value.loading && value.error.isEmpty then false else c.reviewRequired,
-            notice = if collision then
+            notice = if moved then ""
+            else if checkedMove.nonEmpty then
+              "Move not confirmed. Review the refreshed history before deciding whether to move back."
+            else if collision then
               "That conversation name already exists. Explicitly resume it or choose another name. Your New draft is retained."
             else
               value.error.getOrElse(
@@ -325,6 +446,8 @@ private[webharness] final class ChatModel(
               )
           )
         }
+        if moved then notify(UiNotice("Conversation moved back. Recovery ran no tools. Continue or send a new prompt."))
+        if check && !state.now().current.nameCollision then value.snapshot.foreach(inspectTools)
         if !state.now().conversations(feedOwner).publicationPending then stopPublicationRead()
         value.snapshot.foreach { snapshot =>
           sessionSnapshots.emit((snapshot, value.revision))
@@ -373,6 +496,7 @@ private[webharness] final class ChatModel(
       s.copy(
         enabled = OrchestratorWSClient.canChat(info) && initializedIdentity.nonEmpty,
         generationEnabled = info.identity.role == Role.Operator && info.methods.contains(TurnGenerate.method),
+        rewindEnabled = info.identity.role == Role.Operator && info.methods.contains(SessionsMoveHead.method),
         agents = agents,
         defaultAgentId = defaultAgent,
         // Reconnecting must preserve explicit selections, including a deliberately cleared selection.
@@ -389,6 +513,7 @@ private[webharness] final class ChatModel(
 
   def disable(): Unit = {
     connected = false
+    state.now().moving.foreach(finishMove)
     stopRecoveryRead()
     stopInventory()
     retire()
@@ -619,8 +744,7 @@ private[webharness] final class ChatModel(
     */
   def generateFromGraph(action: ChatGeneration, agent: AgentId, destination: String => Unit): Unit = {
     val s = state.now()
-    if s.canGenerateFromGraph(action.source) && s.agents.contains(agent) then
-      startGeneration(action, agent, Some(destination))
+    if s.canGenerateFromGraph(action) && s.agents.contains(agent) then startGeneration(action, agent, Some(destination))
   }
 
   private def startGeneration(
@@ -894,6 +1018,13 @@ private[webharness] final class ChatModel(
     )
     if !succeeded && feedOwner == id then retire()
     state.update(s => s.copy(pending = None, conversations = s.conversations.updated(id, updated)))
+    // Admission explicitly ruled out a saved prompt. Refresh the broken path, not the rejected submission.
+    result match {
+      case Success(TurnOutcome.Failed(PromptAcceptance.NotAccepted, _, error))
+          if error.code == "tool_exchange" && state.now().active == id =>
+        reload()
+      case _ => ()
+    }
     // Give the ordered live feed time to catch up with the independently delivered reply. Only a genuinely
     // stalled/unpublished outcome needs one fresh baseline; normal reply-before-event ordering must not reload history.
     if reconcilePublication && state.now().active == id && mounted && visible && connected then {

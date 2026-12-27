@@ -168,16 +168,28 @@ final class ServerExecutionService private[application] (
             )
             .tapError(failure => ZIO.logErrorCause("Session execution failed", Cause.fail(failure.error)))
             .fold(
-              failure =>
-                TurnOutcome.Failed(
-                  if failure.acceptedSession.nonEmpty then PromptAcceptance.Accepted
-                  else PromptAcceptance.Unknown,
-                  Some(SessionState.from(failure.acceptedSession.getOrElse(previous))),
-                  ExecutionFailure.applicationError(
-                    failure.error,
-                    ApplicationError("execution_failed", "Execution failed; refresh session before continuing")
-                  )
-                ),
+              failure => {
+                val state = SessionState.from(failure.acceptedSession.getOrElse(previous))
+                state.toolRecovery match {
+                  case Some(issue)
+                      if failure.acceptedSession.isEmpty && failure.error.isInstanceOf[YallmoError.InvalidMessage] =>
+                    TurnOutcome.Failed(
+                      PromptAcceptance.NotAccepted,
+                      Some(state),
+                      ApplicationError("tool_exchange", issue.guidance)
+                    )
+                  case _ =>
+                    TurnOutcome.Failed(
+                      if failure.acceptedSession.nonEmpty then PromptAcceptance.Accepted
+                      else PromptAcceptance.Unknown,
+                      Some(if failure.acceptedSession.isDefined then state else state.copy(toolRecovery = None)),
+                      ExecutionFailure.applicationError(
+                        failure.error,
+                        ApplicationError("execution_failed", "Execution failed; refresh session before continuing")
+                      )
+                    )
+                }
+              },
               turn =>
                 TurnOutcome.Succeeded(
                   SessionState.from(turn.session),
@@ -199,7 +211,7 @@ final class ServerExecutionService private[application] (
           application.master.loadSession(sessionId).exit.map { snapshot =>
             TurnOutcome.Failed(
               PromptAcceptance.Unknown,
-              snapshot.toEither.toOption.map(SessionState.from),
+              snapshot.toEither.toOption.map(uncertainState),
               ApplicationError("execution_unknown", "Execution outcome unknown; refresh session before continuing")
             )
           }
@@ -292,7 +304,7 @@ final class ServerExecutionService private[application] (
         case _                                                            =>
           application.master.loadSession(target).exit.map { snapshot =>
             GenerationOutcome.Failed(
-              snapshot.toEither.toOption.map(SessionState.from),
+              snapshot.toEither.toOption.map(uncertainState),
               ApplicationError("execution_unknown", "Generation outcome unknown; refresh session before continuing")
             )
           }
@@ -300,10 +312,71 @@ final class ServerExecutionService private[application] (
     }
   }
 
+  // An uncertain terminal reply is not a recovery observation. Reconcile ownership and reload the saved head first.
+  private def uncertainState(session: Session): SessionState = SessionState.from(session).copy(toolRecovery = None)
+
+  /** Reads consult the application owner's gate, not connection-local turn status. Never interpret a live batch as a
+    * historical gap. The hint is advisory: another turn may start immediately after this observation.
+    */
+  private[server] def sessionSnapshot(session: Session): UIO[SessionSnapshot] =
+    inFlight.get
+      .map(ids => SessionSnapshot.from(session, ids.contains(session.id)))
+      .tap(snapshot => ToolRecoveryDiagnostics.detected(session, snapshot.toolRecovery))
+
+  private[server] def sessionState(session: Session): UIO[SessionState] =
+    inFlight.get
+      .map(ids => SessionState.from(session, ids.contains(session.id)))
+      .tap(state => ToolRecoveryDiagnostics.detected(session, state.toolRecovery))
+
+  /** A recovery must be confirmed for the exact saved path. Neither a generic head edit nor a client-supplied ancestor
+    * can bypass eligibility. The storage CAS still fences writers outside this application's admission gate.
+    */
+  private[server] def moveSessionHead(request: SessionsMoveHead.Params): IO[JsonRpc.Error, Session] = {
+    val confirmed = request.confirmRecovery.contains(true)
+    val id = request.sessionId
+    for {
+      _ <- ToolRecoveryDiagnostics.requested(request).when(confirmed)
+      // Preserve only safe diagnostic fields for the finalizer, including when admission or storage fails.
+      details <- Ref.make(Option.empty[String])
+      moved <- withHeadMove(id) {
+        for {
+          current <- application.master.loadSession(id).mapError(checkedError)
+          _ <- ZIO
+            .fail(JsonRpc.Error(ErrorCode.Conflict, "Session head changed; reload before reviewing again"))
+            .unless(current.ref.head == request.expectedHead)
+          status = ToolRecovery.from(current, active = false)
+          _ <- ZIO.foreachDiscard(status)(issue => details.set(Some(ToolRecoveryDiagnostics.details(current, issue))))
+          allowed = status match {
+            case None                             => !confirmed
+            case Some(point: ToolRecovery.Rewind) => confirmed && point.targetHead == request.head
+            case _                                => false
+          }
+          _ <- ZIO
+            .fail(
+              JsonRpc.Error(
+                ErrorCode.Rejected,
+                status match {
+                  case Some(_: ToolRecovery.Rewind) => "Confirm the exact recovery point after reviewing the session."
+                  case Some(issue)                  => issue.guidance
+                  case None                         => "No missing tool result at this head. Reload the session."
+                }
+              )
+            )
+            .unless(allowed)
+          session <- application.master.moveSessionHead(id, request.expectedHead, request.head).mapError(checkedError)
+        } yield session
+      }.onExit(exit =>
+        details.get.flatMap { fields =>
+          ToolRecoveryDiagnostics.finished(request, fields.getOrElse(""), exit).when(confirmed || fields.isDefined).unit
+        }
+      )
+    } yield moved
+  }
+
   /** A head move can import another session's provider state. Invalidate the binding on success or an uncertain outcome
     * (including disconnect), before releasing admission.
     */
-  private[server] def withHeadMove(id: SessionId)(move: IO[JsonRpc.Error, Session]): IO[JsonRpc.Error, Session] =
+  private def withHeadMove(id: SessionId)(move: IO[JsonRpc.Error, Session]): IO[JsonRpc.Error, Session] =
     withSessions(Set(id)) {
       move.onExit {
         case Exit.Failure(cause) if cause.failureOption.exists(error => TurnSubmit.isKnownRejection(error.code)) =>

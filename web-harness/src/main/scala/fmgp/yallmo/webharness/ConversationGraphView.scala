@@ -150,20 +150,61 @@ private[webharness] object ConversationGraphView {
     def inspectSession(id: String, body: dom.Element): js.Function0[Unit] = {
       val session = model.state.signal.map(_.snapshot.flatMap(_.sessions.find(_.id == id)))
       val head = session.map(_.filter(_.error.isEmpty).flatMap(_.head).flatMap(MessageId.from(_).toOption)).distinct
+      val selectedHead = chat.state.signal
+        .combineWith(head, selectedSession.signal)
+        .map { (s, graphHead, selected) =>
+          selected.contains(id) && s.active == id && graphHead.nonEmpty &&
+          s.current.snapshot.flatMap(_.messages.lastOption.map(_.id)) == graphHead
+        }
+        .distinct
+      val available = selectedHead
+        .combineWith(busy, heads.drafts.signal)
+        .map { (selected, blocked, drafts) =>
+          selected && !blocked && !drafts.values.exists(_.saving)
+        }
+        .distinct
+      val recovery = new ToolRecoveryView(chat, getMessage, available)
       val root = render(
         body,
         div(
+          child <-- selectedHead.map {
+            case false => emptyNode
+            case true  =>
+              div(
+                children <-- chat.state.signal
+                  .combineWith(recovery.marked)
+                  .map { (s, marked) =>
+                    s.current.snapshot.toList.flatMap(_.messages).filter(m => marked(m.id))
+                  }
+                  .distinct
+                  .map(_.map { message =>
+                    App.messageCard(
+                      message,
+                      Val(message),
+                      client,
+                      speech,
+                      getMessage = Some(getMessage),
+                      beforeRead = recovery.controls(message)
+                    )
+                  }),
+                recovery.continueAfterMove()
+              )
+          },
           GraphSessionInfoView(
             id,
             session,
             confirmedInventory,
             titles,
             heads,
-            busy.combineWith(branch.state.signal).map((busy, state) => busy || state.pending.nonEmpty),
+            busy
+              .combineWith(branch.state.signal, chat.state.signal)
+              .map((busy, state, s) =>
+                busy || state.pending.nonEmpty || s.moving.nonEmpty || (s.active == id && s.toolRecovery.nonEmpty)
+              ),
             navigateMessage,
             session => graph.foreach(_.navigateSession(session))
           ),
-          child <-- head.map {
+          child <-- head.combineWith(recovery.marked).map((id, marked) => id.filterNot(marked)).distinct.map {
             case None            => emptyNode
             case Some(messageId) =>
               div(

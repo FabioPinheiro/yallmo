@@ -255,7 +255,7 @@ final class OrchestratorSubmitSuite extends FunSuite {
     }
   }
 
-  test("interrupting a later tool drains checkpoints and retains the earlier tool output") {
+  test("interrupting B persists A's real result, undetermined B and skipped C before shutdown") {
     withRoot { root =>
       run {
         for {
@@ -270,16 +270,60 @@ final class OrchestratorSubmitSuite extends FunSuite {
               else started.succeed(()) *> ZIO.never
           }
           execution = new AgentRunner[Any](Map(tool.definition.name -> tool))
-            .execution(twoCalls(tool.definition.name), context.copy(functions = Chunk(tool.definition)))
+            .execution(batch(tool.definition.name, 3), context.copy(functions = Chunk(tool.definition)))
           fiber <- orchestrator.submit(sessionId, userId, AgentTask("cancel tools"), execution).fork
           _ <- started.await
-          _ <- fiber.interrupt
+          exit <- fiber.interrupt
           reopened <- open(root)
           stored <- reopened.loadSession(sessionId)
         } yield {
-          assertEquals(stored.messages.count(_.payload.isInstanceOf[MessagePayload.ToolCall]), 2)
-          assertEquals(stored.messages.count(_.payload.isInstanceOf[MessagePayload.ToolOutput]), 1)
-          assertEquals(stored.messages.last.payload.contentStr, "first result")
+          assert(exit.isInterrupted)
+          val outputs = stored.messages.collect {
+            case Message(_, MessageData(_, _, _, MessagePayload.ToolOutput(out)), _) => out.output
+          }
+          assertEquals(outputs.size, 3)
+          assertEquals(outputs.head, "first result")
+          assert(outputs(1).contains("Outcome undetermined"))
+          assert(outputs(2).contains("Skipped"))
+          assert(GenerationContext.continueFrom(stored).isRight)
+        }
+      }
+    }
+  }
+
+  test("budget exhaustion, defects and timeouts preserve their exit and close only the accepted batch") {
+    val defect = new RuntimeException("synthetic tool defect")
+    List("budget", "defect", "timeout").foreach { mode =>
+      withRoot { root =>
+        run {
+          for {
+            orchestrator <- open(root)
+            _ <- orchestrator.createSession(sessionId, Chunk(userId))
+            tool = new AgentFunction[Any] {
+              val definition = FunctionToolDefinition(FunctionKey.unsafe("probe"), "probe")
+              def execute(call: ExternalFunctionCall): IO[YallmoError, ExternalFunctionResult] =
+                if call.argumentsJson == "{}" then ZIO.succeed(ExternalFunctionResult("first"))
+                else if mode == "timeout" then ZIO.never
+                else ZIO.die(defect)
+            }
+            budget = AgentBudget.default.copy(maxActions = if mode == "budget" then 1 else 2, timeout = 1.second)
+            execution = new AgentRunner[Any](Map(tool.definition.name -> tool))
+              .execution(twoCalls(tool.definition.name), context.copy(functions = Chunk(tool.definition)), budget)
+            exit <- orchestrator.submit(sessionId, userId, AgentTask(mode), execution).exit
+            stored <- orchestrator.loadSession(sessionId)
+          } yield {
+            val cause = exit.causeOption.get
+            mode match {
+              case "defect"  => assert(cause.defects.contains(defect))
+              case "timeout" =>
+                assertEquals(cause.failureOption.map(_.error), Some(YallmoError.AgentTimedOut(budget.timeout)))
+              case _ => assertEquals(cause.failureOption.map(_.error), Some(YallmoError.ActionLimitExceeded(1)))
+            }
+            assert(GenerationContext.continueFrom(stored).isRight)
+            assertEquals(stored.messages(stored.messages.size - 2).payload.contentStr, "first")
+            assert(stored.messages.last.payload.contentStr.contains(if mode == "budget" then "Skipped"
+            else "Outcome undetermined"))
+          }
         }
       }
     }
@@ -412,7 +456,9 @@ final class OrchestratorSubmitSuite extends FunSuite {
     }
   }
 
-  private def twoCalls(key: FunctionKey): AgentInstance[Any] =
+  private def twoCalls(key: FunctionKey): AgentInstance[Any] = batch(key, 2)
+
+  private def batch(key: FunctionKey, count: Int): AgentInstance[Any] =
     program { current =>
       if current.messages.exists(_.isInstanceOf[MessagePayload.ToolOutput]) then ZIO.succeed(answer)
       else
@@ -420,10 +466,10 @@ final class OrchestratorSubmitSuite extends FunSuite {
           AgentTurn(
             Some(MessagePayload.Assistant("using tools")),
             AgentDecision.Actions(
-              Chunk(
-                LlmAction.CallExternalFunction(ExternalFunctionCall(key, "{}")),
-                LlmAction.CallExternalFunction(ExternalFunctionCall(key, """{"second":true}"""))
-              )
+              Chunk.tabulate(count) { index =>
+                val args = if index == 0 then "{}" else """{"second":true}"""
+                LlmAction.CallExternalFunction(ExternalFunctionCall(key, args))
+              }
             )
           )
         )

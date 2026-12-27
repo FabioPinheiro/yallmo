@@ -67,7 +67,8 @@ final class ChatSessionFeedSuite extends FunSuite {
 
   test("projected usage survives wire baseline, live ownership, duplicate replay and a new stream baseline") {
     val h = new Harness
-    val projected = MessageUsageFixtures.history.copy(id = id)
+    // Recovery requires a separate head-bound read; EventSession does not report ownership.
+    val projected = MessageUsageFixtures.history.copy(id = id, toolRecovery = None)
     val headers = MessageUsageFixtures.headers
     val canonical = EventSession.from(MessageUsageFixtures.session, 1L).copy(id = id)
     def baseline(feed: Feed, messages: Seq[MessageSnapshot], stream: String, revision: Long): Unit = {

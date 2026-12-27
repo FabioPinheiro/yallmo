@@ -174,10 +174,18 @@ final class AgentRunner[R](
               )
             yield agentRun
           }
-          .timeoutFail(YallmoError.AgentTimedOut(budget.timeout))(budget.timeout)
 
+      // Race only the wait. Inherit the worker's diagnostics here, not in the timeout race's child fiber (which
+      // loses them on failure). Cancellation still waits for cleanup before OrchestratorLive.finish closes the journal.
+      val bounded = ZIO.uninterruptibleMask { restore =>
+        restore(execute).fork.flatMap { worker =>
+          restore(worker.await.timeoutFail(YallmoError.AgentTimedOut(budget.timeout))(budget.timeout))
+            .ensuring(worker.interrupt *> worker.inheritAll)
+            .flatMap(exit => ZIO.suspendSucceed(exit))
+        }
+      }
       ZIO.logDebug(s"AgentRunner started") *>
-        execute.tapBoth(
+        bounded.tapBoth(
           error => ZIO.logError(s"AgentRunner failed: ${error.getMessage}"),
           _ => ZIO.logDebug(s"AgentRunner completed")
         )
@@ -255,11 +263,6 @@ final class AgentRunner[R](
                   case _                             => false
                 }))
                 .tapError(_ => InferenceMetadata.logUnstored(agentTurn.inference))
-              actionHead <- history.appendInferenceAt(
-                generated,
-                fence,
-                agentTurn.inference
-              )
               _ <- executeActions(
                 agent,
                 preparedActions,
@@ -267,7 +270,7 @@ final class AgentRunner[R](
                 budget,
                 actionCount,
                 history,
-                actionHead,
+                history.appendInferenceAt(generated, fence, agentTurn.inference),
                 executionId,
                 cacheKey
               )
@@ -300,6 +303,16 @@ final class AgentRunner[R](
       }
     }
 
+  /** Only this runner's acknowledged appends advance the batch cursor. A cancelled invocation may have taken effect
+    * even though it never returned a result.
+    */
+  private final case class BatchProgress(
+      head: Option[MessageId],
+      completed: Int = 0,
+      attempting: Boolean = false,
+      workspaceChangeAttempted: Boolean = false
+  )
+
   private def executeActions(
       agent: AgentInstance[R],
       actions: Chunk[FunctionCall],
@@ -307,40 +320,76 @@ final class AgentRunner[R](
       budget: AgentBudget,
       actionCount: Ref[Int],
       history: ManagedHistory,
-      expectedHead: Option[MessageId],
+      acceptBatch: IO[YallmoError, Option[MessageId]],
       executionId: ExecutionId,
       cacheKey: Option[CacheKey]
   ): ZIO[R, YallmoError, Unit] =
+    // Managed appends only update the in-memory journal and enqueue persistence. Never mask the tool itself.
+    ZIO.uninterruptibleMask { restore =>
+      for {
+        head <- acceptBatch
+        progress <- Ref.make(BatchProgress(head))
+        _ <- ZIO
+          .foreachDiscard(actions) { action =>
+            for
+              before <- progress.get
+              _ <- restore(checkHead(history, before.head))
+              count <- actionCount.updateAndGet(_ + 1)
+              _ <- ZIO
+                .fail(YallmoError.ActionLimitExceeded(budget.maxActions))
+                .when(count > budget.maxActions && !before.workspaceChangeAttempted)
+              // Never guess a dependent destination. Every call after the first attempted change needs a fresh batch.
+              result <-
+                if before.workspaceChangeAttempted then {
+                  val error =
+                    YallmoError.InvalidAgentDecision(
+                      "Skipped after attempted workspace change; request a fresh tool batch using the recorded selection before retrying"
+                    )
+                  ZIO.succeed((Chunk(toolMessage(action, ExternalFunctionResult(toolErrorOutput(error)), None)), true))
+                } else
+                  history.snapshot.flatMap { current =>
+                    progress.set(before.copy(attempting = true)) *> restore(
+                      executeAction(
+                        agent,
+                        action,
+                        staticContext,
+                        RunContext(current.map(_.payload), executionId = Some(executionId), cacheKey = cacheKey)
+                      )
+                    )
+                  }
+              // Advance only from our own atomic append; stale completed work keeps its original parent.
+              next <- history.appendAt(result._1, before.head)
+              _ <- progress.set(BatchProgress(next, before.completed + 1, workspaceChangeAttempted = result._2))
+            yield ()
+          }
+          .onError(_ => progress.get.flatMap(closeBatch(history, actions, _)))
+      } yield ()
+    }
+
+  private def closeBatch(history: ManagedHistory, actions: Chunk[FunctionCall], progress: BatchProgress): UIO[Unit] =
     ZIO
-      .foldLeft(actions)((expectedHead, false)) { case ((head, workspaceChangeAttempted), action) =>
-        for
-          _ <- checkHead(history, head)
-          count <- actionCount.updateAndGet(_ + 1)
-          _ <- ZIO
-            .fail(YallmoError.ActionLimitExceeded(budget.maxActions))
-            .when(count > budget.maxActions && !workspaceChangeAttempted)
-          // Never guess a dependent destination. Every call after the first attempted change needs a fresh batch.
-          result <-
-            if workspaceChangeAttempted then {
-              val error =
-                YallmoError.InvalidAgentDecision(
-                  "Skipped after attempted workspace change; request a fresh tool batch using the recorded selection before retrying"
-                )
-              ZIO.succeed((Chunk(toolMessage(action, ExternalFunctionResult(toolErrorOutput(error)), None)), true))
-            } else
-              history.snapshot.flatMap { current =>
-                executeAction(
-                  agent,
-                  action,
-                  staticContext,
-                  RunContext(current.map(_.payload), executionId = Some(executionId), cacheKey = cacheKey)
-                )
-              }
-          // Advance only from our own atomic append; stale completed work keeps its original parent.
-          next <- history.appendAt(result._1, head)
-        yield (next, result._2)
+      .suspendSucceed {
+        val pending = actions.drop(progress.completed)
+        val outputs = pending.zipWithIndex.map { case (action, index) =>
+          val error =
+            if index == 0 && progress.attempting then
+              toolErrorOutput(
+                "ToolOutcomeUndetermined",
+                "Outcome undetermined. The tool may have run. Verify external state before retrying."
+              )
+            else toolErrorOutput("ToolSkipped", "Skipped: the batch stopped before this tool was started.")
+          toolMessage(action, ExternalFunctionResult(error), None)
+        }
+        // Do not publish even synthetic results after a rebase. appendAt also fences a change after the check.
+        (checkHead(history, progress.head) *> history.appendAt(outputs, progress.head)).when(outputs.nonEmpty).unit
       }
-      .unit
+      .catchAllCause { _ =>
+        val pending = actions.drop(progress.completed)
+        val calls = pending.take(32).map(c => ToolExchangeLog.call(c.id, c.name)).mkString(",")
+        ZIO.logError(
+          s"Tool batch cleanup failed outcome=failed runner=$runnerId expectedHead=${progress.head} pending=${pending.size} calls=$calls"
+        )
+      }
 
   private def checkHead(history: ManagedHistory, expectedHead: Option[MessageId]): IO[YallmoError, Unit] =
     history.snapshot.flatMap(messages =>
@@ -480,14 +529,10 @@ final class AgentRunner[R](
   }
 
   private def toolErrorOutput(error: YallmoError): String =
-    ujson.write(
-      ujson.Obj(
-        "error" -> ujson.Obj(
-          "kind" -> error.getClass.getSimpleName.stripSuffix("$"),
-          "message" -> error.getMessage
-        )
-      )
-    )
+    toolErrorOutput(error.getClass.getSimpleName.stripSuffix("$"), error.getMessage)
+
+  private def toolErrorOutput(kind: String, message: String): String =
+    ujson.write(ujson.Obj("error" -> ujson.Obj("kind" -> kind, "message" -> message)))
 }
 
 object AgentRunner {

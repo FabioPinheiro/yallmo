@@ -597,6 +597,217 @@ final class ServerSubmissionSuite extends FunSuite {
     }))
   }
 
+  private val unanswered = FunctionCall(
+    FunctionCallId.unsafe("gap-B"),
+    FunctionKey.unsafe("bash"),
+    "PRIVATE-arguments",
+    Some("PRIVATE-provider"),
+    WorkspaceContext.Here
+  )
+
+  test("reopening a partial batch offers only confirmed rewind; reconcile a lost reply without generation or replay") {
+    import scala.jdk.CollectionConverters.*
+    val logs = new java.util.concurrent.CopyOnWriteArrayList[String]()
+    val capture = ZLogger.default.map(line => { logs.add(line); () })
+    val id = SessionId.unsafe("rewind")
+    val sibling = unanswered.copy(id = FunctionCallId.unsafe("done-A"))
+    run(ZIO.scoped {
+      for {
+        calls <- Ref.make(0)
+        root <- temporaryRoot
+        path <- ZIO.attemptBlocking(Files.writeString(root.resolve("config.json"), config.toJson))
+        open = ServerApplication
+          .open(root, path, Some(root))
+          .provideSomeLayer[Scope](ZLayer.succeed(fakeClient(_ => calls.update(_ + 1).as(answer))) ++ tools)
+        saved <- ZIO.scoped {
+          for {
+            app <- open
+            _ <- app.application.master.createSession(id, Chunk(first))
+            session <- app.application.master.append(
+              id,
+              first,
+              Seq(
+                MessagePayload.User("PRIVATE-original"),
+                MessagePayload.ToolCall(sibling),
+                MessagePayload.ToolCall(unanswered),
+                MessagePayload.ToolOutput(
+                  FunctionGenericOutput(sibling.id, sibling.name, "PRIVATE-output", sibling.workspace)
+                ),
+                MessagePayload.User("PRIVATE-later")
+              )
+            )
+          } yield session
+        }
+        app <- open
+        master = app.application.master
+        before <- master.listMessages
+        rpc = new OrchestratorRpc(app)
+        connection <- rpc.openAuthenticatedConnection(UserId("local-human"))
+        _ <- ZIO.addFinalizer(rpc.disconnect(connection))
+        _ <- initializeUpload(rpc, connection, None)
+        _ <- (Runtime.removeDefaultLoggers >>> Runtime.addLogger(capture)).build
+        stateWire = JsonRpc.Request(Json.Str("state"), SessionsState.method, SessionsState.Params(id)).toJson
+        read = rpc.handle(stateWire, connection).map(r => decode[JsonRpc.Success[SessionState]](r.get).result)
+        state <- read
+        snapshot <- rpc
+          .handle(JsonRpc.Request(Json.Str("get"), SessionsGet.method, SessionsGet.Params(id)).toJson, connection)
+          .map(r => decode[JsonRpc.Success[SessionSnapshot]](r.get).result)
+        point = state.toolRecovery.get.asInstanceOf[ToolRecovery.Rewind]
+        rejected <- app.submit(human, TurnSubmit.Target.Existing(id), first, "PRIVATE-draft")
+        move = SessionsMoveHead.Params(id, Some(point.observedHead), point.targetHead, Some(true))
+        send = (params: SessionsMoveHead.Params) =>
+          rpc.handle(JsonRpc.Request(Json.Str("move"), SessionsMoveHead.method, params).toJson, connection)
+        unconfirmed <- send(move.copy(confirmRecovery = None))
+        wrong <- send(move.copy(head = saved.messages(1).id))
+        untouched <- master.loadSession(id)
+        _ <- send(move).unit // discard the acknowledgement
+        reconciled <- read
+        duplicate <- send(move)
+        after <- master.listMessages
+        moved <- master.loadSession(id)
+        providerCalls <- calls.get
+      } yield {
+        assertEquals(snapshot.toolRecovery, state.toolRecovery)
+        assertEquals(
+          point,
+          ToolRecovery.Rewind(
+            saved.messages.last.id,
+            saved.messages.head.id,
+            saved.messages.head.id,
+            Seq(MissingToolCall(saved.messages(2).id, unanswered.id, unanswered.name)),
+            4
+          )
+        )
+        val failure = rejected.asInstanceOf[TurnOutcome.Failed]
+        assertEquals(failure.acceptance, PromptAcceptance.NotAccepted)
+        assertEquals(failure.error.message, point.guidance)
+        assertEquals(untouched.messages, saved.messages)
+        Seq(unconfirmed, wrong).foreach(r =>
+          assertEquals(decode[JsonRpc.Failure](r.get).error.code, ErrorCode.Rejected)
+        )
+        assertEquals(decode[JsonRpc.Failure](duplicate.get).error.code, ErrorCode.Conflict)
+        assertEquals(reconciled.head, Some(point.targetHead))
+        assert(reconciled.canContinue && reconciled.toolRecovery.isEmpty)
+        assertEquals(moved.messages, saved.messages.take(1))
+        assertEquals(after.toSet, before.toSet)
+        assertEquals(providerCalls, 0)
+        val lines = logs.asScala.toList
+        def contains(level: String, text: String) = lines.exists(l => l.contains(s"level=$level") && l.contains(text))
+        assert(contains("ERROR", "Tool exchange incomplete"))
+        assert(contains("INFO", "Tool recovery requested"))
+        assert(contains("WARN", "Tool recovery outcome=blocked"))
+        assert(contains("WARN", "Tool recovery outcome=conflict"))
+        assert(contains("INFO", "Tool recovery outcome=moved"))
+        assertEquals(lines.count(_.contains("outcome=moved")), 1)
+        assert(lines.exists(l => l.contains("session=rewind") && l.contains("excluded=4") && l.contains("gap-B:bash")))
+        assert(!lines.exists(_.contains("PRIVATE-")))
+      }
+    })
+  }
+
+  test("confirmed recovery refuses duplicate, cross-task and non-resumable histories and a changed head") {
+    val call = MessagePayload.ToolCall(unanswered)
+    val result = MessagePayload.ToolOutput(
+      FunctionGenericOutput(unanswered.id, unanswered.name, "PRIVATE-output", unanswered.workspace)
+    )
+    val prompt = MessagePayload.User("PRIVATE-prompt")
+    run(ZIO.scoped {
+      for {
+        app <- application(_ => ZIO.dieMessage("no inference"))
+        master = app.application.master
+        _ <- ZIO.foreachDiscard(
+          List(Seq(prompt, call, call), Seq(prompt, call, prompt, result), Seq(call), Seq(prompt, call))
+        ) { path =>
+          val id = SessionId.fresh()
+          for {
+            _ <- master.createSession(id, Chunk(first))
+            saved <- master.append(id, first, path)
+            stale = path.size == 2
+            latest <- if stale then master.append(id, first, Seq(prompt)) else ZIO.succeed(saved)
+            response <- app
+              .moveSessionHead(SessionsMoveHead.Params(id, saved.ref.head, saved.messages.head.id, Some(true)))
+              .either
+            after <- master.loadSession(id)
+          } yield {
+            assertEquals(
+              response.left.toOption.map(_.code),
+              Some(if stale then ErrorCode.Conflict else ErrorCode.Rejected)
+            )
+            assertEquals(after, latest)
+          }
+        }
+      } yield ()
+    })
+  }
+
+  test("a disconnected live tool owns admission; no historical rewind until the worker finishes") {
+    val git = RepositoryChangesToolDefinition
+    val configuration = config.copy(agents =
+      Map(first -> definition.copy(capabilities = AgentCapabilities(functions = Some(Set(git.Inspect, git.Commit)))))
+    )
+    val propose = Response.text(
+      """{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"live","type":"function","function":{"name":"gitCommit","arguments":"{\"message\":\"Model commit\"}"}}]},"finish_reason":"tool_calls"}]}"""
+    )
+    run(ZIO.scoped {
+      for {
+        entered <- Promise.make[Nothing, Unit]
+        release <- Promise.make[Nothing, Unit]
+        requests <- Ref.make(0)
+        app <- application(
+          _ => requests.updateAndGet(_ + 1).map(n => if n == 1 then propose else answer),
+          configuration,
+          toolServices(Some(_ => entered.succeed(()) *> release.await.as(CommandOutput(0, false, "signed", false))))
+        )
+        id = SessionId.fresh()
+        waiter <- app.submit(human, TurnSubmit.Target.New(Some(id)), first, "commit", allowGitCommit = true).fork
+        _ <- entered.await
+        _ <- waiter.interrupt
+        master = app.application.master
+        saved <- master.loadSession(id).repeatUntil(_.messages.last.payload.isInstanceOf[MessagePayload.ToolCall])
+        rpc = new OrchestratorRpc(app)
+        observer <- rpc.openAuthenticatedConnection(UserId("local-human"))
+        _ <- ZIO.addFinalizer(rpc.disconnect(observer))
+        _ <- initializeUpload(rpc, observer, None)
+        state <- rpc
+          .handle(JsonRpc.Request(Json.Str("state"), SessionsState.method, SessionsState.Params(id)).toJson, observer)
+          .map(r => decode[JsonRpc.Success[SessionState]](r.get).result)
+        move = SessionsMoveHead.Params(id, saved.ref.head, saved.messages.head.id, Some(true))
+        reply <- rpc.handle(JsonRpc.Request(Json.Str("move"), SessionsMoveHead.method, move).toJson, observer)
+        unchanged <- master.loadSession(id)
+        _ <- release.succeed(())
+        completed <- master.loadSession(id).repeatUntil(_.messages.last.payload.isInstanceOf[MessagePayload.Assistant])
+      } yield {
+        assertEquals(state.toolRecovery, Some(ToolRecovery.Active(saved.messages.last.id)))
+        assertEquals(decode[JsonRpc.Failure](reply.get).error.code, ErrorCode.Busy)
+        assertEquals(unchanged, saved)
+        assertEquals(SessionState.from(completed).toolRecovery, None)
+      }
+    })
+  }
+
+  test("an unexpected recovery read failure logs only the requested guard and a safe failure outcome") {
+    import scala.jdk.CollectionConverters.*
+    val logs = new java.util.concurrent.CopyOnWriteArrayList[String]()
+    val capture = ZLogger.default.map(line => { logs.add(line); () })
+    run(ZIO.scoped {
+      for {
+        app <- application(_ => ZIO.dieMessage("no inference"))
+        id = SessionId.unsafe("unreadable")
+        _ <- seed(app, human, Some(id))
+        _ <- ZIO.attemptBlocking(
+          Files.writeString(app.workspace.resolve("refs/sessions/unreadable.json"), "PRIVATE-corrupt")
+        )
+        _ <- (Runtime.removeDefaultLoggers >>> Runtime.addLogger(capture)).build
+        request = SessionsMoveHead.Params(id, Some(MessageId.sha256("old")), MessageId.sha256("target"), Some(true))
+        response <- app.moveSessionHead(request).either
+      } yield {
+        assertEquals(response.left.toOption, Some(JsonRpc.Error.InternalError))
+        assert(logs.asScala.exists(l => l.contains("level=ERROR") && l.contains("Tool recovery outcome=failed")))
+        assert(!logs.asScala.exists(_.contains("PRIVATE-")))
+      }
+    })
+  }
+
   test("pre-submission storage failures log their cause before becoming an Internal error") {
     val logs = new java.util.concurrent.CopyOnWriteArrayList[String]()
     val capture = ZLogger.default.map(line => { logs.add(line); () })

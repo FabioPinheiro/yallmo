@@ -27,6 +27,39 @@ final class OrchestratorGenerateSuite extends FunSuite {
   private val reasoning = Message.Reasoning(None, ProviderContinuation(ProviderId.unsafe("fixture"), None, "opaque"))
   private val finalTurn = AgentTurn(Some(Message.Assistant("done")), AgentDecision.FinalAnswer("done"))
 
+  test("Astra: reject submission before saving, then explicitly rewind and continue without replay") {
+    run(for {
+      live <- memory
+      saved <- live.append(source, user, Seq(prompt))
+      _ <- live.addSessionAgent(source, first)
+      _ <- live.append(source, first, Seq(Message.ToolCall(call)))
+      broken <- live.append(source, user, Seq(Message.User("later"), Message.User("latest")))
+      failure <- live.submit(source, user, AgentTask("unsent"), never).flip
+      unchanged <- live.loadSession(source)
+      recovery = GenerationContext.recoveryPoint(unchanged).get
+      moved <- live.moveSessionHead(source, Some(recovery.observedHead), recovery.targetHead)
+      stale <- live.moveSessionHead(source, Some(recovery.observedHead), recovery.targetHead).either
+      old <- live.getMessage(recovery.observedHead)
+      turn <- live.generate(
+        source,
+        execution(first) { (_, current) =>
+          ZIO.succeed {
+            assertEquals(current.messages, Seq(prompt))
+            finalTurn
+          }
+        }
+      )
+    } yield {
+      assert(failure.error.isInstanceOf[YallmoError.InvalidMessage])
+      assertEquals(failure.acceptedSession, None)
+      assertEquals(unchanged, broken)
+      assertEquals(moved.messages, saved.messages)
+      assert(stale.isLeft)
+      assertEquals(old, broken.messages.lastOption)
+      assertEquals(turn.session.messages.map(_.payload), Seq(prompt, Message.Assistant("done")))
+    })
+  }
+
   test("generate retries the saved task in the same session without adding a prompt or creating a session") {
     run(for {
       live <- memory

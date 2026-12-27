@@ -1,6 +1,16 @@
 package fmgp.yallmo.model.llm
 
-import fmgp.yallmo.model.{Blob, BlobId, MessagePayload, YallmoError, ExecutionId, InferenceMetadata, CacheKey, TurnId}
+import fmgp.yallmo.model.{
+  Blob,
+  BlobId,
+  MessagePayload,
+  ToolExchanges,
+  YallmoError,
+  ExecutionId,
+  InferenceMetadata,
+  CacheKey,
+  TurnId
+}
 import fmgp.yallmo.tool.{FunctionToolDefinition, SkillsToolDefinition}
 import fmgp.yallmo.skill.Skill
 import zio.*
@@ -75,6 +85,7 @@ final case class AgentTurnRequest(
       _ <- tools.foldLeft[Either[String, Unit]](Right(()))((result, tool) =>
         result.flatMap(_ => tool.validate.map(_ => ()))
       )
+      _ <- ToolExchanges.validatePayloads(input.iterator).left.map(_.reason)
       _ <- options.validate
     } yield this
 }

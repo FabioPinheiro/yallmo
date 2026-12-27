@@ -75,7 +75,7 @@ private[webharness] object GraphMessageInfoView {
       .combineWith(chat.state.signal, busy, creations.attempts.signal, headDrafts)
       .map { (action, state, busy, creations, heads) =>
         action.filter(a =>
-          !busy && state.canGenerateFromGraph(a.source) && !creations.values.exists(_.saving) &&
+          !busy && state.canGenerateFromGraph(a) && !creations.values.exists(_.saving) &&
             !heads.values.exists(_.saving) && !heads.get(a.source).exists(_.needsRefresh)
         )
       }

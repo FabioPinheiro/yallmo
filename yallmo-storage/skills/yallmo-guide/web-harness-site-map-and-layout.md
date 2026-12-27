@@ -166,6 +166,13 @@ Graph ordering and stability:
 - **Vertical position follows ancestry**
 - **Horizontal tree order uses the root message's creation timestamp**
 - **Sibling branches use the first child's creation timestamp**
+
+### Interrupted tool calls
+
+Chat marks unanswered calls inline and shows **Recover from here…** directly on the earlier prompt or completed result. Compact view keeps that row and unanswered calls outside collapsed groups. Graph shows the same controls on message cards in the selected session's inspector; selecting a bare message switches to branch mode instead.
+
+The native review dialog lists records leaving the active path, highlights later user prompts and warns that external changes cannot be undone. **Cancel** has initial focus. **Move back** moves only the session pointer, keeps the draft and pauses. After review, explicitly **Continue** or send a new prompt.
+
 ### Session creation confirmation
 
 Chat **Fork** and Graph message **New Session** share one application-owned native modal. It captures the message before opening, focuses the title input and provides exactly **Cancel** and **Create Session** buttons. Confirmation validates a nonblank single-line title (up to 256 characters), generates one stable session ID, and submits `sessions.create` once with the captured head and title. Closing with Cancel/Escape or changing routes makes no request. Disconnection closes unsubmitted dialogs; uncertain submitted outcomes still require explicit review and are never automatically replayed. Graph acknowledgements update markers even while Live is paused. The title is persisted in the creation request, not by a later rename.

@@ -38,6 +38,14 @@ These are still useful reference documents, not active execution boards:
 
 ## Open follow-ups from archived deliveries
 
+### Interrupted tool calls and session recovery
+
+The [recovery contract](../server/PROTOCOL.md#historical-tool-recovery) requires confirmation before a rewind. Moving the head pauses the session without replaying tools or undoing external effects.
+
+- [ ] Show an inline explanation in Chat when an invalid exchange or failed history check disables Send. Verify the explanation is visible without pressing Enter and that no recovery action is offered.
+- [ ] Test a competing head change during live cleanup. Reopen storage and verify the gap remains detectable without attaching results to the competing branch.
+- [ ] Cancel at the result-append boundary and verify the original exit and exactly one output per accepted call when cleanup succeeds.
+
 ### Connected REPL integration
 
 The client-only startup cutover and `/debug request` transport are delivered; see the
@@ -65,6 +73,7 @@ retention is not transactional, and the blob append defect tracked in [TODO.md](
 
 ## Retired records
 
+- Tool exchange recovery plan (`TOOL_EXCHANGE_RECOVERY_PLAN.md`); [follow-ups](#interrupted-tool-calls-and-session-recovery) remain open.
 - Conversation graph push-update plan.
 - User identity plan.
 - Initial SDLC design/delivery plan; deferred extensions remain in `TODO.md`.

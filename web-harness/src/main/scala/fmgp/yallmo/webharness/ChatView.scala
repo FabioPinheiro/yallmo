@@ -352,6 +352,7 @@ private[webharness] object ChatView {
   ): HtmlElement = {
     val state = model.state.signal
     val current = state.map(_.current)
+    val recovery = new ToolRecoveryView(model, getMessage)
     val follow = Var(true)
     // Presentation only: never add this placeholder to saved history or usage calculations.
     val waiting = state.map { s =>
@@ -398,21 +399,24 @@ private[webharness] object ChatView {
         speech,
         pendingIds.map(_.contains(initial.id)),
         Some(getMessage),
-        beforeRead = child <-- actions.map(_.get(initial.id)).distinct.map {
-          case None         => emptyNode
-          case Some(action) =>
-            val caption = generationCaption(action)
-            button(
-              typ := "button",
-              cls := "message-generate",
-              title := caption,
-              aria.label := s"$caption for message at ${MessageText.formatTimestamp(initial.timestamp)}",
-              new HtmlAttr("aria-haspopup", StringAsIsCodec) := "dialog",
-              span(aria.hidden := true, "↻"),
-              disabled <-- blocked,
-              onClick.mapTo(Some(initial.id -> action)) --> requested.writer
-            )
-        }
+        beforeRead = Seq(
+          recovery.controls(initial),
+          child <-- actions.map(_.get(initial.id)).distinct.map {
+            case None         => emptyNode
+            case Some(action) =>
+              val caption = generationCaption(action)
+              button(
+                typ := "button",
+                cls := "message-generate",
+                title := caption,
+                aria.label := s"$caption for message at ${MessageText.formatTimestamp(initial.timestamp)}",
+                new HtmlAttr("aria-haspopup", StringAsIsCodec) := "dialog",
+                span(aria.hidden := true, "↻"),
+                disabled <-- blocked,
+                onClick.mapTo(Some(initial.id -> action)) --> requested.writer
+              )
+          }
+        )
       )
     sectionTag(
       cls := "conversation-layout chat-main",
@@ -471,7 +475,7 @@ private[webharness] object ChatView {
         div(
           cls := "messages",
           children <-- history
-            .combineWith(compactView)
+            .combineWith(compactView, recovery.marked)
             .map(ChatTranscript.entries)
             .split(entry => (entry.grouped, entry.id)) { (_, initialEntry, entry) =>
               if !initialEntry.grouped then card(initialEntry.messages.head, entry.map(_.messages.head))

@@ -44,6 +44,12 @@ final class OrchestratorLive[-R] private[orchestration] (
       )
     )
 
+  private def withTurnLogs(origin: EventOrigin) =
+    ZIO.logAnnotate(
+      LogAnnotation("sessionId", origin.sessionId.value),
+      LogAnnotation("turnId", origin.turnId.getOrElse("unknown"))
+    )
+
   override def submit[R1](
       id: SessionId,
       userId: AgentId,
@@ -63,19 +69,38 @@ final class OrchestratorLive[-R] private[orchestration] (
             batch <- appendToLatestSession(
               id,
               userId,
-              ancestry => {
-                val rendering = clientCapabilities
-                  .filterNot(snapshot =>
-                    Directive.latestClientCapabilities(ancestry.reverseIterator.map(_.payload)).contains(snapshot)
-                  )
-                  .map(Directive.fromClientCapabilities)
-                Chunk.fromIterable(rendering) :+ MessagePayload.User(task.prompt)
-              }
-            ).mapError(YallmoError.StorageFailed.apply)
+              session =>
+                ZIO
+                  .fromEither(ToolExchanges.validate(session.messages))
+                  .tapError { _ =>
+                    val point = GenerationContext.recoveryPoint(session)
+                    val calls = ToolExchangeLog.history(session.messages, point.map(_.missing))
+                    ZIO.logError(
+                      s"Tool exchange rejected outcome=blocked session=${id.value} turn=${origin.turnId} " +
+                        s"head=${session.ref.head} ancestor=${point.map(_.targetHead)} " +
+                        s"excluded=${point.map(_.excludedCount)} calls=$calls"
+                    )
+                  }
+                  .map { _ =>
+                    val rendering = clientCapabilities
+                      .filterNot(snapshot =>
+                        Directive
+                          .latestClientCapabilities(session.messages.reverseIterator.map(_.payload))
+                          .contains(snapshot)
+                      )
+                      .map(Directive.fromClientCapabilities)
+                    Chunk.fromIterable(rendering) :+ MessagePayload.User(task.prompt)
+                  }
+            ).mapError {
+              case invalid: YallmoError.InvalidMessage => invalid
+              case error                               => YallmoError.StorageFailed(error)
+            }
           } yield batch).mapError(SessionSubmitFailure(_, None))
           (accepted, inputs) = acceptedBatch
-          submitted <- managedSubmit(accepted.messages, Some(accepted), task, execution)
-            .mapError(failure => SessionSubmitFailure(failure.error, failure.session))
+          submitted <- withTurnLogs(origin) {
+            managedSubmit(accepted.messages, Some(accepted), task, execution)
+              .mapError(failure => SessionSubmitFailure(failure.error, failure.session))
+          }
         } yield SessionTurn(
           submitted.session.getOrElse(accepted),
           submitted.result,
@@ -97,8 +122,10 @@ final class OrchestratorLive[-R] private[orchestration] (
           context <- ZIO.fromEither(GenerationContext.continueFrom(saved))
         } yield (saved, context)).mapError(SessionSubmitFailure(_, None))
         (saved, context) = accepted
-        submitted <- managedSubmit(saved.messages, Some(saved), context.task, execution)
-          .mapError(failure => SessionSubmitFailure(failure.error, failure.session))
+        submitted <- withTurnLogs(origin) {
+          managedSubmit(saved.messages, Some(saved), context.task, execution)
+            .mapError(failure => SessionSubmitFailure(failure.error, failure.session))
+        }
       } yield SessionTurn(submitted.session.getOrElse(saved), submitted.result, submitted.appended.map(_.payload))
     )
   }
@@ -590,18 +617,20 @@ final class OrchestratorLive[-R] private[orchestration] (
     ZIO.foreachDiscard(messages)(AgentRunner.validateExternalPayload) *>
       catalog.validateAuthor(agentId) *>
       (if messages.isEmpty then ZIO.fail(YallmoError.EmptyAppend(id))
-       else appendToLatestSession(id, agentId, _ => messages).map(_._1)).mapError(YallmoError.StorageFailed.apply)
+       else appendToLatestSession(id, agentId, _ => ZIO.succeed(messages)).map(_._1))
+        .mapError(YallmoError.StorageFailed.apply)
 
   private def appendToLatestSession(
       id: SessionId,
       agentId: AgentId,
-      selectPayloads: Seq[Message] => Seq[MessagePayload]
+      selectPayloads: Session => IO[YallmoError, Seq[MessagePayload]]
   ): IO[YallmoError, (Session, Chunk[MessagePayload])] =
     (for {
       session <- storage.loadSession(id)
       _ <- ZIO.fail(YallmoError.AgentNotInSession(id, agentId)).unless(session.agentIds.contains(agentId))
       expectedHead = session.messages.lastOption.map(_.id)
-      messages <- ZIO.foldLeft(selectPayloads(session.messages))(Chunk.empty[Message]) { (batch, payload) =>
+      payloads <- selectPayloads(session)
+      messages <- ZIO.foldLeft(payloads)(Chunk.empty[Message]) { (batch, payload) =>
         Clock.instant.map { timestamp =>
           val parent = batch.lastOption.map(_.id).orElse(expectedHead)
           batch :+ Message(MessageData(agentId, parent, timestamp, payload))

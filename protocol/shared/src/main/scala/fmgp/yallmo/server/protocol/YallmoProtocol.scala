@@ -8,6 +8,8 @@ import fmgp.yallmo.model.{
   ClientCapabilities,
   Message,
   MessageId,
+  MessagePayload,
+  ToolExchanges,
   UserId
 }
 import fmgp.yallmo.model.llm.{AudioLanguage, AudioSegmentId, JsonSchema}
@@ -18,13 +20,14 @@ import fmgp.yallmo.orchestration.{
   EventOrigin,
   EventScope,
   EventSession,
+  GenerationContext,
   Session,
   SessionId,
   SessionInfo,
   SessionMetadata,
   SessionSummary
 }
-import fmgp.yallmo.tool.{FunctionKey, FunctionToolDefinition, ToolDefinition, ToolKey}
+import fmgp.yallmo.tool.{FunctionCallId, FunctionKey, FunctionToolDefinition, ToolDefinition, ToolKey}
 import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 
 import java.time.Instant
@@ -87,7 +90,63 @@ object YallmoProtocol {
     def complete(message: Message): MessageSnapshot = from(message).copy(content = Some(message.payload.contentStr))
   }
 
-  /** Session metadata is reused, but messages are public snapshots rather than raw persisted provider payloads. */
+  /** Identifies an unanswered call even when the public message body is deferred or collapsed. */
+  final case class MissingToolCall(messageId: MessageId, callId: FunctionCallId, name: FunctionKey) derives JsonCodec
+
+  /** Advisory only, bound to one exact persisted head. Active work is not evidence of a historical failure. */
+  @jsonDiscriminator("kind")
+  sealed trait ToolRecovery derives JsonCodec {
+    def observedHead: MessageId
+
+    def guidance: String = this match {
+      case _: ToolRecovery.Active  => "The session is busy. Refresh after execution finishes."
+      case _: ToolRecovery.Invalid => "Tool history is inconsistent. Review the saved messages or start a new session."
+      case _: ToolRecovery.NoPoint =>
+        "A previous tool call has no recorded result. It may have changed external state. No complete, resumable exchange was found."
+      case _: ToolRecovery.Rewind =>
+        "A previous tool call has no recorded result. It may have changed external state. Continuing from the last complete exchange leaves later messages on the old branch."
+    }
+  }
+  object ToolRecovery {
+    @jsonHint("active") final case class Active(observedHead: MessageId) extends ToolRecovery
+    @jsonHint("invalid") final case class Invalid(observedHead: MessageId) extends ToolRecovery
+    @jsonHint("noPoint") final case class NoPoint(observedHead: MessageId, missing: Seq[MissingToolCall])
+        extends ToolRecovery
+    @jsonHint("rewind") final case class Rewind(
+        observedHead: MessageId,
+        targetHead: MessageId,
+        visibleMessage: MessageId,
+        missing: Seq[MissingToolCall],
+        excludedCount: Int
+    ) extends ToolRecovery
+
+    def from(session: Session, active: Boolean): Option[ToolRecovery] =
+      session.messages.lastOption.flatMap { head =>
+        ToolExchanges.inspect(session.messages.iterator.map(_.payload)) match {
+          case ToolExchanges.Complete     => None
+          case _ if active                => Some(Active(head.id))
+          case ToolExchanges.Invalid      => Some(Invalid(head.id))
+          case gap: ToolExchanges.Missing =>
+            val missing = session.messages.flatMap { message =>
+              message.payload match {
+                case MessagePayload.ToolCall(call) if gap.ids.contains(call.id) =>
+                  Some(MissingToolCall(message.id, call.id, call.name))
+                case _ => None
+              }
+            }
+            Some(GenerationContext.recoveryPoint(session) match {
+              case Some(point) =>
+                Rewind(point.observedHead, point.targetHead, point.visibleMessage, missing, point.excludedCount)
+              case None => NoPoint(head.id, missing)
+            })
+        }
+      }
+  }
+
+  /** Session metadata is reused, but messages are public snapshots rather than raw persisted provider payloads.
+    *
+    * TODO REVIEW And consider merging the logic of canContinue and toolRecovery!
+    */
   final case class SessionSnapshot(
       id: SessionId,
       agentIds: Seq[AgentId],
@@ -95,18 +154,22 @@ object YallmoProtocol {
       meta: Option[SessionMetadata] = None,
       info: Option[SessionInfo] = None,
       historyHead: Option[MessageId] = None,
-      canContinue: Boolean = false
+      canContinue: Boolean = false,
+      toolRecovery: Option[ToolRecovery] = None
   ) derives JsonCodec
 
   object SessionSnapshot {
-    def from(session: Session): SessionSnapshot =
+    def from(session: Session): SessionSnapshot = from(session, active = false)
+
+    def from(session: Session, active: Boolean): SessionSnapshot =
       SessionSnapshot(
         session.id,
         session.agentIds,
         session.messages.map(MessageSnapshot.from),
         session.meta,
         session.info,
-        canContinue = EventSession.canContinue(session)
+        canContinue = EventSession.canContinue(session),
+        toolRecovery = ToolRecovery.from(session, active)
       )
   }
 
@@ -118,12 +181,15 @@ object YallmoProtocol {
       head: Option[MessageId],
       meta: Option[SessionMetadata] = None,
       info: Option[SessionInfo] = None,
-      canContinue: Boolean = false
+      canContinue: Boolean = false,
+      toolRecovery: Option[ToolRecovery] = None
   ) derives JsonCodec {
     def summary: SessionSummary = SessionSummary(id, messageCount, agentIds, meta, info)
   }
   object SessionState {
-    def from(session: Session): SessionState =
+    def from(session: Session): SessionState = from(session, active = false)
+
+    def from(session: Session, active: Boolean): SessionState =
       SessionState(
         session.id,
         session.agentIds,
@@ -131,7 +197,8 @@ object YallmoProtocol {
         session.messages.lastOption.map(_.id),
         session.meta,
         session.info,
-        canContinue = EventSession.canContinue(session)
+        canContinue = EventSession.canContinue(session),
+        toolRecovery = ToolRecovery.from(session, active)
       )
 
     /** Project a fully loaded snapshot; deferred histories must be resolved before deriving their message count. */
@@ -144,7 +211,8 @@ object YallmoProtocol {
         snapshot.messages.lastOption.map(_.id),
         snapshot.meta,
         snapshot.info,
-        canContinue = snapshot.canContinue
+        canContinue = snapshot.canContinue,
+        toolRecovery = snapshot.toolRecovery
       )
     }
   }
@@ -551,14 +619,17 @@ object YallmoProtocol {
     type Result = SessionState
   }
 
-  /** Operator-only compare-and-set of a session pointer to an existing message. No messages are rewritten. */
+  /** Operator-only compare-and-set of a session pointer to an existing message. On a broken path, only an explicit
+    * confirmRecovery=true with the observed head and recomputed Rewind target is accepted. No messages are rewritten.
+    */
   object SessionsMoveHead {
     val method: String = "sessions.moveHead"
     @jsonNoExtraFields
     final case class Params(
         sessionId: SessionId,
         @jsonExplicitNull expectedHead: Option[MessageId],
-        head: MessageId
+        head: MessageId,
+        confirmRecovery: Option[Boolean] = None
     ) derives JsonCodec
     type Result = SessionState
   }

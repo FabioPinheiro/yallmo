@@ -107,7 +107,7 @@ General whole-info replacement and archive controls remain in-process Orchestrat
 ## Session head updates
 
 `sessions.moveHead` is Operator-only and moves an existing session to an already stored message’s complete ancestry.
-Named parameters are `{sessionId, expectedHead, head}`. `expectedHead` must be explicitly present: a message ID for a
+Named parameters are `{sessionId, expectedHead, head, confirmRecovery?}`. `expectedHead` must be explicitly present: a message ID for a
 nonempty session, or `null` for an empty session. `head` is the target message ID, never a partial transcript.
 
 - Storage atomically compares the current head and validates the target ancestry before replacing the pointer.
@@ -117,6 +117,31 @@ nonempty session, or `null` for an empty session. `head` is the target message I
 - Result is `SessionState`; existing event feeds also publish the changed pointer.
 - There is no automatic retry. On a conflict or lost response, read `sessions.state`, retain the target draft, and ask
   the user to review before another explicit update. It uses the same trusted-Operator policy as other session edits.
+
+### Historical tool recovery
+
+`sessions.get` and `sessions.state` inspect the exact persisted path, including on reload. `toolRecovery` is optional,
+not durable metadata. A complete exchange path omits it; older replies and uncertain terminal outcomes may omit it
+as well. Its `kind` distinguishes:
+
+- `active`: incomplete path while the application owns the session. Wait and refresh; no recovery target.
+- `invalid`: ambiguous or inconsistent tool history. No target.
+- `noPoint`: missing results, but no complete prefix that can be continued. No target.
+- `rewind`: unambiguous gap with a resumable prefix. `targetHead` is the actual pointer; `visibleMessage` identifies
+  the earlier prompt or tool result and may precede hidden workspace records. `excludedCount` counts all later records.
+
+All variants identify `observedHead`. `noPoint` and `rewind` include `missing: [{messageId, callId, name}]` in
+transcript order, without arguments or results. A deferred `sessions.get` retains the observation. `EventSession`
+is not an ownership signal: refresh `sessions.state` for the selected head and discard mismatched observations.
+Resolve uncertain submissions separately before offering recovery.
+
+Only after the operator reviews and confirms a `rewind`, send `sessions.moveHead` once with `confirmRecovery: true`,
+`expectedHead: observedHead`, and `head: targetHead`. Under the same admission gate as submit/generate the server
+reloads the session and recomputes the permitted target, then uses storage CAS. Busy, Conflict or Rejected never
+retarget the request. An ordinary edit cannot bypass confirmation on broken history; a confirmed recovery cannot
+act as a general edit on healthy history. A lost acknowledgement requires a fresh read, never automatic replay.
+The server changes only the pointer and pauses: no historical outputs, tool calls, inference or prompt resubmission.
+External effects are not undone. A later Continue is a separate explicit request.
 
 ## Create a session at a message
 
@@ -385,7 +410,7 @@ watch, or persistence-format migration. Direct external-process writes are outsi
 | `sessions.get` | `{sessionId: SessionId}` | `SessionSnapshot` (may defer large history) |
 | `sessions.state` | `{sessionId: SessionId}` | `SessionState` (metadata/head only) |
 | `sessions.rename` | `{sessionId, expectedRevision, title: String or null}` | `SessionState` |
-| `sessions.moveHead` | `{sessionId, expectedHead: MessageId or null, head: MessageId}` | `SessionState` |
+| `sessions.moveHead` | `{sessionId, expectedHead: MessageId or null, head: MessageId, confirmRecovery?: Boolean}` | `SessionState` |
 | `sessions.create` | `{name: SessionId, head: MessageId}` | `SessionState` |
 | `messages.ancestors` | `{head, stopBefore?, maxMessages?, maxBytes?}` | `{messages, next?}` (bounded immutable page) |
 | `messages.list` | `{}` | `[MessageSnapshot]` (headers; legacy unpaged) |
@@ -442,8 +467,8 @@ Collections encode as arrays. Protocol-local codecs do not alter storage formats
   observations also use that canonical stored envelope rather than omitted or replaced caller metadata. No raw provider
   usage or opaque reasoning is included in accounting metadata.
   See the [usage plan](../docs/OPENAI_USAGE_IMPLEMENTATION_PLAN.md) for counter semantics and unsupported call paths.
-- `SessionSnapshot = {id: SessionId, agentIds: [AgentId], messages: [MessageSnapshot], meta?: SessionMetadata, info?: SessionInfo, historyHead?: MessageId, canContinue?: Boolean}`.
-- `SessionState = {id: SessionId, agentIds: [AgentId], messageCount: Long, head?: MessageId, meta?: SessionMetadata, info?: SessionInfo, canContinue?: Boolean}`. No transcript fields.
+- `SessionSnapshot = {id: SessionId, agentIds: [AgentId], messages: [MessageSnapshot], meta?: SessionMetadata, info?: SessionInfo, historyHead?: MessageId, canContinue?: Boolean, toolRecovery?: ToolRecovery}`.
+- `SessionState = {id: SessionId, agentIds: [AgentId], messageCount: Long, head?: MessageId, meta?: SessionMetadata, info?: SessionInfo, canContinue?: Boolean, toolRecovery?: ToolRecovery}`. No transcript fields.
 - `SessionMetadata = {createdAt?: Instant, updatedAt?: Instant, archivedAt?: Instant, revision: Long}`.
   Storage assigns these values. The durable revision and update time track info/archive changes only, independently
   of message-head changes and the process-local `EventSession.revision`. Legacy records may have no metadata or unknown dates.
@@ -749,8 +774,8 @@ own transcript delivery; connected REPL clients explicitly read bounded ancestry
 There is no runId,
 commandId, full-result ledger, cancel, tombstone, replay or exactly-once guarantee. The optional status-only recovery
 contract below does not enable command replay or durable idempotency. An accepted typed failure
-retains the prompt and earlier saved checkpoints and returns metadata and the last known head, not their messages. Missing accepted-session information is **Unknown**, never inferred
-NotAccepted. Defect/shutdown returns terminal Unknown with the best safely loadable metadata/head; absence is not rollback.
+retains the prompt and earlier saved checkpoints and returns metadata and the last known head, not their messages. An invalid-message rejection before prompt admission on a known broken tool path returns `notAccepted` with
+`tool_exchange` guidance. Missing accepted-session information alone is **Unknown**, never inferred NotAccepted. Defect/shutdown returns terminal Unknown with the best safely loadable metadata/head; absence is not rollback.
 NotAccepted means known not persisted, Accepted means known persisted. Returned heads are last confirmed knowledge,
 not a guarantee that an uncertain write cannot advance them.
 

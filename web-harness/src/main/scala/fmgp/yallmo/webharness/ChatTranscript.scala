@@ -16,9 +16,13 @@ private[webharness] object ChatTranscript {
   }
 
   /** Only the three intermediate roles collapse. A newer assistant message closes an active disclosure. */
-  def entries(messages: List[MessageSnapshot], compact: Boolean): List[Entry] = {
+  def entries(
+      messages: List[MessageSnapshot],
+      compact: Boolean,
+      keepVisible: Set[MessageId] = Set.empty
+  ): List[Entry] = {
     def intermediate(message: MessageSnapshot): Boolean =
-      Set("reasoning", "tool_call", "tool_result").contains(message.role)
+      !keepVisible(message.id) && Set("reasoning", "tool_call", "tool_result").contains(message.role)
 
     val latestAssistant = messages.lastIndexWhere(_.role == "assistant")
     @annotation.tailrec

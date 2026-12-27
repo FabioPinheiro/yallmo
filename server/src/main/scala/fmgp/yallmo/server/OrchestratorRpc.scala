@@ -326,14 +326,15 @@ private[server] final class OrchestratorRpc(
           case SessionsState.method =>
             decode[SessionsState.Params](params)
               .flatMap(request => domain(master.loadSession(request.sessionId)))
-              .flatMap(session => encode(SessionState.from(session)))
+              .flatMap(configured.sessionState)
+              .flatMap(encode(_))
           case SessionsGet.method =>
             for {
               request <- decode[SessionsGet.Params](params)
               session <- ZIO.logAnnotate("sessionId", request.sessionId.value)(
                 domain(master.loadSession(request.sessionId))
               )
-              snapshot = SessionSnapshot.from(session)
+              snapshot <- configured.sessionSnapshot(session)
               selected =
                 if RpcWire.size(JsonRpc.Success(Json.Str(""), snapshot).toJson) > RpcWire.MaxMessageBytes then
                   snapshot.copy(messages = Seq.empty, historyHead = session.messages.lastOption.map(_.id))
@@ -357,7 +358,7 @@ private[server] final class OrchestratorRpc(
               session <- domain(master.loadSession(request.sessionId))
               info = session.info.getOrElse(SessionInfo()).copy(title = title)
               updated <- domain(master.updateSessionInfo(request.sessionId, request.expectedRevision, Some(info)))
-              result <- encode(SessionState.from(updated))
+              result <- configured.sessionState(updated).flatMap(encode(_))
             } yield result
           case SessionsArchive.method =>
             for {
@@ -367,7 +368,7 @@ private[server] final class OrchestratorRpc(
               updated <- domain(
                 master.setSessionArchived(request.sessionId, request.expectedRevision, request.archived)
               )
-              result <- encode(SessionState.from(updated))
+              result <- configured.sessionState(updated).flatMap(encode(_))
             } yield result
           case SessionsCreate.method =>
             for {
@@ -389,17 +390,15 @@ private[server] final class OrchestratorRpc(
                 )
               )
               session <- domain(master.moveSessionHead(request.name, None, request.head))
-              result <- encode(SessionState.from(session))
+              result <- configured.sessionState(session).flatMap(encode(_))
             } yield result
           case SessionsMoveHead.method =>
             for {
               _ <- operator(state)
               _ <- ZIO.fail(JsonRpc.Error.InvalidParams).unless(params.fields.exists(_._1 == "expectedHead"))
               request <- decode[SessionsMoveHead.Params](params)
-              session <- configured.withHeadMove(request.sessionId)(
-                domain(master.moveSessionHead(request.sessionId, request.expectedHead, request.head))
-              )
-              result <- encode(SessionState.from(session))
+              session <- configured.moveSessionHead(request)
+              result <- configured.sessionState(session).flatMap(encode(_))
             } yield result
           case MessagesAncestors.method =>
             decode[MessagesAncestors.Params](params).flatMap(messageAncestors).flatMap(encode(_))

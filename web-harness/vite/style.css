@@ -409,6 +409,16 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
 .usage-footer dt { font-weight: 600; }
 .usage-footer dd { margin: 0; min-inline-size: 0; }
 .composer > p:empty { display: none; }
+.tool-missing, .tool-rewind { color: var(--warning-text); white-space: normal; }
+.tool-review { inline-size: min(36rem, calc(100% - 2rem)); max-block-size: 90%; padding: 1.2rem; background: var(--surface); color: var(--text); border: 1px solid var(--control-border); border-radius: 12px; box-shadow: 0 12px 48px var(--modal-shadow); overflow-wrap: anywhere; white-space: normal; font-size: .95rem; line-height: 1.45; }
+.tool-review:modal { overscroll-behavior: contain; }
+.tool-review::backdrop { background: var(--backdrop); overflow: hidden; overscroll-behavior: contain; }
+.tool-review h1 { margin: 0; font-size: 1.25rem; }
+.tool-review ol { max-block-size: 26vh; overflow-y: auto; padding: .5rem .75rem .5rem 2rem; background: var(--background); }
+.tool-review li + li { margin-block-start: .4rem; }
+.tool-review li strong { color: var(--accent); }
+.tool-review button, .tool-rewind { min-block-size: 36px; }
+.tool-review button:last-child { border-color: var(--warning-border); }
 .composer-input { display: flex; align-items: center; gap: .6rem; }
 .composer-send { display: grid; place-items: center; flex: none; min-inline-size: 36px; min-block-size: 36px; padding: 0; border-radius: 50%; font-size: 1.5rem; line-height: 1; color: var(--accent); }
 @media (any-pointer: coarse) {

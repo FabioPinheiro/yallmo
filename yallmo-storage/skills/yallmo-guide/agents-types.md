@@ -96,5 +96,5 @@ keeps bounded/redacted failure evidence.
 - For example, `agents.Echo.agentType: EchoAgent` selects the echo program, not a provider or profile.
 - Native adapters currently select protocol integrations; their names do not make a persona/profile a different program.
 - `ProviderFreeAgentProgram` adapts Echo text replies into final decisions and denies direct tool invocations.
-- `AgentRunner` owns tool execution and limits; orchestration owns conversation persistence.
+- `AgentRunner` owns tool execution and limits; orchestration owns conversation persistence. On managed batch failure the runner preserves acknowledged results, marks a possibly executed call `ToolOutcomeUndetermined` and unstarted calls `ToolSkipped`. This is best effort against the expected parent, not a rollback. Cancellation waits for worker cleanup before closing the journal. Nothing synthesizes historical results after a restart.
 - Successful `readSkill` calls warn when an exact main/section reference is already present in the current `RunContext`. Reads still return their contents normally. Only references are logged; failed reads do not emit duplicate-read warnings, and the runner retains no cross-context loaded-skill cache.

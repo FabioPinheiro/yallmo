@@ -256,10 +256,81 @@ final class ChatModelSuite extends FunSuite {
     h.close()
   }
 
+  test("historical recovery discards stale state reads and confirmations, including shared heads") {
+    val h = new Harness(generation = true, defaultAgentId = Some(assistant))
+    h.model.configure(h.info.copy(methods = h.methods ++ List(SessionsState.method, SessionsMoveHead.method)))
+    h.model.resume("broken")
+    h.baseline(List(first, tool))
+    val id = h.target
+    val point = ToolRecovery.Rewind(tool.id, first.id, first.id, Nil, 1)
+    val broken = SessionState(id, List(assistant), 2, Some(tool.id), toolRecovery = Some(point))
+    val earlier = h.request(SessionsState.method)
+    h.model.draft("retain")
+    h.model.send()
+    assert(!h.socket.sent.exists(_.method == TurnSubmit.method))
+    h.confirm(List(first, tool, output), 2L)
+    h.socket.reply(
+      h.request(SessionsState.method),
+      broken.copy(head = Some(output.id), messageCount = 3, toolRecovery = None)
+    )
+    h.socket.reply(earlier, broken)
+    h.flush()
+    assert(h.model.state.now().toolRecovery.isEmpty)
+    assert(h.model.state.now().canSend)
+    h.model.reload()
+    h.baseline(List(first, tool))
+    h.socket.reply(
+      h.request(SessionsState.method),
+      broken.copy(toolRecovery = Some(point.copy(observedHead = output.id)))
+    )
+    h.flush()
+    assertEquals(h.model.state.now().current.toolCheck, ToolCheck.Failed)
+    assert(!h.model.state.now().canSend)
+    h.model.reload()
+    h.baseline(List(first, tool))
+    h.socket.reply(h.request(SessionsState.method), broken)
+    h.flush()
+    assertEquals(h.model.state.now().rewind, Some(point))
+    assert(!h.model.state.now().canSend)
+    assert(!h.model.state.now().canGenerate)
+    h.model.resume("other")
+    h.baseline(List(first, tool))
+    h.socket.reply(h.request(SessionsState.method), broken.copy(id = h.target))
+    h.flush()
+    h.model.confirmRewind(id, point)
+    h.confirm(List(first, tool, output), 2L)
+    h.model.confirmRewind(h.target, point)
+    h.flush()
+    assert(!h.socket.sent.exists(_.method == SessionsMoveHead.method))
+    assertEquals(h.model.state.now().conversations(id.value).draft, "retain")
+    h.close()
+  }
+
+  test("a pending, uncertain or unreviewed submission cannot offer a historical rewind") {
+    val id = SessionId.unsafe("broken")
+    val point = ToolRecovery.Rewind(tool.id, first.id, first.id, Nil, 1)
+    val snapshot = SessionSnapshot(id, List(assistant), List(first, tool), toolRecovery = Some(point))
+    val conversation = ChatConversation(Some(snapshot), creating = false, feedReady = true)
+    val state =
+      ChatState(active = id.value, conversations = Map(id.value -> conversation), enabled = true, rewindEnabled = true)
+    assertEquals(state.rewind, Some(point))
+    val request = TurnGenerate.Params(id, TurnGenerate.Mode.Continue, tool.id, assistant, assistant, None)
+    val pending = ChatPendingTurn(id.value, request, "server", recovering = true)
+    assertEquals(state.copy(pending = Some(pending)).rewind, None)
+    for blocked <- List(
+        conversation.copy(reviewRequired = true),
+        conversation.copy(serverPending = List(output)),
+        conversation.copy(publicationPending = true),
+        conversation.copy(loading = true)
+      )
+    do assertEquals(state.copy(conversations = Map(id.value -> blocked)).rewind, None)
+  }
+
   test("conversation state retains message-owned usage from wire baselines and live pending through reload") {
     val h = new Harness
     val fixture = MessageUsageFixtures
-    val expected = fixture.history.copy(agentIds = List(assistant))
+    // This server advertises no sessions.state; a live feed alone cannot identify tool recovery.
+    val expected = fixture.history.copy(agentIds = List(assistant), toolRecovery = None)
     h.model.resume(fixture.session.id.value)
     h.baseline(fixture.headers.take(1))
     h.event(EventChange.Pending("native", fixture.headers.drop(1)))

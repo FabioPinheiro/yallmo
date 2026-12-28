@@ -17,7 +17,8 @@ import fmgp.yallmo.orchestration.config.{
   ProviderId,
   ConfiguredAgentSettings,
   HasAgentCapabilities,
-  StreamingTranscriberConfig
+  StreamingTranscriberConfig,
+  TtsAgentConfig
 }
 import fmgp.yallmo.provider.SandboxProviderHttpClient
 import fmgp.yallmo.provider.oai.{OAIAgent, OAILlmProvider}
@@ -257,7 +258,7 @@ final class AgentCatalog[-R] private (
               filesystem = entry._2
               base = functionsFor(filesystem)
               settings <-
-                if definition.agentType == "EchoAgent" then ZIO.none
+                if Set("EchoAgent", TtsAgentConfig.AgentType).contains(definition.agentType) then ZIO.none
                 else
                   ZIO
                     .fromEither(
@@ -395,6 +396,19 @@ final class AgentCatalog[-R] private (
       executor: ScalaExecutor
   ): IO[YallmoError, Agent[Any]] =
     definition.agentType match {
+      case TtsAgentConfig.AgentType =>
+        for {
+          settings <- ZIO.fromEither(TtsAgentConfig.decode(definition))
+          providerId <- definition.providerIds.toList match {
+            case id :: Nil => ZIO.succeed(id)
+            case _         => ZIO.fail(YallmoError.InvalidConfig("TtsAgent requires exactly one LocalTts provider"))
+          }
+          selection <- configuration.resolveTts(Config.Tts(providerId, settings.voice))
+          client <- ZIO.fromOption(httpClient).orElseFail(YallmoError.InvalidConfig("TtsAgent requires an HTTP client"))
+          service <- ZIO
+            .fromEither(fmgp.yallmo.tts.TtsService.make(client, selection))
+            .mapError(_ => YallmoError.InvalidConfig("Invalid TtsAgent provider"))
+        } yield new TtsAgent(id, service.synthesize)
       case StreamingTranscriberConfig.AgentType =>
         for {
           settings <- ZIO.fromEither(StreamingTranscriberConfig.decode(definition))
@@ -439,7 +453,7 @@ final class AgentCatalog[-R] private (
       case name        =>
         ZIO.fail(
           YallmoError.InvalidConfig(
-            s"Unsupported agentType ($name); expected OAIAgent, ChatGPTAgent, EchoAgent or StreamingTranscriberAgent"
+            s"Unsupported agentType ($name); expected OAIAgent, ChatGPTAgent, EchoAgent, TtsAgent or StreamingTranscriberAgent"
           )
         )
     }

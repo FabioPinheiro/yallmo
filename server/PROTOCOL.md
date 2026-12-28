@@ -51,7 +51,7 @@ one another, and turn/rename replies return metadata instead of transcripts. Reb
 `OrchestratorWSClient.connect` initializes once before returning; `capabilities` reads that cached result without another request.
 
 Viewer methods: `initialize`, `sessions.list`, `sessions.state`, `sessions.get`, `messages.list`, `messages.ancestors`, `agents.list`, `tools.list`, `skills.list`, `skills.read`, `agents.skills`, `skills.availability`, `blobs.list`, `blobs.read`, `events.subscribe`, `events.subscriptions`, `events.unsubscribe`.
-Operator additionally advertises `turn.submit`, `turn.generate`, the read-only `turn.recover`, `sessions.rename`, `sessions.moveHead`, `sessions.create`, `branches.submit`, `agents.invoke`, `blobs.upload` and the read-only `diagnostics.request`, plus `providers.list`, `providers.login.start`, `providers.login.complete` and
+Operator additionally advertises `turn.submit`, `turn.generate`, the read-only `turn.recover`, `sessions.rename`, `sessions.moveHead`, `sessions.create`, `branches.submit`, `agents.invoke`, the ephemeral `speech.synthesize`, `blobs.upload` and the read-only `diagnostics.request`, plus `providers.list`, `providers.login.start`, `providers.login.complete` and
 `providers.login.cancel`. The implemented notification is `events.update` (only after subscribing).
 The server requires a configured backend; standalone startup requires `--config`. There is no viewer-only server mode.
 
@@ -425,6 +425,7 @@ watch, or persistence-format migration. Direct external-process writes are outsi
 | `agents.skills` | `{agentId: AgentId}` | `{skills: SkillSummary[], modelDiscoveryAvailable: Boolean}` |
 | `skills.availability` | `{name: String}` | `{agents: SkillAgentAvailability[]}` |
 | `agents.invoke` | `{agentId: AgentId, input: Message, actingAgentId: AgentId}`; no session controls | `Message` (recipient's response payload) |
+| `speech.synthesize` | `{voiceId: String, text: String}`; operator-only, bounded plain text | `{wavBase64: String}`; complete bounded WAV, no persistence |
 | `blobs.list` | `{}` | `[BlobId]` |
 | `blobs.read` | `{blobId: BlobId, offset: Long, maxBytes: Int = 65536}` | `{blobId: BlobId, offset: Long, dataBase64: String, totalBytes: Long, eof: Boolean}` |
 | `blobs.upload` | Discriminated command (below), no session ID | Discriminated result (below) |
@@ -632,6 +633,24 @@ BlobId if old commands may still arrive; internal timers and captured dependency
 Await each Append response and use `nextOffset` for the next command; do not pipeline unordered chunks. Lost Complete responses may leave a fully stored blob; query ordinary
 reads/listing rather than assuming a safe retry. Browser dictation uses these commands as described in
 [web-harness](../web-harness/README.md#dictation).
+
+## Local speech (optional)
+
+The operator's `initialize` result includes `speech: [{voiceId, model, voice}, …]` in ordered `tts` configuration order. Viewers receive an empty list and cannot synthesize. Keys are opaque and configuration-scoped; refresh on reconnect and invalidate stale choices without silently selecting another engine. No provider endpoint or credentials are advertised. Clients using the retired `agentId` discovery field must update with the server.
+
+`speech.synthesize` params are exactly `{voiceId: String, text: String}`; result is `{wavBase64: String}` containing one complete validated mono 16-bit PCM WAV. The caller supplies one nonblank valid Unicode plain-text segment (at most 500 code points and within the provider's 8192-byte encoded body limit). Prepare Markdown and segment long selections on the client. No actor, message ID, parent, session lookup, cache, synthetic agent, upload or blob download is involved. Nothing is persisted. Ordinary request IDs provide correlation.
+
+At most two stateless syntheses run concurrently, each with a two-minute timeout. Errors are sanitized. A decoded WAV larger than 512 KiB returns typed error `-32020` before frame writing. A client may halve only that unplayed segment, with finite retries down to one complete code point. Never truncate, replay already-played text, persist a fallback or raise the unchanged 1 MiB WebSocket limit. If the combined batch exceeds the wire limit, oversized members receive errors instead of truncated results. Text/audio are redacted in traces and excluded from provider diagnostic captures. Stop/voice/chat/recording changes discard late replies and release transient buffers and object URLs.
+
+For **intentionally saved audio**, configure `narrator: {agentType: TtsAgent, providerId: tts-kokoro, config: {voice: af_heart}}` under `agents`, then use ordinary authorized `agents.invoke` with a literal `User(text)`. This path works with `tts: []`; Read works with no TTS agent. Singular `providerId` and existing plural `providerIds` are alternatives, not combinable. Exactly one LocalTts provider and a nonblank voice are required. The whole bounded input (500 code points/8192 encoded request bytes) reaches synthesis once. The normal accepted input and child `AudioAttachment(blobId, Wav)` are persisted, with the configured agent as response author; the complete WAV is stored before publication and downloadable using `blobs.read`. The existing global `AudioAttachment` User role is unchanged. Direct-invocation failures may retain accepted input but never publish bogus audio or change a session head.
+
+The configured narrator also supports ordinary `turn.submit` session turns. It synthesizes only the final User/Assistant text message, ignoring earlier history without deleting it. A non-text final message is rejected instead of falling back to older text. The same synthesis bounds apply. Generated WAV blobs are stored before referencing output is accepted/published, and the turn ends with the narrator's `AudioAttachment` without an empty Assistant message (`result.text` is empty). On failure, the accepted prompt may remain as the session head, but no bogus audio is published.
+
+### Legacy speech stores
+
+Stores used by the experimental `LocalSpeech-N` agents may contain `SpeechRequest` or `SpeechClip` records. Even detached records can prevent startup because `StorageStore.load` verifies every entry in `objects.jsonl`. There is no automatic migration.
+
+Stop all writers, back up the store and review references with the store owner. Only detached legacy requests (including failed requests), their clips and exclusively owned WAV blobs are candidates for removal. Abort if retained references exist. Preserve unrelated messages, IDs, sessions, ordinary audio attachments and shared blobs. Do not delete the blobs directory or restart old playback clients. Verify the migrated copy opens with the new build before resuming writes.
 
 ## Independent agent invocation
 

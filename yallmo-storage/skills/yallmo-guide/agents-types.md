@@ -2,6 +2,7 @@
 
 ## Overview
 
+- **TtsAgent** — Speech-output agent reading only the last text message in a session turn, or literal User text in direct invocation, and persisting a WAV AudioAttachment.
 - **EchoAgent** — Returns the latest user text unchanged after a fixed `ECHO: ` prefix.
 - **StreamingTranscriberAgent** — Converts live audio into transcription events using a streaming-audio provider.
 - **OAIAgent** — Executes native model turns through an OpenAI-compatible provider, including supported audio inputs.
@@ -10,6 +11,16 @@
 - **NativeFunctionAgent** — Adapts native text/function-call responses into runner decisions; an orchestration component, not a YAML agent type.
 - **LlmDecisionAgent** — Uses a decision codec to turn an LLM text response into a runner decision; not a YAML agent type.
 - **SystemOneDecisionAgent** — Evaluates typed, closed-schema questions for host policy; a draft decision component, not a YAML agent type.
+
+## TtsAgent
+
+- Implemented in `core/jvm/src/main/scala/fmgp/yallmo/orchestration/TtsAgent.scala`.
+- Requires exactly one `LocalTts` provider and a nonblank `config.voice`; YAML accepts singular `providerId` or plural `providerIds`, never both.
+- Ordinary session turns (including `turn.submit`) synthesize only the final `User` or `Assistant` text. Earlier history is ignored for synthesis, not deleted. Missing/non-text final input is rejected without falling back to older text. Direct authorized `agents.invoke` still accepts only literal `MessagePayload.User(text)`.
+- The whole bounded input (500 code points/8192 encoded request bytes) reaches shared `TtsService.synthesize`; no JSON-in-text, pagination or silent first-sentence truncation.
+- Generated blobs travel through `AgentTurnResponse`/`AgentTurn`; the runner validates unique output references and orchestration stores WAVs through `ManagedHistory.appendGeneratedAt` before publishing referencing messages. Audio-only turns finish without an empty Assistant message; the legacy text result is empty.
+- Orchestration persists the accepted input, then the validated complete WAV before publishing the child `AudioAttachment`; response author is the configured agent. Download through `blobs.read`. Failures may retain accepted input but never publish bogus audio. Direct invocation leaves session heads unchanged; failed session turns may retain the accepted prompt as their head.
+- Not an LLM or audio-input agent. Does not execute tools. Agent selection is independent of the ordered top-level `tts` list used for ephemeral manual Read (`speech.synthesize`); either path works without the other being configured.
 
 ## EchoAgent
 
@@ -92,7 +103,7 @@ keeps bounded/redacted failure evidence.
 
 ## Configuration and shared execution
 
-- `AgentCatalog` recognizes the first four overview entries as `agentType` values; map keys name agent instances.
+- `AgentCatalog` recognizes TtsAgent, EchoAgent, StreamingTranscriberAgent, OAIAgent and ChatGPTAgent as `agentType` values; map keys name agent instances.
 - For example, `agents.Echo.agentType: EchoAgent` selects the echo program, not a provider or profile.
 - Native adapters currently select protocol integrations; their names do not make a persona/profile a different program.
 - `ProviderFreeAgentProgram` adapts Echo text replies into final decisions and denies direct tool invocations.

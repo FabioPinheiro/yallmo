@@ -1,8 +1,8 @@
 # Local Piper and Kokoro speech for Yallmo
 
 Both CPU services implement the [shared HTTP API](openapi.yaml). Neither starts
-dictation nor requires the Yallmo server. [Yallmo playback integration](../../docs/tts/PIPER_KOKORO_PLAN.md)
-is next, with Buddy proposed as the first client.
+dictation nor requires the Yallmo server. [Web Harness playback](../../web-harness/README-WEB-HARNESS.md#read-messages-aloud)
+uses these services through Yallmo. [Standalone Buddy playback](../../docs/tts/REMAINING_PLAN.md#standalone-yallmo-buddy) is planned.
 
 ## Start and listen
 

@@ -121,6 +121,14 @@ not proof that a particular configured endpoint/model accepts it.
 
 ## Persistence and attachment ingestion
 
+Generated output uses a separate blob-before-message path. `AgentTurnResponse.blobs` flows through `AgentTurn.blobs`;
+`messagesWithCalls` rejects duplicate or unreferenced generated blobs. The runner calls the orchestrator-owned
+`ManagedHistory.appendGeneratedAt`, which stores blobs before accepting/publishing their referencing output. Histories
+without blob storage fail closed. Failure/cancellation may leave orphan blobs, but cannot publish dangling generated
+attachments. `TtsAgent` uses this path for ordinary session turns: it speaks only the last User/Assistant text, ignores
+earlier history without deleting it, and ends with an `AudioAttachment`, not an empty Assistant. Direct invocation
+continues to accept only literal User text through its `InvocationOutput` blob envelope.
+
 `Orchestrator` exposes ordinary message `append`, `readBlob`, and `appendWithBlobBytes` / `appendWithBlobStream` /
 `appendWithBlobWriter`. The message must contain exactly one blob ID for these ingestion methods. The caller allocates
 that ID before storage. Orchestrator appends the immutable message reference first, buffers produced bytes in memory,

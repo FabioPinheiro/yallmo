@@ -214,6 +214,22 @@ final class OrchestratorWSClientSuite extends FunSuite {
     }
   }
 
+  test("speech synthesis can outlast the ordinary read deadline") {
+    val h = new Harness(timeout = 30)
+    for {
+      _ <- h.initialize()
+      speech = h.client.synthesizeSpeech(SpeechSynthesize.Params("voice", "Hello"))
+      request <- h.awaitRequest(SpeechSynthesize.method)
+      _ <- h.client.sessions().failed
+      _ = assert(!speech.isCompleted)
+      _ = h.reply(request, SpeechSynthesize.Result("AAE="))
+      bytes <- speech
+    } yield {
+      assertEquals(bytes.toList, List[Byte](0, 1))
+      h.client.close()
+    }
+  }
+
   test("remote errors become display errors; malformed envelopes close and fail pending queries") {
     val h = new Harness()
     for {

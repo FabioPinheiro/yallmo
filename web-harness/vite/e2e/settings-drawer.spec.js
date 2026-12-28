@@ -12,7 +12,7 @@ test('desktop settings is always visible beside the page without modality or dis
   await expect(page.locator('#open-settings')).toBeHidden();
   await expect(page.locator('.settings-close')).toBeHidden();
   await expect(settingsPanel(page).getByRole('heading', { level: 2 })).toHaveText([
-    'New conversation', 'Controls & settings', 'Agent', 'Live dictation', 'Account test',
+    'New conversation', 'Controls & settings', 'Agent', 'Read aloud', 'Live dictation', 'Account test',
   ]);
   const box = await settingsPanel(page).boundingBox();
   const main = await page.locator('.main-column').boundingBox();
@@ -35,6 +35,8 @@ test('mobile settings starts closed and opens as a dismissible modal drawer', as
   await expect(settingsPanel(page)).toBeHidden();
   await openSettings(page);
   await expect(settingsPanel(page)).toHaveAttribute('popover', 'auto');
+  await expect(settingsPanel(page).locator('.read-aloud #auto-read')).toBeVisible();
+  await expect(settingsPanel(page).locator('.read-aloud + .live-voice-controls')).toHaveCount(1);
   await expect(settingsPanel(page)).toHaveAttribute('role', 'dialog');
   await expect(settingsPanel(page)).toHaveAttribute('aria-modal', 'true');
   await expect(page.locator('.main-column')).toHaveAttribute('inert');

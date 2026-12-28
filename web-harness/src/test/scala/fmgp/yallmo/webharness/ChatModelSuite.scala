@@ -413,6 +413,17 @@ final class ChatModelSuite extends FunSuite {
     h.close()
   }
 
+  test("an auto-read control matches only the same saved assistant reply in its own conversation") {
+    val row = reply.copy(content = Some("done"))
+    val event = CompletedChatReply("chat", "done", Some(row.id))
+    assert(event.matches("chat", row))
+    assert(!event.matches("other", row))
+    assert(!event.matches("chat", row.copy(id = first.id)))
+    assert(!event.matches("chat", row.copy(role = "reasoning")))
+    assert(!event.matches("chat", row.copy(content = Some("different"))))
+    assert(!event.copy(head = None).matches("chat", row))
+  }
+
   test("completed replies come only from successful local turns, not history, pending messages or the last record") {
     val h = new Harness
     h.model.resume(h.target.value)
@@ -424,7 +435,7 @@ final class ChatModelSuite extends FunSuite {
     h.confirm(List(first, tool, output, reply, reasoning), 2)
     assert(h.replies.isEmpty)
     h.finish(turn, List(first, tool, output, reply, reasoning))
-    assertEquals(h.replies.toList, List(CompletedChatReply(h.target.value, "done")))
+    assertEquals(h.replies.toList, List(CompletedChatReply(h.target.value, "done", Some(reasoning.id))))
     h.model.reload()
     h.baseline(List(first, tool, output, reply, reasoning), 2)
     assertEquals(h.replies.size, 1)
@@ -1144,7 +1155,7 @@ final class ChatModelSuite extends FunSuite {
     assertEquals(h.ids, List(first.id, tool.id, output.id, reply.id))
     assertEquals(h.model.state.now().current.draft, "unrelated draft")
     assertEquals(h.model.state.now().generationActions.keySet, Set(reply.id))
-    assertEquals(h.replies.toList, List(CompletedChatReply(session.id.value, "done")))
+    assertEquals(h.replies.toList, List(CompletedChatReply(session.id.value, "done", Some(reply.id))))
     h.close()
   }
 

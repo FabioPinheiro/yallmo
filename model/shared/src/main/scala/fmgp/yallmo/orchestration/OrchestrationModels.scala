@@ -45,12 +45,13 @@ final case class AgentResult(
   * Native output order and provider identifiers are retained: text, reasoning and calls may interleave. Calls already
   * present in output must match the decision exactly; decision-only agents instead let the runner materialize their
   * calls after output. Inference belongs to the first generated message, once. No empty assistant is needed for
-  * call-only output.
+  * call-only output. Generated blobs are validated and saved before any referencing output is published.
   */
 final case class AgentTurn(
     output: Seq[MessagePayload],
     decision: AgentDecision,
-    inference: Option[InferenceMetadata] = None
+    inference: Option[InferenceMetadata] = None,
+    blobs: Chunk[Blob] = Chunk.empty
 ) {
 
   /** Compatibility view for text-only callers, never used to reconstruct the transcript. */
@@ -68,7 +69,9 @@ final case class AgentTurn(
         native.id == prepared.id && native.name == prepared.name && native.argumentsJson == prepared.argumentsJson &&
         (native.workspace == WorkspaceContext.Here || native.workspace == prepared.workspace)
       }
-    if output.exists {
+    if blobs.map(_.id).distinct.size != blobs.size || !blobs.forall(blob => output.exists(_.blobIds.contains(blob.id)))
+    then Left(YallmoError.InvalidAgentDecision("Unreferenced or duplicate generated blobs"))
+    else if output.exists {
         case _: MessagePayload.Workspace | _: MessagePayload.Directive | _: MessagePayload.ToolOutput => true
         case _                                                                                        => false
       }

@@ -22,9 +22,9 @@ import scala.scalajs.js
   * | New conversation       |   Saved message/tool cards         |----------------------------------|
   * |                        |   Server-observed pending messages | Controls & settings              |
   * | Conversations  Reload  |                                    | Agent picker                     |
-  * | Show archived          |                                    | Live dictation / language        |
-  * | Scrollable session list|------------------------------------| Preview (active/text/error only) |
-  * |                        | Recovery notice (when needed)      | Auto-read / Compact view         |
+  * | Show archived          |                                    | Read aloud / Auto-read / Stop    |
+  * | Scrollable session list|------------------------------------| Live dictation / language        |
+  * |                        | Recovery notice (when needed)      | Preview / Compact view           |
   * |                        | Editable message composer          | Status / Reconnect               |
   * |                        | Agent warning / usage              | Rebuild & restart (if available) |
   * |                        | Send icon beside textarea          | DEBUG / Commands                 |
@@ -399,6 +399,7 @@ private[webharness] object ChatView {
         speech,
         pendingIds.map(_.contains(initial.id)),
         Some(getMessage),
+        conversation = state.map(_.active).distinct,
         beforeRead = Seq(
           recovery.controls(initial),
           child <-- actions.map(_.get(initial.id)).distinct.map {
@@ -437,7 +438,7 @@ private[webharness] object ChatView {
       model.completedReplies.events --> { reply =>
         if model.state.now().active == reply.conversation && model.state.now().enabled &&
           dom.document.visibilityState != "hidden"
-        then speech.readReply(reply.text)
+        then speech.readReply(reply)
       },
       model.voiceInsertions.events --> { insertion =>
         composer.foreach { element =>

@@ -11,8 +11,8 @@ import zio.json.*
   *
   * @param browserAudioPort
   *   browser microphone/TTS HTTP port (1–65535); missing fields in older files default to 5180
-  * @param defaultTts
-  *   optional speech provider and voice selection; absence never selects a provider implicitly
+  * @param tts
+  *   local voices in display order. The first is the backend default; the browser starts with its own voice.
   */
 final case class Config(
     agents: Map[AgentId, AgentConfig] = Map.empty,
@@ -21,14 +21,14 @@ final case class Config(
     users: Map[UserId, User] = Map.empty,
     skillSearch: Config.SkillSearchSettings = Config.SkillSearchSettings(),
     remotes: Map[MachineId, RemoteTargetConfig] = Map.empty,
-    defaultTts: Option[Config.DefaultTts] = None,
+    tts: List[Config.Tts] = Nil,
 )
 
 object Config {
 
   /** Voice IDs are scoped to the selected speech provider. */
   @jsonNoExtraFields
-  final case class DefaultTts(providerId: ProviderId, voice: String) derives JsonCodec
+  final case class Tts(providerId: ProviderId, voice: String) derives JsonCodec
 
   /** Explicitly provision matching pinned model/vocabulary files. Strings remain portable configuration data. Resident
     * indexes are an application-local bounded LRU; eviction retires the index (GC reclaims its vectors).

@@ -58,6 +58,435 @@ final class AgentsInvokeSuite extends FunSuite {
   private def answer =
     Response.text("""{"choices":[{"message":{"role":"assistant","content":"answer"},"finish_reason":"stop"}]}""")
 
+  private val wav = Chunk.fromArray(
+    java.util.Base64.getDecoder.decode("UklGRiYAAABXQVZFZm10IBAAAAABAAEAIi4AAERcAAACABAAZGF0YQIAAAAAAA==")
+  )
+  private val speechProvider = ProviderId.unsafe("speech")
+  private val speechConfig = config.copy(
+    providers = config.providers.updated(speechProvider, ProviderConfig.LocalTts("http://fake.invalid/v1", "kokoro")),
+    tts = List(Config.Tts(speechProvider, "af_heart"))
+  )
+
+  test("stateless Read accepts unsaved literal text, denies viewers and never changes storage") {
+    run(ZIO.scoped {
+      for {
+        calls <- Ref.make(Vector.empty[String])
+        fixture <- make(
+          request =>
+            request.body.asString
+              .flatMap(body => calls.update(_ :+ body))
+              .as(Response(body = Body.fromChunk(wav)).addHeader("Content-Type", "audio/wav")),
+          configuration = speechConfig
+        )
+        info <- initialize(fixture.rpc, fixture.connection, Some(human))
+        options = decode[JsonRpc.Success[Initialize.Result]](info).result
+        voice = options.speech.head.voiceId
+        session <- seed(fixture.backend, human, None)
+        _ <- fixture.live.append(session.id, human, Seq(Message.User("Unrelated saved text")))
+        savedHead <- fixture.live.loadSession(session.id)
+        before <- fixture.live.listMessages.zip(fixture.live.listBlobIds).zip(fixture.live.listSessions)
+        viewer <- fixture.rpc.openConnection
+        view <- initialize(fixture.rpc, viewer, None)
+        denied <- call(fixture.rpc, viewer, SpeechSynthesize.method, SpeechSynthesize.Params(voice, "private"))
+        _ <- fixture.rpc.disconnect(viewer)
+        invalid <- ZIO.foreach(
+          List(
+            SpeechSynthesize.Params("stale", "hello"),
+            SpeechSynthesize.Params(voice, " "),
+            SpeechSynthesize.Params(voice, "x" * 501),
+            SpeechSynthesize.Params(voice, "\uD800")
+          )
+        )(params => call(fixture.rpc, fixture.connection, SpeechSynthesize.method, params))
+        replies <- ZIO.foreach(1 to 3)(_ =>
+          call(
+            fixture.rpc,
+            fixture.connection,
+            SpeechSynthesize.method,
+            SpeechSynthesize.Params(voice, "Never saved. A second sentence.")
+          )
+        )
+        sent <- calls.get
+        after <- fixture.live.listMessages.zip(fixture.live.listBlobIds).zip(fixture.live.listSessions)
+        agents <- fixture.live.listAgentIds
+        afterHead <- fixture.live.loadSession(session.id)
+      } yield {
+        assertEquals(before, after)
+        assertEquals(savedHead, afterHead)
+        assert(!info.contains("fake.invalid"))
+        assert(options.methods.contains(SpeechSynthesize.method))
+        assertEquals(decode[JsonRpc.Success[Initialize.Result]](view).result.speech, Nil)
+        assertEquals(decode[JsonRpc.Failure](denied).error.code, ErrorCode.Forbidden)
+        invalid.foreach(raw => assertEquals(decode[JsonRpc.Failure](raw).error.code, ErrorCode.Rejected))
+        assertEquals(sent.map(s => ujson.read(s)("input").str), Vector.fill(3)("Never saved. A second sentence."))
+        replies.foreach(raw =>
+          assertEquals(
+            java.util.Base64.getDecoder
+              .decode(decode[JsonRpc.Success[SpeechSynthesize.Result]](raw).result.wavBase64)
+              .toSeq,
+            wav.toSeq
+          )
+        )
+        assert(!agents.exists(id => AgentId.value(id).startsWith("LocalSpeech")))
+      }
+    })
+  }
+
+  test("oversized WAV is a small retryable error; provider failures are sanitized; connection remains usable") {
+    val bytes = wav.toArray
+    val large = java.util.Arrays.copyOf(bytes, SpeechSynthesize.MaxWavBytes + 100)
+    val header = java.nio.ByteBuffer.wrap(large).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    header.putInt(4, large.length - 8)
+    header.putInt(40, large.length - 44)
+    run(ZIO.scoped {
+      for {
+        calls <- Ref.make(0)
+        fixture <- make(
+          _ =>
+            calls.getAndUpdate(_ + 1).map {
+              case 0 => Response(body = Body.fromChunk(Chunk.fromArray(large))).addHeader("Content-Type", "audio/wav")
+              case 1 => Response.text("private provider body").status(Status.InternalServerError)
+              case _ => Response(body = Body.fromChunk(wav)).addHeader("Content-Type", "audio/wav")
+            },
+          configuration = speechConfig
+        )
+        info <- initialize(fixture.rpc, fixture.connection, Some(human))
+        voice = decode[JsonRpc.Success[Initialize.Result]](info).result.speech.head.voiceId
+        replies <- ZIO.foreach(1 to 3)(_ =>
+          call(fixture.rpc, fixture.connection, SpeechSynthesize.method, SpeechSynthesize.Params(voice, "hello"))
+        )
+        messages <- fixture.live.listMessages
+        blobs <- fixture.live.listBlobIds
+      } yield {
+        assertEquals(decode[JsonRpc.Failure](replies.head).error.code, SpeechSynthesize.AudioTooLarge)
+        assert(replies.head.length < 512)
+        assert(!replies(1).contains("private provider body"))
+        assertEquals(
+          decode[JsonRpc.Success[SpeechSynthesize.Result]](replies(2)).result.wavBase64,
+          java.util.Base64.getEncoder.encodeToString(wav.toArray)
+        )
+        assertEquals(messages, Chunk.empty)
+        assertEquals(blobs, Chunk.empty)
+      }
+    })
+  }
+
+  test("maximum inline WAV and batched synthesis stay within the unchanged full-envelope wire cap") {
+    val bytes = java.util.Arrays.copyOf(wav.toArray, SpeechSynthesize.MaxWavBytes)
+    val header = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+    header.putInt(4, bytes.length - 8)
+    header.putInt(40, bytes.length - 44)
+    run(ZIO.scoped {
+      for {
+        fixture <- make(
+          _ =>
+            ZIO.succeed(
+              Response(body = Body.fromChunk(Chunk.fromArray(bytes)))
+                .addHeader("Content-Type", "audio/wav")
+            ),
+          configuration = speechConfig
+        )
+        info <- initialize(fixture.rpc, fixture.connection, Some(human))
+        voice = decode[JsonRpc.Success[Initialize.Result]](info).result.speech.head.voiceId
+        request = JsonRpc.Request(
+          Json.Str(0.toChar.toString * 128),
+          SpeechSynthesize.method,
+          SpeechSynthesize.Params(voice, "whole text")
+        )
+        single <- fixture.rpc.handle(request.toJson, fixture.connection).someOrFailException
+        small = JsonRpc.Request(Json.Str("list"), MessagesList.method, Empty())
+        mixed <- fixture.rpc.handle(s"[${request.toJson},${small.toJson}]", fixture.connection).someOrFailException
+        batch <- fixture.rpc.handle(s"[${request.toJson},${request.toJson}]", fixture.connection).someOrFailException
+        next <- call(
+          fixture.rpc,
+          fixture.connection,
+          SpeechSynthesize.method,
+          SpeechSynthesize.Params(voice, "still usable")
+        )
+      } yield {
+        assert(single.getBytes(java.nio.charset.StandardCharsets.UTF_8).length < 1024 * 1024)
+        assertEquals(
+          java.util.Base64.getDecoder
+            .decode(decode[JsonRpc.Success[SpeechSynthesize.Result]](single).result.wavBase64)
+            .toSeq,
+          bytes.toSeq
+        )
+        assert(mixed.startsWith(s"[$single,"), "A batch that fits must preserve the full audio response")
+        assert(batch.getBytes(java.nio.charset.StandardCharsets.UTF_8).length < 1024 * 1024)
+        assertEquals(
+          decode[Chunk[JsonRpc.Failure]](batch).map(_.error.code),
+          Chunk.fill(2)(SpeechSynthesize.AudioTooLarge)
+        )
+        assertEquals(
+          decode[JsonRpc.Success[SpeechSynthesize.Result]](next).result,
+          decode[JsonRpc.Success[SpeechSynthesize.Result]](single).result
+        )
+      }
+    })
+  }
+
+  test("Read concurrency is bounded and cancellation releases capacity without persisting artifacts") {
+    run(ZIO.scoped {
+      for {
+        entered <- Ref.make(0)
+        release <- Promise.make[Nothing, Unit]
+        fixture <- make(
+          _ =>
+            entered.update(_ + 1) *> release.await.as(
+              Response(body = Body.fromChunk(wav)).addHeader("Content-Type", "audio/wav")
+            ),
+          configuration = speechConfig
+        )
+        info <- initialize(fixture.rpc, fixture.connection, Some(human))
+        voice = decode[JsonRpc.Success[Initialize.Result]](info).result.speech.head.voiceId
+        request = call(
+          fixture.rpc,
+          fixture.connection,
+          SpeechSynthesize.method,
+          SpeechSynthesize.Params(voice, "temporary")
+        )
+        first <- request.fork
+        _ <- entered.get.repeatUntil(_ == 1)
+        second <- request.fork
+        _ <- entered.get.repeatUntil(_ == 2)
+        busy <- request
+        _ <- first.interrupt
+        replacement <- request.fork
+        _ <- entered.get.repeatUntil(_ == 3)
+        _ <- release.succeed(())
+        completed <- second.join.zip(replacement.join)
+        messages <- fixture.live.listMessages
+        blobs <- fixture.live.listBlobIds
+      } yield {
+        assertEquals(decode[JsonRpc.Failure](busy).error.code, ErrorCode.Busy)
+        assertEquals(
+          decode[JsonRpc.Success[SpeechSynthesize.Result]](completed._1).result,
+          decode[JsonRpc.Success[SpeechSynthesize.Result]](completed._2).result
+        )
+        assertEquals(messages, Chunk.empty)
+        assertEquals(blobs, Chunk.empty)
+      }
+    })
+  }
+
+  test("configured TtsAgent persists full User and child AudioAttachment with no Read configuration") {
+    val narrator = AgentId("narrator")
+    val agentDefinition = decode[AgentConfig](
+      """{"agentType":"TtsAgent","providerId":"speech","config":{"voice":"af_heart"},"capabilities":{"functions":[]}}"""
+    )
+    val settings = speechConfig.copy(agents = Map(narrator -> agentDefinition), tts = Nil)
+    run(ZIO.scoped {
+      for {
+        root <- temporaryRoot
+        calls <- Ref.make(Vector.empty[String])
+        fixture <- make(
+          request =>
+            request.body.asString
+              .flatMap(body => calls.update(_ :+ body))
+              .as(Response(body = Body.fromChunk(wav)).addHeader("Content-Type", "audio/wav")),
+          Some(root),
+          settings
+        )
+        message = Message(input.data.copy(payload = Message.User("Hello. A second sentence.")))
+        raw <- invoke(fixture, message, narrator)
+        response = decode[JsonRpc.Success[Message]](raw).result
+        audio = response.payload.asInstanceOf[MessagePayload.AudioAttachment]
+        downloaded <- call(fixture.rpc, fixture.connection, BlobsRead.method, BlobsRead.Params(audio.blobId, 0, 100))
+        rejected <- invoke(fixture, Message(input.data.copy(payload = Message.Assistant("not User"))), narrator)
+        oversized <- invoke(fixture, Message(input.data.copy(payload = Message.User("x" * 501))), narrator)
+        reopened <- OrchestratorLive.filesystem(root, fixture.runtime.catalog)
+        stored <- reopened.listMessages
+        blob <- reopened.readBlob(audio.blobId)
+        sessions <- reopened.listSessions
+        sent <- calls.get
+        info <- initialize(fixture.rpc, fixture.connection, Some(human))
+      } yield {
+        assertEquals(decode[JsonRpc.Success[Initialize.Result]](info).result.speech, Nil)
+        assertEquals(response.agentId, narrator)
+        assertEquals(response.parentId, Some(message.id))
+        assert(stored.exists(_.id == message.id))
+        assert(stored.exists(_.id == response.id))
+        assertEquals(audio.blobIds, Chunk(blob.id))
+        assertEquals(blob.bytes, wav)
+        assertEquals(audio.format, AudioFormat.Wav)
+        assertEquals(
+          response.payload.role,
+          MessageRole.User
+        ) // Authorship, not the global audio-input role, identifies narrator.
+        assertEquals(MessageSnapshot.from(response).agentId, narrator)
+        assertEquals(
+          decode[JsonRpc.Success[BlobsRead.Result]](downloaded).result.dataBase64,
+          java.util.Base64.getEncoder.encodeToString(wav.toArray)
+        )
+        assertEquals(sent.map(s => ujson.read(s)("input").str), Vector("Hello. A second sentence."))
+        assertEquals(decode[JsonRpc.Failure](rejected).error.code, ErrorCode.Rejected)
+        assertEquals(decode[JsonRpc.Failure](oversized).error.code, ErrorCode.Rejected)
+        assertEquals(sessions, Chunk.empty)
+      }
+    })
+  }
+
+  for persisted <- List(false, true) do
+    test(
+      s"TtsAgent turn.submit ignores earlier history and persists WAV before publishing audio (filesystem=$persisted)"
+    ) {
+      val narrator = AgentId("narrator")
+      val settings = speechConfig.copy(
+        agents =
+          Map(narrator -> AgentConfig("TtsAgent", Seq(speechProvider), Json.Obj("voice" -> Json.Str("af_heart")))),
+        tts = Nil
+      )
+      run(ZIO.scoped {
+        for {
+          root <- if persisted then temporaryRoot.map(Some(_)) else ZIO.none
+          calls <- Ref.make(Vector.empty[String])
+          fixture <- make(
+            request =>
+              request.body.asString
+                .flatMap(body => calls.update(_ :+ body))
+                .as(Response(body = Body.fromChunk(wav)).addHeader("Content-Type", "audio/wav")),
+            root,
+            settings
+          )
+          session <- seed(fixture.backend, human, None)
+          _ <- fixture.live.append(session.id, human, Seq(Message.User("Old text must not be read")))
+          first <- call(
+            fixture.rpc,
+            fixture.connection,
+            TurnSubmit.method,
+            TurnSubmit.Params(
+              TurnSubmit.Target.Existing(session.id),
+              narrator,
+              AgentTask("Read this. And this."),
+              human
+            )
+          )
+          second <- call(
+            fixture.rpc,
+            fixture.connection,
+            TurnSubmit.method,
+            TurnSubmit.Params(
+              TurnSubmit.Target.Existing(session.id),
+              narrator,
+              AgentTask("Only the newest text."),
+              human
+            )
+          )
+          saved <- fixture.live.loadSession(session.id)
+          audioMessages = saved.messages.filter(_.payload.isInstanceOf[MessagePayload.AudioAttachment])
+          clips <- ZIO.foreach(audioMessages)(message => fixture.live.readBlob(message.payload.blobIds.head))
+          reopened <- root.fold(ZIO.succeed(fixture.live))(path =>
+            OrchestratorLive.filesystem(path, fixture.runtime.catalog)
+          )
+          reloaded <- reopened.loadSession(session.id)
+          reloadedClips <- ZIO.foreach(audioMessages)(message => reopened.readBlob(message.payload.blobIds.head))
+          sent <- calls.get
+        } yield {
+          assert(decode[JsonRpc.Success[TurnOutcome]](first).result.isInstanceOf[TurnOutcome.Succeeded], first)
+          assert(decode[JsonRpc.Success[TurnOutcome]](second).result.isInstanceOf[TurnOutcome.Succeeded], second)
+          assertEquals(
+            sent.map(s => ujson.read(s)("input").str),
+            Vector("Read this. And this.", "Only the newest text.")
+          )
+          assertEquals(saved.messages.size, 5)
+          assertEquals(saved.messages.head.payload, Message.User("Old text must not be read"))
+          assertEquals(audioMessages.map(_.agentId), Chunk(narrator, narrator))
+          assertEquals(audioMessages.map(_.parentId), Chunk(Some(saved.messages(1).id), Some(saved.messages(3).id)))
+          assertEquals(clips.map(_.bytes), Chunk(wav, wav))
+          assertEquals(reloaded, saved)
+          assertEquals(reloadedClips, clips)
+        }
+      })
+    }
+
+  test("TtsAgent turn failure retains accepted prompt but never publishes audio or an incomplete WAV") {
+    val narrator = AgentId("narrator")
+    val settings = speechConfig.copy(
+      agents = Map(narrator -> AgentConfig("TtsAgent", Seq(speechProvider), Json.Obj("voice" -> Json.Str("af_heart")))),
+      tts = Nil
+    )
+    run(ZIO.scoped {
+      for {
+        fixture <- make(
+          _ => ZIO.succeed(Response(body = Body.fromChunk(wav.dropRight(1))).addHeader("Content-Type", "audio/wav")),
+          configuration = settings
+        )
+        session <- seed(fixture.backend, human, None)
+        outcome <- fixture.backend.submit(human, TurnSubmit.Target.Existing(session.id), narrator, "hello")
+        saved <- fixture.live.loadSession(session.id)
+        blobs <- fixture.live.listBlobIds
+      } yield {
+        assert(outcome.isInstanceOf[TurnOutcome.Failed])
+        assertEquals(saved.messages.map(_.payload), Chunk(Message.User("hello")))
+        assertEquals(blobs, Chunk.empty)
+      }
+    })
+  }
+
+  test("TtsAgent provider failure retains only accepted input, never a response or incomplete WAV") {
+    val narrator = AgentId("narrator")
+    val settings = speechConfig.copy(
+      agents = Map(narrator -> AgentConfig("TtsAgent", Seq(speechProvider), Json.Obj("voice" -> Json.Str("af_heart")))),
+      tts = Nil
+    )
+    run(ZIO.scoped {
+      for {
+        fixture <- make(
+          _ =>
+            ZIO.succeed(
+              Response(body = Body.fromChunk(wav.dropRight(1)))
+                .addHeader("Content-Type", "audio/wav")
+            ),
+          configuration = settings
+        )
+        raw <- invoke(fixture, input, narrator)
+        messages <- fixture.live.listMessages
+        blobs <- fixture.live.listBlobIds
+      } yield {
+        assertEquals(decode[JsonRpc.Failure](raw).error.code, ErrorCode.Rejected)
+        assertEquals(messages.map(_.id), Chunk(input.id))
+        assertEquals(blobs, Chunk.empty)
+      }
+    })
+  }
+
+  for (model, voice, rate, port) <- List(
+      ("piper", "en_US-lessac-medium", 22050, 6016),
+      ("kokoro", "af_heart", 24000, 6017)
+    )
+  do
+    test(s"live stateless speech RPC: $model returns a complete WAV") {
+      assume(sys.env.contains("YALLMO_TEST_TTS_HOST"), "Set YALLMO_TEST_TTS_HOST for live speech tests")
+      val settings = speechConfig.copy(
+        providers = config.providers.updated(
+          speechProvider,
+          ProviderConfig.LocalTts(s"http://${sys.env("YALLMO_TEST_TTS_HOST")}:$port/v1", model)
+        ),
+        tts = List(Config.Tts(speechProvider, voice))
+      )
+      run(ZIO.scoped {
+        for {
+          environment <- Client.default.build
+          fixture <- make(
+            _ => ZIO.dieMessage("Unexpected provider request"),
+            configuration = settings,
+            httpClient = Some(environment.get[Client])
+          )
+          info <- initialize(fixture.rpc, fixture.connection, Some(human))
+          selection = decode[JsonRpc.Success[Initialize.Result]](info).result.speech.head
+          raw <- call(
+            fixture.rpc,
+            fixture.connection,
+            SpeechSynthesize.method,
+            SpeechSynthesize.Params(selection.voiceId, "Hello from Yallmo.")
+          )
+        } yield {
+          val audio =
+            java.util.Base64.getDecoder.decode(decode[JsonRpc.Success[SpeechSynthesize.Result]](raw).result.wavBase64)
+          assertEquals(java.nio.ByteBuffer.wrap(audio).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(24), rate)
+        }
+      })
+    }
+
   for persisted <- List(false, true) do
     test(s"${
         if persisted then "filesystem" else "memory"
@@ -367,7 +796,23 @@ final class AgentsInvokeSuite extends FunSuite {
           Chunk[MessagePayload](
             Message.Assistant("forwarded text"),
             Message.Context("submitted", "data"),
-            Message.Instructions("not a configured system prompt"),
+            Message.Instructions("not a configured system prompt")
+          )
+        ) { payload =>
+          invoke(fixture, Message(input.data.copy(parentId = Some(input.id), payload = payload)))
+        }
+      } yield responses.foreach(reply =>
+        assertEquals(decode[JsonRpc.Success[Message]](reply).result.payload, Message.Assistant("answer"))
+      )
+    })
+  }
+
+  test("an orphan tool output cannot manufacture a valid provider tool exchange") {
+    run(ZIO.scoped {
+      for {
+        fixture <- make(_ => ZIO.succeed(answer))
+        orphan = Message(
+          input.data.copy(payload =
             Message.ToolOutput(
               FunctionGenericOutput(
                 FunctionCallId.unsafe("forwarded"),
@@ -377,12 +822,13 @@ final class AgentsInvokeSuite extends FunSuite {
               )
             )
           )
-        ) { payload =>
-          invoke(fixture, Message(input.data.copy(parentId = Some(input.id), payload = payload)))
-        }
-      } yield responses.foreach(reply =>
-        assertEquals(decode[JsonRpc.Success[Message]](reply).result.payload, Message.Assistant("answer"))
-      )
+        )
+        raw <- invoke(fixture, orphan)
+        stored <- fixture.live.listMessages
+      } yield {
+        assertEquals(decode[JsonRpc.Failure](raw).error.code, JsonRpc.Error.InternalError.code)
+        assert(stored.exists(_.id == orphan.id))
+      }
     })
   }
 
@@ -1229,7 +1675,8 @@ final class AgentsInvokeSuite extends FunSuite {
       manualJs: ScalaJsRuntime = ScalaJsRuntime.disabled,
       scalaExecutor: fmgp.yallmo.tool.scalamode.execution.ScalaExecutor =
         fmgp.yallmo.tool.scalamode.execution.ScalaCodeExecutors.make(),
-      toolDefinitions: Chunk[fmgp.yallmo.tool.ToolDefinition] = ApplicationTools.ToolDefinitions
+      toolDefinitions: Chunk[fmgp.yallmo.tool.ToolDefinition] = ApplicationTools.ToolDefinitions,
+      httpClient: Option[Client] = None
   ): ZIO[Scope, YallmoError, Fixture] =
     for {
       runtime <- ServerApplication
@@ -1242,7 +1689,7 @@ final class AgentsInvokeSuite extends FunSuite {
           manualJs = manualJs,
           toolDefinitions = toolDefinitions
         )
-        .provide(ZLayer.succeed(fakeClient(respond)))
+        .provide(ZLayer.succeed(httpClient.getOrElse(fakeClient(respond))))
       scope <- ZIO.service[Scope]
       inFlight <- Ref.make(Set.empty[SessionId])
       continuations <- Ref.make(Map.empty[SessionId, (AgentId, Set[fmgp.yallmo.model.llm.ProviderContinuation])])

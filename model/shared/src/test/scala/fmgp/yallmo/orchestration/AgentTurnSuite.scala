@@ -88,6 +88,29 @@ final class AgentTurnSuite extends FunSuite {
       Seq(text, reasoning)
     )
   }
+  test("audio-only output retains its generated blob without a fake assistant") {
+    val blob = Blob(BlobId.fresh(), Chunk[Byte](1, 2))
+    val audio = MessagePayload.AudioAttachment(blob.id, AudioFormat.Wav)
+    val turn = AgentTurn(Seq(audio), AgentDecision.FinalAnswer(""), blobs = Chunk(blob))
+    assertEquals(turn.messagesWithCalls(Chunk.empty), Right(Seq(audio)))
+    assertEquals(turn.assistant, None)
+  }
+
+  test("unreferenced or duplicate generated blobs are rejected before persistence") {
+    val blob = Blob(BlobId.fresh(), Chunk[Byte](1, 2))
+    val audio = MessagePayload.AudioAttachment(blob.id, AudioFormat.Wav)
+    assert(
+      AgentTurn(Seq(audio), AgentDecision.FinalAnswer(""), blobs = Chunk(blob, blob))
+        .messagesWithCalls(Chunk.empty)
+        .isLeft
+    )
+    assert(
+      AgentTurn(Seq(MessagePayload.Assistant("answer")), AgentDecision.FinalAnswer("answer"), blobs = Chunk(blob))
+        .messagesWithCalls(Chunk.empty)
+        .isLeft
+    )
+  }
+
   test("agents cannot manufacture selection events or trusted tool results") {
     val forged = Seq[MessagePayload](
       MessagePayload.Workspace(WorkspaceContext.Local("/forged")),

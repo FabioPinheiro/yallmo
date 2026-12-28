@@ -56,6 +56,8 @@ final class MessageSpeechSuite extends FunSuite {
     )
   }
 
+  private def reply(text: String): CompletedChatReply = CompletedChatReply("chat", text, None)
+
   private def waitForTimers(): Future[Unit] = {
     val result = Promise[Unit]()
     val _ = setTimeout(60) { result.success(()); () }
@@ -65,18 +67,21 @@ final class MessageSpeechSuite extends FunSuite {
   test("auto-read defaults off; enabling persists without starting speech; disabling cancels immediately") {
     val h = new Harness()
     assert(!h.speech.autoReadEnabled.now())
-    h.speech.readReply("not opted in")
+    h.speech.readReply(reply("not opted in"))
     assert(h.requests.isEmpty)
     h.speech.setAutoRead(true)
     assert(h.speech.autoReadEnabled.now())
     assertEquals(h.preferences.toList, List(true))
     assert(h.requests.isEmpty)
-    h.speech.readReply("**Final reply**")
-    assertEquals(h.requests.map(_.text).toList, List("**Final reply**"))
+    h.speech.readReply(reply("**Final reply**"))
+    assertEquals(h.speech.active.now().map(_.status), Some("Preparing · New reply"))
+    h.requests.head.started()
+    assertEquals(h.speech.active.now().map(_.status), Some("Reading · New reply"))
+    assertEquals(h.requests.map(_.text).toList, List("Final reply"))
     h.speech.setAutoRead(false)
     assert(h.requests.head.cancelled)
     assertEquals(h.speech.active.now(), None)
-    h.speech.readReply("off again")
+    h.speech.readReply(reply("off again"))
     assertEquals(h.requests.size, 1)
     assertEquals(h.preferences.toList, List(true, false))
   }
@@ -88,20 +93,20 @@ final class MessageSpeechSuite extends FunSuite {
     h.speech.setAutoRead(false)
     assert(!h.speech.autoReadEnabled.now())
     h.speech.setAutoRead(true)
-    h.speech.readReply("new reply")
+    h.speech.readReply(reply("new reply"))
     assertEquals(h.requests.map(_.text).toList, List("new reply"))
     h.speech.stop()
   }
 
   test("automatic speech skips capture and empty replies without queueing or retrying") {
     val h = new Harness(initialAutoRead = true)
-    h.speech.readReply(" \n ")
+    h.speech.readReply(reply(" \n "))
     assert(h.requests.isEmpty)
     h.speech.setCaptureActive(true)
-    h.speech.readReply("must not record speech")
+    h.speech.readReply(reply("must not record speech"))
     h.speech.setCaptureActive(false)
     assert(h.requests.isEmpty)
-    h.speech.readReply("new reply")
+    h.speech.readReply(reply("new reply"))
     h.requests.last.failed()
     assertEquals(h.requests.size, 1)
     assertEquals(h.notices.size, 1)
@@ -113,14 +118,21 @@ final class MessageSpeechSuite extends FunSuite {
     val h = new Harness(supported = false, initialAutoRead = true)
     assert(!h.speech.autoReadEnabled.now())
     h.speech.setAutoRead(true)
-    h.speech.readReply("unavailable")
+    h.speech.readReply(reply("unavailable"))
     assert(!h.speech.autoReadEnabled.now())
     assert(h.requests.isEmpty)
   }
 
-  test("all text is prepared verbatim, including Markdown, code, JSON and whitespace") {
-    List("  **Hello**\n```scala\nval x = 1\n```\n", "{\"ok\":true}", "<script>text</script>", "", " \n ")
-      .foreach(text => assertEquals(MessageText.forSpeech(text), text))
+  test("speech announces Markdown blocks once and keeps the surrounding prose") {
+    val source = "# **Hello**\n```mermaid\nflowchart LR\nA-->B\n```\n" +
+      "| **Voice** | Rate |\n| :--- | ---: |\n| Piper | 1 |\n\n" +
+      "See [the guide](https://example.com).\n~~~scala\nval x = 1\n~~~\nDone!"
+    assertEquals(MessageText.forSpeech(source), "Hello.\nDiagram.\nVoice table.\nSee the guide.\nCode block.\nDone!")
+    assertEquals(MessageText.forSpeech("A | B\n---|---\n1 | 2\n\nMore"), "A table.\nMore")
+    assertEquals(MessageText.forSpeech("| | B |\n| --- | --- |\n| a | b |"), "Table.")
+    assertEquals(MessageText.forSpeech("```mermaid\nunclosed"), "Diagram.")
+    assertEquals(MessageText.forSpeech("- *Hello*, <b>world</b>!"), "Hello, world!")
+    assertEquals(MessageText.forSpeech(" \n "), "")
   }
 
   test("reading requires neither agents nor a connection and retains the full text") {
@@ -129,7 +141,7 @@ final class MessageSpeechSuite extends FunSuite {
     val text = "  **Verbatim**\n" + "long text\n" * 1500
     h.speech.toggle(owner, text)
     assertEquals(h.requests.map(_.text).toList, List(text))
-    assert(h.speech.active.now().contains(owner))
+    assert(h.speech.active.now().exists(_.owner == owner))
     h.requests.last.started()
     h.requests.last.ended()
     assertEquals(h.speech.active.now(), None)
@@ -148,7 +160,7 @@ final class MessageSpeechSuite extends FunSuite {
     h.speech.toggle(first, "first again")
     h.speech.toggle(second, "second")
     assert(h.requests(1).cancelled)
-    assert(h.speech.active.now().contains(second))
+    assert(h.speech.active.now().exists(_.owner == second))
     h.speech.stop()
     assert(h.requests.last.cancelled)
   }
@@ -164,7 +176,8 @@ final class MessageSpeechSuite extends FunSuite {
     old.started()
     old.ended()
     old.failed()
-    assert(h.speech.active.now().contains(owner))
+    assert(h.speech.active.now().exists(_.owner == owner))
+    assertEquals(h.speech.active.now().map(_.started), Some(false))
     assert(!h.requests.last.cancelled)
     assert(h.notices.isEmpty)
     h.speech.stop()
@@ -176,7 +189,7 @@ final class MessageSpeechSuite extends FunSuite {
     val second = new Object
     h.speech.toggle(second, "second")
     h.speech.stop(first)
-    assert(h.speech.active.now().contains(second))
+    assert(h.speech.active.now().exists(_.owner == second))
     assert(!h.requests.last.cancelled)
     h.speech.stop(second)
     assertEquals(h.speech.active.now(), None)

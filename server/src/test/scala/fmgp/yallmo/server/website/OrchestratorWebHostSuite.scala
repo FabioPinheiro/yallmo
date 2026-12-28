@@ -42,6 +42,7 @@ final class OrchestratorWebHostSuite extends FunSuite {
         assert(csp.contains("script-src 'self'")) // Only exact build-owned inline hashes; no unsafe-inline/eval/blob.
         assert(csp.contains("style-src 'self' 'unsafe-inline';")) // Mermaid's generated SVG styles.
         assert(csp.contains("frame-src 'self';"))
+        assert(csp.contains("media-src blob:;"))
         assert(!csp.contains("img-src blob:")) // Diagrams never need images.
         assert(csp.contains("frame-ancestors 'none'"))
         assert(page.headers().firstValue("Access-Control-Allow-Origin").isEmpty)

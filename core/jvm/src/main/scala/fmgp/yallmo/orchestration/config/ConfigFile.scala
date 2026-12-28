@@ -178,19 +178,28 @@ object ConfigFile {
       )
       localTtsIds = config.providers.collect { case (id, _: ProviderConfig.LocalTts) => id }.toSet
       _ <- Either.cond(
-        config.defaultTts.forall(selection => localTtsIds.contains(selection.providerId)),
+        config.tts.distinct.size == config.tts.size,
         (),
-        YallmoError.InvalidConfig("defaultTts.providerId must reference a configured LocalTts provider")
+        YallmoError.InvalidConfig("tts must not repeat a providerId and voice pair")
       )
       _ <- Either.cond(
-        config.defaultTts.forall(_.voice.trim.nonEmpty),
+        config.tts.forall(selection => localTtsIds.contains(selection.providerId)),
         (),
-        YallmoError.InvalidConfig("defaultTts.voice must not be blank")
+        YallmoError.InvalidConfig(
+          "tts provider IDs must reference a configured LocalTts provider"
+        )
       )
       _ <- Either.cond(
-        !config.agents.values.exists(_.providerIds.exists(localTtsIds.contains)),
+        config.tts.forall(_.voice.trim.nonEmpty),
         (),
-        YallmoError.InvalidConfig("LocalTts providers cannot be used as agent providerIds")
+        YallmoError.InvalidConfig("tts voices must not be blank")
+      )
+      _ <- Either.cond(
+        !config.agents.values.exists(agent =>
+          agent.agentType != TtsAgentConfig.AgentType && agent.providerIds.exists(localTtsIds.contains)
+        ),
+        (),
+        YallmoError.InvalidConfig("LocalTts providers can only be used by TtsAgent")
       )
       _ <- Either.cond(
         config.remotes.values.forall(_.isValid),
@@ -204,5 +213,6 @@ object ConfigFile {
         result.flatMap(_ => agent.capabilities.validateSkillSelection(id))
       }
       _ <- StreamingTranscriberConfig.validate(config)
+      _ <- TtsAgentConfig.validate(config)
     } yield ()
 }

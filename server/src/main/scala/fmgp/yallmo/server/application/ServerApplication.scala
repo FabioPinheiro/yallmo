@@ -49,6 +49,7 @@ final class ServerApplication private (
     val manualJs: ScalaJsRuntime,
     val skillService: SkillService,
     val liveAudio: LiveAudioService,
+    val speech: SpeechSynthesis,
     private val workspaceBindings: Option[WorkspaceBindings]
 ) {
   import ServerApplication.*
@@ -265,6 +266,9 @@ object ServerApplication {
       _ <- ZIO.fromEither(AgentCapabilities().validateIds(AgentId("startup"), context))
       _ <- ZIO.fromEither(AgentCatalog.validateCapabilities(snapshot, context))
       reader <- Promise.make[Nothing, OrchestratorLive[Any]]
+      client <- ZIO.service[Client]
+      selected <- ZIO.foreach(snapshot.tts)(ownedConfiguration.resolveTts)
+      speech <- SpeechSynthesis.make(client, selected)
       catalog <- AgentCatalog.make(
         ownedConfiguration,
         registeredAgents,
@@ -314,6 +318,7 @@ object ServerApplication {
       manualJs,
       skills,
       liveAudio,
+      speech,
       None
     )
 
@@ -423,6 +428,7 @@ object ServerApplication {
             manualJs,
             application.skillService,
             application.liveAudio,
+            application.speech,
             Some(workspaces)
           )
         }.provideSomeEnvironment[Scope & Client](_.add[Scope](ownership)).onExit {

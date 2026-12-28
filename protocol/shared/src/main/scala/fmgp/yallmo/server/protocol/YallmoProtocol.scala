@@ -441,6 +441,21 @@ object YallmoProtocol {
         )
   }
 
+  /** Configuration-scoped selection for ephemeral playback; never an agent identity or provider override. */
+  final case class SpeechSettings(voiceId: String, model: String, voice: String) derives JsonCodec
+
+  object SpeechSynthesize {
+    val method = "speech.synthesize"
+    // Base64 plus the complete RPC envelope remains comfortably below RpcWire's unchanged 1 MiB cap.
+    val MaxWavBytes = 512 * 1024
+    val MaxTextCodePoints = 500
+    val AudioTooLarge = -32020
+
+    @jsonNoExtraFields
+    final case class Params(voiceId: String, text: String) derives JsonCodec
+    final case class Result(wavBase64: String) derives JsonCodec
+  }
+
   object Initialize {
     val method: String = "initialize"
 
@@ -457,7 +472,8 @@ object YallmoProtocol {
         configuredAgentIds: Option[Chunk[AgentId]] = None,
         streamingTranscribers: Chunk[StreamingTranscriberSettings] = Chunk.empty,
         // Initial recipient preference only; never an acting identity or an instruction to execute.
-        defaultAgentId: Option[AgentId] = None
+        defaultAgentId: Option[AgentId] = None,
+        speech: List[SpeechSettings] = Nil
     ) derives JsonCodec
   }
 

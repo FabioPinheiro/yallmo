@@ -1,6 +1,6 @@
 package fmgp.yallmo.orchestration
 
-import fmgp.yallmo.model.{AgentId, Message, InferenceMetadata, MessageId, MessagePayload, YallmoError, CacheKey}
+import fmgp.yallmo.model.{AgentId, Message, InferenceMetadata, MessageId, MessagePayload, YallmoError, CacheKey, Blob}
 import zio.{Chunk, ZIO}
 
 /** A configured recipient of one message, not an agent loop. Payload support belongs to the recipient, not storage.
@@ -13,8 +13,12 @@ trait AgentInvocation[-R] {
   private[orchestration] def invoke(input: MessagePayload): ZIO[R, YallmoError, InvocationOutput]
 }
 
-/** One invocation's output envelope; explicit tool invocations have no inference. */
-final case class InvocationOutput(payload: MessagePayload, inference: Option[InferenceMetadata] = None)
+/** One invocation's output envelope. Generated blobs are stored before publishing their referencing response. */
+final case class InvocationOutput(
+    payload: MessagePayload,
+    inference: Option[InferenceMetadata] = None,
+    blobs: Chunk[Blob] = Chunk.empty
+)
 
 /** An opaque configured agent loop, executable only by orchestration through [[Orchestrator.submit]],
   * [[Orchestrator.generate]] or [[Orchestrator.submitBranch]].

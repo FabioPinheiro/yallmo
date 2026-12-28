@@ -283,6 +283,7 @@ final class OrchestratorRpcSuite extends ZSuite {
             "diagnostics.request",
             "blobs.upload",
             "agents.invoke",
+            "speech.synthesize",
             "scalamode.capabilities",
             "providers.list",
             "providers.login.start",
@@ -290,7 +291,7 @@ final class OrchestratorRpcSuite extends ZSuite {
             "providers.login.cancel"
           )
         )
-        assertEquals(result.methods.size, 36)
+        assertEquals(result.methods.size, 37)
         assertEquals(result.notifications, List(EventsUpdate.method))
         assertEquals(error(changed).code, ErrorCode.Conflict)
         assertEquals(error(removed).code, ErrorCode.Conflict)

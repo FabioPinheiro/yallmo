@@ -34,19 +34,20 @@ trait ConfigService {
   private[yallmo] def providerConnection(id: ProviderId): IO[YallmoError, ProviderConnectionConfig] =
     provider(id).flatMap(definition => ZIO.fromEither(ProviderConnectionConfig.resolve(definition, Map.empty)))
 
-  /** Resolves the selected speech provider and voice together without contacting the service. */
-  def defaultTts: IO[YallmoError, Option[ConfigService.ResolvedTts]] =
+  /** The backend uses the first configured voice when no explicit selection is requested. */
+  def firstTts: IO[YallmoError, Option[ConfigService.ResolvedTts]] =
     for {
       config <- freeze
       current <- config.snapshot
-      selected <- ZIO.foreach(current.defaultTts) { selection =>
-        config.providerConnection(selection.providerId).flatMap {
-          case ProviderConnectionConfig.LocalTts(settings) =>
-            ZIO.succeed(ConfigService.ResolvedTts(selection.providerId, settings, selection.voice))
-          case _ => ZIO.fail(YallmoError.InvalidConfig("defaultTts.providerId must reference a LocalTts provider"))
-        }
-      }
+      selected <- ZIO.foreach(current.tts.headOption)(config.resolveTts)
     } yield selected
+
+  private[yallmo] def resolveTts(selection: Config.Tts): IO[YallmoError, ConfigService.ResolvedTts] =
+    providerConnection(selection.providerId).flatMap {
+      case ProviderConnectionConfig.LocalTts(settings) =>
+        ZIO.succeed(ConfigService.ResolvedTts(selection.providerId, settings, selection.voice))
+      case _ => ZIO.fail(YallmoError.InvalidConfig("Speech selection must reference a LocalTts provider"))
+    }
 
   def users: UIO[Map[UserId, User]] = snapshot.map(_.users)
 

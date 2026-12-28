@@ -51,6 +51,13 @@ private[orchestration] object ConfiguredAgent {
                 language: Option[AudioLanguage]
             ): zio.stream.ZStream[Any, YallmoError, AudioStreamEvent] = streaming.transcribe(audio, language)
           }
+        case value: AgentInvocation[?] =>
+          val invocation = value.asInstanceOf[AgentInvocation[Any]]
+          new ConfiguredAgent(delegate, capabilities) with AgentInvocation[Any] {
+            def agentId: AgentId = delegate.id
+            private[orchestration] def invoke(input: MessagePayload): IO[YallmoError, InvocationOutput] =
+              invocation.invoke(input)
+          }
         case _: AudioAgent[?] => new ConfiguredAgent(delegate, capabilities) with AudioAgent[Any]
         case _                => new ConfiguredAgent(delegate, capabilities)
       }

@@ -12,6 +12,11 @@ skillSearch:
   # modelPath: /opt/models/reviewed-minilm/model.onnx
   # vocabularyPath: /opt/models/reviewed-minilm/vocab.txt
 agents:
+  narrator:
+    agentType: TtsAgent
+    providerId: "tts-kokoro"
+    config:
+      voice: "af_heart"
   assistant:
     agentType: OAIAgent
     providerIds: [local]
@@ -34,10 +39,12 @@ agents:
       guidelines:
         - Show file paths clearly.
         - Verify changes before reporting success.
-# Optional. For Kokoro, use providerId: "tts-kokoro" and voice: "af_heart".
-defaultTts:
-  providerId: "tts-piper"
-  voice: "en_US-lessac-medium"
+# Optional manual Read options for the Web Harness.
+tts:
+  - providerId: "tts-piper"
+    voice: "en_US-lessac-medium"
+  - providerId: "tts-kokoro"
+    voice: "af_heart"
 providers:
   tts-piper:
     providerType: LocalTts

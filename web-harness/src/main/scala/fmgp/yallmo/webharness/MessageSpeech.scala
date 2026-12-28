@@ -1,12 +1,15 @@
 package fmgp.yallmo.webharness
 
 import com.raquo.laminar.api.L.*
+import fmgp.yallmo.server.protocol.YallmoProtocol.*
+import org.scalajs.dom
 import scala.scalajs.js
 import scala.scalajs.js.annotation.JSGlobal
 import scala.scalajs.js.timers.{SetTimeoutHandle, clearTimeout, setTimeout}
 import scala.util.control.NonFatal
 
-/** Application-owned, browser-only playback. No agent, RPC, session or microphone is involved. */
+/** Application-owned playback. Local reads send transient visible text only after manual Read or voice-scoped opt-in.
+  */
 private[webharness] final class MessageSpeech(
     playback: MessageSpeech.Playback,
     notify: UiNotice => Unit,
@@ -15,37 +18,128 @@ private[webharness] final class MessageSpeech(
     initialAutoRead: Boolean = false,
     saveAutoRead: Boolean => Unit = _ => ()
 ) {
-  private[webharness] val active = Var(Option.empty[AnyRef])
+  import MessageSpeech.Reading
+  private[webharness] val active = Var(Option.empty[Reading])
   private val captureActive = Var(false)
-  val autoReadEnabled = Var(initialAutoRead && playback.available)
+  private var browserAutoRead = initialAutoRead && playback.available
+  val autoReadEnabled = Var(browserAutoRead)
+
+  private val voices = Var(List.empty[SpeechSettings])
+  private val selected = Var(Option.empty[SpeechSettings])
+  private val useLocal = selected.signal.map(_.isDefined)
+  private val local =
+    selected.signal.combineWith(voices.signal).map((choice, available) => choice.filter(available.contains))
+  private var connection = Option.empty[OrchestratorWSClient]
+
+  def configure(client: OrchestratorWSClient, info: Initialize.Result): Unit = {
+    disconnect()
+    if info.speech.nonEmpty && info.identity.role == Role.Operator && info.methods.contains(SpeechSynthesize.method)
+    then {
+      connection = Some(client)
+      voices.set(info.speech)
+    }
+  }
+
+  def disconnect(): Unit = {
+    stop()
+    connection = None
+    voices.set(Nil)
+    autoReadEnabled.set(selected.now().isEmpty && browserAutoRead)
+  }
+
+  private def optionId(settings: SpeechSettings): String =
+    s"local-${settings.voiceId}"
+
+  private def selectVoice(id: String): Unit = {
+    val next = if id == "browser" then Some(None) else voices.now().find(s => optionId(s) == id).map(Some(_))
+    next.filter(_ != selected.now()).foreach { choice =>
+      stop()
+      selected.set(choice)
+      // Local consent is never restored, including when returning to a previously selected voice.
+      autoReadEnabled.set(choice.isEmpty && browserAutoRead)
+    }
+  }
 
   /** This preference only affects future completed replies; enabling it never replays history. */
   def setAutoRead(enabled: Boolean): Unit = {
-    val next = enabled && playback.available
+    val available = selected.now().fold(playback.available)(s => connection.nonEmpty && voices.now().contains(s))
+    val next = enabled && available
     autoReadEnabled.set(next)
     if !next then stop()
-    try saveAutoRead(next)
-    catch { case NonFatal(_) => () } // Storage may be blocked; the in-memory preference still works.
+    if selected.now().isEmpty then {
+      browserAutoRead = next
+      try saveAutoRead(next)
+      catch { case NonFatal(_) => () } // Storage may be blocked; the in-memory preference still works.
+    }
   }
 
-  def autoReadButton(): HtmlElement =
-    button(
+  def controls(): HtmlElement = {
+    val autoRead = button(
       typ := "button",
       idAttr := "auto-read",
       cls := "auto-read",
-      aria.label := "Automatically read new assistant replies aloud",
+      aria.label := "Auto-read new assistant replies aloud",
       aria.pressed <-- autoReadEnabled.signal.map(_.toString),
       "🔊 Auto-read",
-      disabled := !playback.available,
-      title := (if playback.available then
-                  "Read new completed replies in the active chat. Turning off stops playback. Saved in this browser."
-                else "Read aloud is not supported by this browser."),
+      disabled <-- useLocal
+        .combineWith(local)
+        .map((chosen, settings) => if chosen then settings.isEmpty else !playback.available),
+      title := "Read only new completed replies in the visible active chat. Turning off stops playback.",
       onClick --> (_ => setAutoRead(!autoReadEnabled.now()))
     )
+    val voice = select(
+      aria.label := "Assistant voice",
+      hidden <-- voices.signal.combineWith(useLocal).map((s, chosen) => s.isEmpty && !chosen),
+      option(value := "browser", "Browser default"),
+      children <-- voices.signal.map(_.map { s =>
+        option(value := optionId(s), s"Local · ${s.model.capitalize} · ${s.voice}")
+      }),
+      option(value := "unavailable", disabled := true, hidden := true, "Local voice unavailable"),
+      controlled(
+        value <-- selected.signal.combineWith(voices.signal).map { (choice, available) =>
+          choice.fold("browser")(s => if available.contains(s) then optionId(s) else "unavailable")
+        },
+        onChange.mapToValue --> selectVoice
+      )
+    )
+    val playButton = button(
+      typ := "button",
+      "Play",
+      hidden <-- active.signal.map(_.flatMap(_.resume).isEmpty),
+      onClick --> (_ => active.now().flatMap(_.resume).foreach(_()))
+    )
+    val stopButton = button(
+      typ := "button",
+      "Stop",
+      aria.label := "Stop reading aloud",
+      onClick --> (_ => stop())
+    )
+    sectionTag(
+      cls := "settings-section read-aloud",
+      h2("Read aloud"),
+      voice,
+      autoRead,
+      div(
+        cls := "read-aloud-status",
+        active.signal --> { current =>
+          val focused = dom.document.activeElement
+          if (current.isEmpty && focused == stopButton.ref) ||
+            (current.flatMap(_.resume).isEmpty && focused == playButton.ref)
+          then if autoRead.ref.disabled then voice.ref.focus() else autoRead.ref.focus()
+        },
+        hidden <-- active.signal.map(_.isEmpty),
+        span(child.text <-- active.signal.map(_.fold("")(_.status))),
+        playButton,
+        stopButton
+      )
+    )
+  }
 
   /** Call only for a new successful submission in the visible, active chat, never from transcript rendering. */
-  def readReply(text: String): Unit =
-    if autoReadEnabled.now() && !captureActive.now() then toggle(new Object, MessageText.forSpeech(text))
+  def readReply(reply: CompletedChatReply): Unit =
+    if autoReadEnabled.now() && !captureActive.now() && reply.text.trim.nonEmpty then
+      if selected.now().nonEmpty then startLocal(new Object, reply.text, "New reply", Some(reply))
+      else toggle(new Object, MessageText.forSpeech(reply.text), "New reply", Some(reply))
 
   /** Avoid recording synthesized speech as microphone input; playback remains independent of agent availability. */
   def setCaptureActive(recording: Boolean): Unit = {
@@ -57,36 +151,91 @@ private[webharness] final class MessageSpeech(
   private var timer = Option.empty[SetTimeoutHandle]
 
   /** Each mounted control owns its playback, even when the same message appears in several views. */
-  def buttonFor(text: Signal[String]): HtmlElement = {
+  def buttonFor(
+      message: Signal[MessageSnapshot],
+      pending: Signal[Boolean],
+      conversation: Signal[String]
+  ): HtmlElement = {
     val owner = new Object
-    val reading = active.signal.map(_.contains(owner))
+    val target = useLocal.combineWith(local)
+    val reading = active.signal
+      .combineWith(message, pending, conversation)
+      .map { (current, row, provisional, chat) =>
+        current.exists(r => r.owner == owner || (!provisional && r.reply.exists(_.matches(chat, row))))
+      }
+      .distinct
     button(
       typ := "button",
       cls := "message-read",
       child.text <-- reading.map(if _ then "■ Stop" else "🔊 Read"),
       aria.label <-- reading.map(if _ then "Stop reading message" else "Read message aloud"),
-      title <-- reading.combineWith(captureActive.signal).map { (running, recording) =>
-        if recording then "Finish or discard recording before reading aloud"
-        else if !playback.available then "Read aloud is not supported by this browser."
-        else if running then "Stop reading this message"
-        else "Read the full message verbatim using the browser's default voice"
+      title <-- reading.combineWith(captureActive.signal, target).map {
+        case (running, recording, (useLocal, settings)) =>
+          if recording then "Finish or discard recording before reading aloud"
+          else if running then "Stop reading this message"
+          else if useLocal && settings.isEmpty then "Local voice unavailable"
+          else if useLocal then "Read this text using the server’s local voice without saving audio"
+          else if !playback.available then "Read aloud is not supported by this browser."
+          else "Read this message using the browser's default voice"
       },
-      disabled <-- text
-        .combineWith(captureActive.signal)
-        .map((value, recording) => recording || !playback.available || value.trim.isEmpty),
-      onClick.compose(_.withCurrentValueOf(text).map(_._2)) --> (value => toggle(owner, MessageText.forSpeech(value))),
+      disabled <-- message.combineWith(captureActive.signal, target, reading).map {
+        case (row, recording, (useLocal, settings), running) =>
+          !running && (recording || row.content.forall(_.trim.isEmpty) ||
+            (if useLocal then settings.isEmpty else !playback.available))
+      },
+      onClick.compose(_.withCurrentValueOf(reading, message, target)) --> { case (_, running, row, (useLocal, _)) =>
+        if running then stop()
+        else if useLocal then startLocal(owner, row.content.getOrElse(""), MessageText.formatTimestamp(row.timestamp))
+        else
+          row.content.foreach(text =>
+            toggle(owner, MessageText.forSpeech(text), MessageText.formatTimestamp(row.timestamp))
+          )
+      },
       onUnmountCallback(_ => stop(owner))
     )
   }
 
-  private[webharness] def toggle(owner: AnyRef, text: String): Unit =
-    if active.now().contains(owner) then stop()
+  private def startLocal(
+      owner: AnyRef,
+      text: String,
+      caption: String,
+      reply: Option[CompletedChatReply] = None
+  ): Unit = for {
+    client <- connection
+    settings <- selected.now()
+    if voices.now().contains(settings) && !captureActive.now()
+  } {
+    stop()
+    val current = generation
+    val queue = new LocalSpeechPlayback(
+      client,
+      settings,
+      text,
+      (started, resume) =>
+        if generation == current then active.set(Some(Reading(owner, caption, reply, started, resume))),
+      error =>
+        if generation == current then {
+          stop()
+          error.foreach(reason => notify(UiNotice(reason, "error")))
+        }
+    )
+    cancel = () => queue.stop()
+    queue.start()
+  }
+
+  private[webharness] def toggle(
+      owner: AnyRef,
+      text: String,
+      caption: String = "Message",
+      reply: Option[CompletedChatReply] = None
+  ): Unit =
+    if active.now().exists(_.owner == owner) then stop()
     else {
       stop()
       if !captureActive.now() && playback.available && text.trim.nonEmpty then {
         val current = generation
-        var started = false
-        active.set(Some(owner))
+        val reading = Reading(owner, caption, reply, started = false)
+        active.set(Some(reading))
         def finish(error: Option[String]): Unit =
           if generation == current then {
             stop()
@@ -99,8 +248,8 @@ private[webharness] final class MessageSpeech(
           val handle = playback.speak(
             text,
             () =>
-              if generation == current && !started then {
-                started = true
+              if generation == current && active.now().contains(reading) then {
+                active.set(Some(reading.copy(started = true)))
                 timer.foreach(clearTimeout)
                 timer = Some(setTimeout(completionTimeoutMillis(text)) {
                   finish(Some("Browser speech timed out. Click Read to try again."))
@@ -118,7 +267,7 @@ private[webharness] final class MessageSpeech(
     }
 
   private[webharness] def stop(owner: AnyRef): Unit =
-    if active.now().contains(owner) then stop()
+    if active.now().exists(_.owner == owner) then stop()
 
   def stop(): Unit = {
     generation += 1
@@ -133,6 +282,17 @@ private[webharness] final class MessageSpeech(
 }
 
 private[webharness] object MessageSpeech {
+  final case class Reading(
+      owner: AnyRef,
+      caption: String,
+      reply: Option[CompletedChatReply],
+      started: Boolean,
+      resume: Option[() => Unit] = None
+  ) {
+    def status: String = (if resume.nonEmpty then "Ready" else if started then "Reading" else "Preparing")
+    + " · " + caption
+  }
+
   private val autoReadKey = "yallmo.chat.autoRead"
 
   def browserAutoRead: Boolean =

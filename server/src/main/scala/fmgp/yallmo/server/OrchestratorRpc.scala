@@ -21,7 +21,7 @@ import fmgp.yallmo.orchestration.{
   SessionInfo,
   SessionSummary
 }
-import fmgp.yallmo.server.application.{ServerExecutionService, SkillInspection, LiveAudioService}
+import fmgp.yallmo.server.application.{ServerExecutionService, SkillInspection, LiveAudioService, SpeechSynthesis}
 import fmgp.yallmo.server.jsonrpc.JsonRpc
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import fmgp.yallmo.server.protocol.YallmoProtocol.given
@@ -146,14 +146,35 @@ private[server] final class OrchestratorRpc(
       case Right(Json.Arr(values)) if values.isEmpty || values.size > 64 =>
         ZIO.some(JsonRpc.Failure(Json.Null, JsonRpc.Error.InvalidRequest).toJson)
       case Right(Json.Arr(values)) =>
-        ZIO.foreach(values)(handleOne(_, connection)).map { replies =>
-          val responses = replies.flatten
-          Option.when(responses.nonEmpty)(responses.mkString("[", ",", "]"))
-        }
-      case Right(value) => handleOne(value, connection)
+        // Only enforce equal shares if the actual replies (including commas and brackets) overflow.
+        // Bound retained audio as we go, without replaying any batch member.
+        ZIO
+          .foldLeft(values)(Vector.empty[Reply]) { (replies, value) =>
+            handleOne(value, connection).map {
+              case None        => replies
+              case Some(reply) =>
+                val batch = replies :+ reply
+                val available = RpcWire.MaxMessageBytes - batch.size - 1
+                if batch.iterator.map(_.size).sum <= available then batch
+                else batch.map(_.bounded(available / batch.size))
+            }
+          }
+          .map(replies => Option.when(replies.nonEmpty)(replies.iterator.map(_.text).mkString("[", ",", "]")))
+      case Right(value) => handleOne(value, connection).map(_.map(_.bounded(RpcWire.MaxMessageBytes).text))
     }
 
-  private def handleOne(value: Json, connection: Connection): UIO[Option[String]] = value match {
+  private final case class Reply(text: String, id: Json, speech: Boolean = false) {
+    val size = RpcWire.size(text)
+    def bounded(limit: Int): Reply =
+      if size <= limit then this
+      else {
+        val error = if speech then SpeechSynthesis.tooLarge
+        else JsonRpc.Error(ErrorCode.Rejected, "RPC response exceeds wire limit")
+        Reply(JsonRpc.Failure(id, error).toJson, id)
+      }
+  }
+
+  private def handleOne(value: Json, connection: Connection): UIO[Option[Reply]] = value match {
     case Json.Obj(entries) =>
       val fields = entries.toMap
       val id = fields.get("id")
@@ -176,14 +197,17 @@ private[server] final class OrchestratorRpc(
           result.either
             .catchAllCause { cause =>
               if cause.isInterrupted then ZIO.refailCause(cause)
+              else if method.contains(SpeechSynthesize.method) then
+                ZIO.logError("Speech RPC failed").as(Left(JsonRpc.Error.InternalError))
               else ZIO.logErrorCause("RPC failed", cause).as(Left(JsonRpc.Error.InternalError))
             }
             .map { outcome =>
               id.map { turnId =>
-                outcome match {
+                val response = outcome match {
                   case Right(result) => JsonRpc.Success(turnId, result).toJson
                   case Left(error)   => JsonRpc.Failure(turnId, error).toJson
                 }
+                Reply(response, turnId, method.contains(SpeechSynthesize.method))
               }
             }
         }
@@ -191,8 +215,8 @@ private[server] final class OrchestratorRpc(
     case _ => invalidRequest
   }
 
-  private def invalidRequest: UIO[Option[String]] =
-    ZIO.some(JsonRpc.Failure(Json.Null, JsonRpc.Error.InvalidRequest).toJson)
+  private def invalidRequest: UIO[Option[Reply]] =
+    ZIO.some(Reply(JsonRpc.Failure(Json.Null, JsonRpc.Error.InvalidRequest).toJson, Json.Null))
 
   private def invoke(method: String, params: Json.Obj, connection: Connection): IO[JsonRpc.Error, Json] =
     if method == Initialize.method then
@@ -221,6 +245,7 @@ private[server] final class OrchestratorRpc(
             }
             summaries <- configured.application.agentSummaries
             audio <- domain(configured.application.streamingTranscribers)
+            voices = configured.application.speech.voices.filter(_ => userId.nonEmpty)
             result <- encode(
               Initialize.Result(
                 instanceId,
@@ -243,6 +268,7 @@ private[server] final class OrchestratorRpc(
                     DiagnosticsRequest.method,
                     BlobsUpload.method,
                     AgentsInvoke.method,
+                    SpeechSynthesize.method,
                     ScalamodeCapabilities.method,
                     ProvidersList.method,
                     ProvidersLoginStart.method,
@@ -261,7 +287,8 @@ private[server] final class OrchestratorRpc(
                 userId
                   .flatMap(configured.application.webUsers.get)
                   .flatMap(_.defaultAgentId)
-                  .filter(id => summaries.exists(_.id == id) && !audio.exists(_.agentId == id))
+                  .filter(id => summaries.exists(_.id == id) && !audio.exists(_.agentId == id)),
+                speech = voices
               )
             )
             _ <- ZIO.when(current == ConnectionState.Uninitialized) {
@@ -449,6 +476,10 @@ private[server] final class OrchestratorRpc(
             connection.state.modifyZIO { current =>
               (operator(current) *> upload(params, connection)).map(result => (result, current))
             }.uninterruptible
+          case SpeechSynthesize.method =>
+            operator(state) *> decode[SpeechSynthesize.Params](params)
+              .flatMap(configured.application.speech.apply)
+              .flatMap(encode(_))
           case BlobsRead.method  => readBlob(params)
           case TurnSubmit.method =>
             connection.pages.terminal {

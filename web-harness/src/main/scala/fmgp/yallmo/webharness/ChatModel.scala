@@ -201,8 +201,13 @@ private[webharness] final case class ChatState(
   def canSend: Boolean = sendBlockedReason.isEmpty
 }
 
-/** A terminal reply from a successful local submission, not a transcript or history-loading event. */
-private[webharness] final case class CompletedChatReply(conversation: String, text: String)
+/** A successful local submission, never a history load. Its acknowledged head need not be an assistant message; match
+  * both identity and content before labelling a card as playing.
+  */
+private[webharness] final case class CompletedChatReply(conversation: String, text: String, head: Option[MessageId]) {
+  def matches(chat: String, message: MessageSnapshot): Boolean =
+    chat == conversation && head.contains(message.id) && message.role == "assistant" && message.content.contains(text)
+}
 
 private[webharness] object ChatModel {
 
@@ -917,7 +922,7 @@ private[webharness] final class ChatModel(
         val graphDestination = state.now().pending.flatMap(_.graphDestination)
         finishSavedTurn(source, id.value, params.agentId, head, error)
         graphDestination.foreach(_(id.value))
-        answer.foreach(text => completedReplies.emit(CompletedChatReply(id.value, text)))
+        answer.foreach(text => completedReplies.emit(CompletedChatReply(id.value, text, head)))
     }
   }
 
@@ -1049,8 +1054,8 @@ private[webharness] final class ChatModel(
       )
     }
     result match {
-      case Success(TurnOutcome.Succeeded(_, answer)) =>
-        completedReplies.emit(CompletedChatReply(id, answer.text))
+      case Success(TurnOutcome.Succeeded(session, answer)) =>
+        completedReplies.emit(CompletedChatReply(id, answer.text, session.head.filter(_ => session.id.value == id)))
       case _ => ()
     }
     // Inventory is independently subscribed: terminal replies never refetch session lists or history.

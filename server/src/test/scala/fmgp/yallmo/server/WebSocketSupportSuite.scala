@@ -6,6 +6,18 @@ import zio.*
 import zio.http.WebSocketFrame
 
 final class WebSocketSupportSuite extends ZSuite {
+  testZ("speech text and inline WAVs are redacted even in batches and responses") {
+    ZIO.succeed {
+      val traced = RpcWire.tracePayload(
+        """[{"method":"speech.synthesize","params":{"text":"unique-private-selection"}},{"result":{"wavBase64":"private-audio-bytes"}}]"""
+      )
+      assert(!traced.contains("unique-private-selection"))
+      assert(!traced.contains("private-audio-bytes"))
+      assert(traced.contains("redacted"))
+      assertEquals(RpcWire.MaxMessageBytes, 1024 * 1024)
+    }
+  }
+
   testZ("continuation bytes are decoded together even when UTF-8 is split across continuations") {
     for {
       text <- WebSocketText.make

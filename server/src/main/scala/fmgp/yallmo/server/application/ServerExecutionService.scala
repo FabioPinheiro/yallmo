@@ -514,29 +514,40 @@ final class ServerExecutionService private[application] (
             case MessagePayload.ToolCall(call) => call.name == fmgp.yallmo.tool.FunctionKey.scalamode
             case _                             => false
           }))
-        manual <- ZIO.foreach(scalamodeExecution) {
-          case ScalaExecutionEnvironment.JsNode =>
-            ZIO
-              .fromOption(application.manualJs.executor)
-              .orElseFail(JsonRpc.Error(ErrorCode.Rejected, application.manualJs.capabilities.reason))
-          case selected => checked(application.scalamodeExecutor(selected))
-        }
-        binding <- resolveForCaller(agentId, allowGitCommit, manual).catchAll {
-          case YallmoError.InvalidConfig(message)
-              if manual.nonEmpty && message == "Selected Scalamode implementation does not support execution environment selection" =>
-            ZIO.fail(JsonRpc.Error(ErrorCode.Rejected, message))
-          case error => checked(ZIO.fail(error))
-        }
-        _ <- ZIO
-          .fail(JsonRpc.Error(ErrorCode.Rejected, "Selected agent does not support audio input"))
-          .when(
-            input.payload.isInstanceOf[MessagePayload.AudioAttachment] &&
-              !binding.adapter.isInstanceOf[AudioAgent[?]]
-          )
-        _ <- checked(application.registerUser(author))
-        result <- checked(application.invoke(input, binding, manual))
+        result <- invokeConfigured(author, agentId, input, scalamodeExecution, allowGitCommit)
       } yield result
     }()
+
+  private def invokeConfigured(
+      author: AgentId,
+      agentId: AgentId,
+      input: Message,
+      scalamodeExecution: Option[ScalaExecutionEnvironment],
+      allowGitCommit: Boolean
+  ): IO[JsonRpc.Error, Message] =
+    for {
+      manual <- ZIO.foreach(scalamodeExecution) {
+        case ScalaExecutionEnvironment.JsNode =>
+          ZIO
+            .fromOption(application.manualJs.executor)
+            .orElseFail(JsonRpc.Error(ErrorCode.Rejected, application.manualJs.capabilities.reason))
+        case selected => checked(application.scalamodeExecutor(selected))
+      }
+      binding <- resolveForCaller(agentId, allowGitCommit, manual).catchAll {
+        case YallmoError.InvalidConfig(message)
+            if manual.nonEmpty && message == "Selected Scalamode implementation does not support execution environment selection" =>
+          ZIO.fail(JsonRpc.Error(ErrorCode.Rejected, message))
+        case error => checked(ZIO.fail(error))
+      }
+      _ <- ZIO
+        .fail(JsonRpc.Error(ErrorCode.Rejected, "Selected agent does not support audio input"))
+        .when(
+          input.payload.isInstanceOf[MessagePayload.AudioAttachment] &&
+            !binding.adapter.isInstanceOf[AudioAgent[?]]
+        )
+      _ <- checked(application.registerUser(author))
+      result <- checked(application.invoke(input, binding, manual))
+    } yield result
 
   /** Explicit read-only diagnostic; session lookup prevents unknown IDs from becoming a path lookup. */
   def providerRequest(sessionId: SessionId): IO[JsonRpc.Error, DiagnosticsRequest.Result] =
@@ -649,6 +660,18 @@ final class ServerExecutionService private[application] (
     case _: YallmoError.SessionHeadConflict  => JsonRpc.Error(ErrorCode.Conflict, "Session head changed")
     case _: YallmoError.SessionAlreadyExists =>
       JsonRpc.Error(ErrorCode.Conflict, "Session already exists")
+    case YallmoError.AgentExecutionFailed(_, _, cause: fmgp.yallmo.tts.TtsError) =>
+      import fmgp.yallmo.tts.TtsError.*
+      val reason = cause match {
+        case Busy                                      => "Speech service busy"
+        case TimedOut                                  => "Speech service timed out"
+        case ModelNotInstalled                         => "Speech model not installed"
+        case VoiceNotInstalled                         => "Speech voice not installed"
+        case InvalidAudio | ResponseTooLarge           => "Invalid speech audio"
+        case InvalidInput | NoSpeech | RequestTooLarge => "Invalid speech input"
+        case _                                         => "Speech service unavailable"
+      }
+      JsonRpc.Error(if cause == Busy then ErrorCode.Busy else ErrorCode.Rejected, reason)
     case _: YallmoError.InvalidMessage =>
       JsonRpc.Error(ErrorCode.Rejected, "Invalid message for this invocation")
     case _: YallmoError.InvalidAgentDecision =>

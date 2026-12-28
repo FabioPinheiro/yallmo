@@ -171,7 +171,7 @@ object App {
       () => ServerRestartModel.readyForLogin(),
       () => {
         recovery.stop()
-        speech.stop()
+        speech.disconnect()
         voice.disable()
         liveVoice.disable()
         chat.disable()
@@ -207,6 +207,7 @@ object App {
         sessionCreations.configure(info)
         scalamode.configure(info)
         branch.configure(info)
+        speech.configure(client, info)
         voice.configure(info)
         liveVoice.configure(info)
         providers.configure(info)
@@ -237,7 +238,7 @@ object App {
       restart.stop()
       recovery.stop()
       connected.set(false)
-      speech.stop()
+      speech.disconnect()
       titles.disable()
       archives.disable()
       heads.disable()
@@ -387,7 +388,7 @@ object App {
         if mounted && !intentionalClose then {
           connected.set(false)
           restart.disconnected()
-          speech.stop()
+          speech.disconnect()
           voice.disable()
           liveVoice.disable()
           chat.disable()
@@ -427,6 +428,7 @@ object App {
               ChatView.agentSelect(chat, scalamode.state.signal.map(_.pending).combineWith(branchBusy).map(_ || _))
             )
           ),
+          speech.controls(),
           liveControls.view(),
           div(
             cls := "debug-dictation",
@@ -437,7 +439,6 @@ object App {
           ),
           sectionTag(
             cls := "settings-section",
-            speech.autoReadButton(),
             button(
               typ := "button",
               idAttr := "compact-view",
@@ -694,6 +695,7 @@ object App {
       speech: MessageSpeech,
       pending: Signal[Boolean] = Val(false),
       getMessage: Option[MessageId => Future[MessageSnapshot]] = None,
+      conversation: Signal[String] = Val(""),
       beforeRead: Modifier[HtmlElement] = emptyMod
   ): HtmlElement = {
     val loaded = Var(Option.empty[MessageSnapshot])
@@ -756,7 +758,7 @@ object App {
             collapsed.set(false)
           }
         ),
-        speech.buttonFor(message.map(_.content.getOrElse("")))
+        speech.buttonFor(message, pending, conversation)
       ),
       div(
         cls := "message-body",

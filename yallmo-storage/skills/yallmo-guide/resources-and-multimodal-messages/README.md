@@ -16,6 +16,8 @@ Both use the same immutable `ResourceId`. A **reference** sends the identifier o
 
 ## Open questions
 
+When defining audio and document formats for message parts, revisit the [local TTS `AudioClip`](../../../../core/jvm/src/main/scala/fmgp/yallmo/tts/TtsProvider.scala). It represents temporary playback, not a stored message attachment. Which format information, if any, should the two share?
+
 | Topic | Question |
 | --- | --- |
 | [Inline reference syntax](open-questions/inline-reference-syntax.md) | How should literal examples, parentheses in paths and unknown kinds behave? |

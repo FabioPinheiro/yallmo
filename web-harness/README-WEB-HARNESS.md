@@ -389,13 +389,25 @@ as independent messages visible in the graph, without creating a chat session. L
 
 ## Read messages aloud
 
-Each message card (including tool messages and server-observed pending messages) has a small **Read** button. It reads the full
-message content verbatim, including Markdown/code and collapsed text, using the browser's default voice. It does not
+**Local voice:** Configure the ordered [`tts` list](../docs/examples/yallmo.yaml), start the selected service and restart the server with the updated Web Harness. As an operator, open **Controls & settings → Read aloud** and choose **Local · Piper · en_US-lessac-medium** or **Local · Kokoro · af_heart** in the example configuration. Changing voices stops the current queue. Click **Read** on any card with loaded visible text, including user messages, commentary and tool output. No saved message or session is required: pending and detached text can be read too. The client prepares and segments text once, then calls the operator-only `speech.synthesize` with the advertised `voiceId`. Complete WAVs return inline; playback never invokes an agent, uploads, downloads blobs or persists messages/audio. Short segments and a 512 KiB decoded WAV cap fit the unchanged 1 MiB WebSocket limit; a typed oversized-audio error splits only the unplayed segment. Reconnect invalidates old voice choices; no implicit engine/browser fallback. If autoplay is blocked, click **Play** in the panel.
+
+**Saved audio is separate:** explicitly invoke a configured `TtsAgent` (for example `narrator`) with `User(text)` to persist the input, child `AudioAttachment`, and generated WAV. This path does not depend on Read choices and works with `tts: []`. See [the two-path contract](../server/PROTOCOL.md#local-speech-optional) and [offline migration for legacy playback stores](../server/PROTOCOL.md#legacy-speech-stores).
+
+Both voices use the same speech preparation: Markdown links retain their labels, Mermaid blocks become “Diagram”, fenced code becomes “Code block”, and tables use the first header followed by “table”. Punctuation provides a short pause. The original message stays unchanged.
+
+Local playback starts loading the next segment when the current one starts playing. Each segment sends prepared text to the configured service without saving playback artifacts. Stop ends playback and prevents later requests, but doesn't undo synthesis already accepted. **Local Auto-read requires fresh opt-in** after selecting a local voice, changing voices or reconnecting. It works independently of browser speech support. Consent lasts only in memory and never inherits the saved Browser setting. Switching back to Browser restores the browser Auto-read preference.
+
+**Browser voice (default):** Each message card (including tool messages and server-observed pending messages) has a small **Read** button. It reads the prepared message content using the browser's default voice. It does not
 read card metadata or download attachments. Click **Stop** to cancel; reading another message replaces playback.
 Leaving the card's view, page exit and application unmount stop playback.
 
-The toolbar has **Auto-read: Off / On** immediately before the agent selector. It defaults to Off and remembers only
-this boolean preference in browser local storage (when available). When On, new successful submissions made through
+**Read aloud** sits between **Agent** and **Live dictation** in the right settings panel and phone drawer. During
+manual or automatic playback it shows **Preparing** or **Reading** and a shared **Stop** button. Closing the drawer
+does not cancel speech. The saved assistant card also shows Stop during Auto-read if its conversation, ID and text
+match the completed reply. The terminal head alone may refer to a different kind of message.
+
+**Auto-read** defaults to Off. Browser mode remembers only its boolean preference in browser local storage (when
+available); Local mode requires the separate, temporary consent described above. When On, new successful submissions made through
 Chat read their final assistant answer once, after execution completes, only while that conversation is active and Chat
 is visible. Intermediate commentary, reasoning/continuations, tool traffic, historical messages, and turns submitted by
 other clients are not automatically read. Opening/reloading history or enabling the toggle never replays old replies.
@@ -403,7 +415,7 @@ Turning it Off, switching conversations, leaving Chat, hiding the page or discon
 suppresses automatic playback without queueing it for later. Existing per-message Read/Stop controls remain available;
 the keyboard Stop speech command also stops automatic playback without disabling the preference.
 
-Reading uses native `speechSynthesis` and does **not** require a configured `Transcriber-Gemma4`, a microphone, a backend
+Browser reading uses native `speechSynthesis` and does **not** require a configured `Transcriber-Gemma4`, a microphone, a backend
 request or a new session. Unsupported browsers and empty messages have disabled buttons. Browser errors/stalls show
 a notification without retrying. Browser voices may use network services; local synthesis and audible output cannot
 be guaranteed. Text preparation is kept separate from playback for a future speech-ready summarization flow; no
@@ -555,10 +567,8 @@ Invocation waits only for known active dependencies with a bounded server read t
 
 ## Additive live dictation
 
-When a streaming transcription agent is configured, the right side of the Chat top bar groups **🌐 language**, **Live dictation**, and
-**Auto-read**, followed by the configured agent selector and **Reconnect**. Username, Log out, and the keyboard-mode
-hint stay on the left; connection status appears only while connecting, read-only, or disconnected, without repeating
-the signed-in username. The compact language picker offers EN, PT-PT, and AUTO. Click Live dictation to start, and click
+When a streaming transcription agent is configured, **Live dictation** follows **Read aloud** in the settings panel.
+The compact language picker offers EN, PT-PT, and AUTO. Click Live dictation to start, and click
 it again to stop/finalize; the pressed state indicates an active workflow while its label/width remain stable. Language
 changes are disabled during recording/finalization. Start can reject unsupported options on the actual engine. There
 is no capabilities preflight or multilingual vocabulary-hint input. The existing batch **Dictation** (WAV upload +
@@ -606,7 +616,7 @@ There are no mocked RPC responses or fake recognition in this harness. The follo
 `ws://host.docker.internal:6006/stream` passed all five scenarios using rebuilt production Yallmo assets/JARs after
 the agent-owned transcription change. The fifth scenario selects a second agent and verifies its Portuguese default
 and disabled audio retention independently of the first agent.
-Toolbar checks cover language/live/Auto-read order, fixed preview dimensions during text updates/finalization, mobile
+Settings checks cover Read aloud/Live dictation order, fixed preview dimensions during text updates/finalization, mobile
 viewport fit, and hiding/reopening the panel without interrupting recording.
 Recognition was real; concurrent chat used an isolated deterministic OAI backend. This does not establish actual chat
 model quality, Mac microphone behavior, or independent inspection of the host container. `--list` alone remains only discovery.

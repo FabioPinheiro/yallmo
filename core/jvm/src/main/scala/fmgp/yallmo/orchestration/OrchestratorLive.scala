@@ -348,6 +348,18 @@ final class OrchestratorLive[-R] private[orchestration] (
                   } yield current.lastOption.map(_.id)
             } yield head).uninterruptible
           }
+          override private[orchestration] def appendGeneratedAt(
+              payloads: Seq[MessagePayload],
+              expectedParent: Option[MessageId],
+              inference: Option[InferenceMetadata],
+              blobs: Chunk[Blob]
+          ): IO[YallmoError, Option[MessageId]] =
+            for {
+              _ <- ensureOpen
+              _ <- ZIO.foreachDiscard(blobs)(storage.putBlob)
+              head <- appendInferenceAt(payloads, expectedParent, inference)
+            } yield head
+
           override def rebase(
               base: MessageId,
               head: MessageId,
@@ -562,6 +574,13 @@ final class OrchestratorLive[-R] private[orchestration] (
       _ <- ZIO.foreachDiscard(accepted.payload.blobIds.distinct)(id => readBlob(id, BlobUploadLimits.AwaitTimeout))
       output <- execution.invoke(accepted.payload)
       _ <- AgentRunner.validateExternalPayload(output.payload)
+      _ <- ZIO
+        .fail(YallmoError.InvalidMessage("Unreferenced or duplicate invocation blobs"))
+        .unless(
+          output.blobs.map(_.id).distinct.size == output.blobs.size &&
+            output.blobs.forall(blob => output.payload.blobIds.contains(blob.id))
+        )
+      _ <- ZIO.foreachDiscard(output.blobs)(storage.putBlob)
       timestamp <- Clock.instant
       response <- persistMessage(
         Message(

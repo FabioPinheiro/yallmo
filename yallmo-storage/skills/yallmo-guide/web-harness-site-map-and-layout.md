@@ -45,9 +45,10 @@ Phone:   [ YALLMO ] [ <session name> ] [ Microphone / Settings ]
   - **Session:** on Chat, the session name followed by a single **Edit · Reload · Archive/Unarchive · Fork** action row. On Graph the heading is **Graph**, followed by metadata search, Branches, Author, Reorganize and Live. These no longer occupy a row above the content. The graph information sidebar stays separate.
   - A horizontal separator followed by **Controls & settings** introduces the existing controls below. Other pages show only **Controls & settings**, without an empty page section or separator.
   - **Agent:** chat-agent picker.
+  - **Read aloud:** Browser by default. Operators can select local voices in `tts` configuration order for manual reads of visible text in Chat and Graph, including pending/detached cards without a session. Read uses stateless `speech.synthesize` and never saves text/audio or invokes an agent. Read always uses the selected voice, without fallback. Local Auto-read requires fresh in-memory consent for the selected voice, independently of the saved browser preference; voice changes and reconnect clear local consent. Only new successful replies in the visible active Chat qualify, never history, recovered replies or partial/tool output. The shared player shows Preparing/Reading and Stop, or Play if the browser blocks audio. Closing the drawer does not cancel speech.
   - **Live dictation:** start/stop, language, transcription agent, preview, cancel; Chat only when available.
   - **Batch dictation (DEBUG only):** record/stop, timer and discard immediately after Live dictation; Chat only when the batch transcriber is available.
-  - **Playback:** read replies aloud.
+  - **Compact view:** group intermediate messages.
   - **Shared action stack (no Connection, Development or Interface headings or internal separators):** connection status, Reconnect, optional Rebuild & restart, DEBUG and commands/keyboard shortcuts.
     - **Rebuild & restart (authenticated administrator plus detected Linux user-unit support only):** with native modal confirmation, one-shot RPC submission and bounded read-only readiness checks. All active work is interrupted; returning to the site requires sign-in. `initialize.identity.admin` and advertised `server.restart` are both required; admin alone does not establish host support. Users default to `admin: false`; configure `users.<name>.admin: true` in the private server config to grant authority. Manual/non-systemd/non-Linux hosts run normally with no control.
   - **Account <username>:** username appears in the heading (no “Signed in as” line), followed by Log out.
@@ -69,6 +70,11 @@ Phone:   [ YALLMO ] [ <session name> ] [ Microphone / Settings ]
 │ Chat agent                       │
 │ [ Ananse                     ▾ ] │
 ├──────────────────────────────────┤
+│ READ ALOUD                       │
+│ [ Browser default            ▾ ] │
+│ [ Auto-read                    ] │
+│ Reading · New reply       [Stop] │
+├──────────────────────────────────┤
 │ LIVE DICTATION                   │
 │ [ 🎙 Start live dictation      ] │
 │ Language                         │
@@ -80,8 +86,7 @@ Phone:   [ YALLMO ] [ <session name> ] [ Microphone / Settings ]
 │ │ Your words appear here…      │ │
 │ └──────────────────────────────┘ │
 ├──────────────────────────────────┤
-│ PLAYBACK                         │
-│ [ Read replies aloud: Off      ] │
+│ [ Compact view                 ] │
 ├──────────────────────────────────┤
 │ ● Connected                      │
 │ [ Reconnect                    ] │

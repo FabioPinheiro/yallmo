@@ -1,6 +1,6 @@
 package fmgp.yallmo.orchestration
 
-import fmgp.yallmo.model.{Message, InferenceMetadata, MessageId, MessagePayload, YallmoError}
+import fmgp.yallmo.model.{Blob, Message, InferenceMetadata, MessageId, MessagePayload, YallmoError}
 import zio.{Chunk, IO, UIO}
 
 /** Orchestrator-owned active history for one ordinary submission.
@@ -50,6 +50,16 @@ trait ManagedHistory {
       inference: Option[InferenceMetadata]
   ): IO[YallmoError, Option[MessageId]] =
     InferenceMetadata.logUnstored(inference) *> appendAt(payloads, expectedParent)
+
+  /** Stores generated blobs before accepting their referencing output. Histories without blob storage fail closed. */
+  private[orchestration] def appendGeneratedAt(
+      payloads: Seq[MessagePayload],
+      expectedParent: Option[MessageId],
+      inference: Option[InferenceMetadata],
+      blobs: Chunk[Blob]
+  ): IO[YallmoError, Option[MessageId]] =
+    if blobs.isEmpty then appendInferenceAt(payloads, expectedParent, inference)
+    else zio.ZIO.fail(YallmoError.InvalidAgentDecision("This history cannot store generated blobs"))
 
   /** Appends only new payloads, allocating stable identities and scheduling ordered persistence without waiting for
     * disk. This is not a durability barrier.

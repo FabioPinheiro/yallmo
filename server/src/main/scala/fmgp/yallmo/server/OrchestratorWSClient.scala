@@ -84,6 +84,10 @@ final class OrchestratorWSClient private (
   def invokeAgent(params: AgentsInvoke.Params): IO[Error, fmgp.yallmo.model.Message] =
     request(AgentsInvoke.method, params)
 
+  /** Ephemeral synthesis: the complete bounded WAV is returned inline, never registered as a blob. */
+  def synthesizeSpeech(params: SpeechSynthesize.Params): IO[Error, SpeechSynthesize.Result] =
+    request(SpeechSynthesize.method, params)
+
   override def providerRequest(sessionId: SessionId): IO[Error, DiagnosticsRequest.Result] =
     request(DiagnosticsRequest.method, DiagnosticsRequest.Params(sessionId))
   override def listProviders: IO[Error, ProvidersList.Result] = request(ProvidersList.method, Empty())

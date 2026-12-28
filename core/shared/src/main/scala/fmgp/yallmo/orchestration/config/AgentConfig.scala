@@ -12,7 +12,8 @@ import zio.json.ast.Json
   * context construction.
   *
   * @param providerIds
-  *   providers available to the program; empty is structurally valid, but current native adapters require exactly one
+  *   providers available to the program; empty is structurally valid, but current native adapters require exactly one.
+  *   At the config boundary, singular `providerId` normalizes to one entry; supplying both spellings is rejected
   * @param config
   *   native model/systemPrompt/guidelines/thinkingLevel/parallelToolCalls settings used during request assembly
   * @param capabilities
@@ -42,6 +43,19 @@ object AgentConfig {
         Left("scalamodeExecution must be jvm, js-node or jvm-unrestricted when supplied")
       case value: Json.Obj if value.fields.exists { case (key, field) => key == "budget" && field == Json.Null } =>
         Left("Agent budget must be an object when supplied")
+      case value: Json.Obj if value.fields.exists(_._1 == "providerId") =>
+        if value.fields.exists(_._1 == "providerIds") then Left("Use providerId or providerIds, not both")
+        else
+          value.fields.collectFirst { case ("providerId", id: Json.Str) => id } match {
+            case Some(id) =>
+              derived.decoder.fromJsonAST(
+                Json.Obj(
+                  value.fields.filterNot(_._1 == "providerId") :+
+                    ("providerIds" -> Json.Arr(id))
+                )
+              )
+            case None => Left("providerId must be a string")
+          }
       case value => derived.decoder.fromJsonAST(value)
     }
   )

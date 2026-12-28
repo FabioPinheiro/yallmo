@@ -43,7 +43,7 @@ final case class ResolvedAgent private[orchestration] (
   def systemPrompt: String = context.systemPrompt
 }
 
-/** One provider-free text turn; also denies direct tool invocations, which do not call next. */
+/** One provider-free text or audio turn; also denies direct tool invocations, which do not call next. */
 object ProviderFreeAgentProgram {
   def apply(
       adapter: Agent[Any],
@@ -63,9 +63,11 @@ object ProviderFreeAgentProgram {
             )
         )
         text = response.output.collect { case MessagePayload.Assistant(value, _) => value }.mkString
+        audioOnly = response.output.nonEmpty && response.output.forall(_.isInstanceOf[MessagePayload.AudioAttachment])
+        textOnly = text.trim.nonEmpty && response.output.forall(_.isInstanceOf[MessagePayload.Assistant])
         _ <- ZIO
-          .fail(YallmoError.InvalidAgentDecision(s"Agent '${AgentId.value(id)}' must return a non-blank text answer"))
-          .unless(text.trim.nonEmpty && response.output.forall(_.isInstanceOf[MessagePayload.Assistant]))
-      } yield AgentTurn(Some(MessagePayload.Assistant(text)), AgentDecision.FinalAnswer(text))
+          .fail(YallmoError.InvalidAgentDecision(s"Agent '${AgentId.value(id)}' must return non-blank text or audio"))
+          .unless(textOnly || audioOnly)
+      } yield AgentTurn(response.output, AgentDecision.FinalAnswer(text), response.inference, response.blobs)
   }
 }

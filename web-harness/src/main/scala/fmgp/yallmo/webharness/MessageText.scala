@@ -18,10 +18,8 @@ object MessageText {
     if role == "tool_call" || role == "tool_result" then text.fromJson[Json].map(_.toJsonPretty).getOrElse(text)
     else text
 
-  /** Speech text is deliberately verbatim and independent of visual JSON formatting. Keep text preparation separate
-    * from playback so a future speech-ready summary can use the same player.
-    */
-  def forSpeech(text: String): String = text
+  /** Use the same projection as the server, independently of visual formatting. */
+  def forSpeech(text: String): String = fmgp.yallmo.model.SpeechText.prepare(text)
 
   def isLong(text: String): Boolean =
     text.length > 1200 || text.linesIterator.take(17).size > 16

@@ -3,11 +3,33 @@ package fmgp.yallmo.orchestration
 import fmgp.yallmo.tool.{FunctionCall, FunctionCallId, FunctionKey, FunctionToolDefinition}
 
 import fmgp.yallmo.model.*
-import fmgp.yallmo.model.llm.{AgentTurnRequest, AgentTurnResponse, JsonSchema}
+import fmgp.yallmo.model.llm.{AgentTurnRequest, AgentTurnResponse, JsonSchema, LlmStopReason}
+import fmgp.yallmo.orchestration.config.AgentCapabilities
 import munit.ZSuite
 import zio.*
 
 final class ResolvedAgentSuite extends ZSuite {
+  testZ("provider-free audio output retains blobs through the program and runner invocation") {
+    val blob = Blob(BlobId.fresh(), Chunk[Byte](1, 2))
+    val audio = MessagePayload.AudioAttachment(blob.id, AudioFormat.Wav)
+    val adapter = new Agent[Any] {
+      val id = AgentId("narrator")
+      def turn(request: AgentTurnRequest): IO[YallmoError, AgentTurnResponse] =
+        ZIO.succeed(AgentTurnResponse(Chunk(audio), LlmStopReason.Stop, blobs = Chunk(blob)))
+    }
+    val program = ProviderFreeAgentProgram(adapter, AgentCapabilities(), Blob.unavailable)
+    val context = StaticContext[Any]("")
+    for {
+      turn <- program.next(AgentTask("hello"), context, RunContext(Chunk(MessagePayload.User("hello")), None))
+      output <- new AgentRunner[Any](Map.empty).invocation(program, context).invoke(MessagePayload.User("hello"))
+    } yield {
+      assertEquals(turn.output, Chunk(audio))
+      assertEquals(turn.blobs, Chunk(blob))
+      assertEquals(turn.decision, AgentDecision.FinalAnswer(""))
+      assertEquals(output, InvocationOutput(audio, blobs = Chunk(blob)))
+    }
+  }
+
   testZ("resolved invocation consumes its cached effective context and retains permission and schema checks")(
     ZIO.suspendSucceed {
       val id = AgentId("resolved")

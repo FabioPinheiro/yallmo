@@ -18,6 +18,8 @@
 | `ToolOutput` | `tool_result` | `tool` message linked by `tool_call_id` | `function_call_output` item linked by `call_id` |
 | `Workspace` | `workspace` | Omitted | Omitted |
 
+`TtsAgent` deliberately reuses `AudioAttachment` for generated WAV responses. Its response is authored by the configured narrator and parented to the accepted `User` input; that does not change the payload's global User role or the provider projections above. Web Harness Read is ephemeral `speech.synthesize` and creates no messages or blobs. Legacy `SpeechRequest`/`SpeechClip` payloads are retired; affected stores require [offline migration](../../../server/PROTOCOL.md#legacy-speech-stores) before cutover.
+
 ### Bedrock Converse and DeepSeek role mappings
 
 The shared mappings describe placement only; neither provider is enabled by them. In Bedrock Converse, `System` and `Developer` use the request-level `system` field, and `ToolResult` is a `toolResult` block in a `user` message. In DeepSeek, `System` and `Developer` map to `system`, and `ToolResult` maps to `tool`. `Context` may use `latest_reminder` only when applicable to the selected endpoint; it is not a universal wire role. OpenAI Codex Responses continues to use its distinct typed input items as shown above.

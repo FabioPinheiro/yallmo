@@ -26,16 +26,16 @@ final class LocalTtsConfigSuite extends FunSuite {
   private def parse(yaml: String) = ConfigDocument.parse(Path.of("yallmo.yaml"), yaml, Map.empty)
 
   private def withDefault(id: String, voice: String): String =
-    providers + s"""defaultTts:
-                   |  providerId: "$id"
-                   |  voice: "$voice"
+    providers + s"""tts:
+                   |  - providerId: "$id"
+                   |    voice: "$voice"
                    |""".stripMargin
 
   private def selected(yaml: String) = {
     val document = parse(yaml).fold(error => fail(error.getMessage), identity)
     assertEquals(document.config.toJson.fromJson[Config], Right(document.config))
     Unsafe.unsafe { unsafe ?=>
-      Runtime.default.unsafe.run(document.configuration.defaultTts).getOrThrowFiberFailure()
+      Runtime.default.unsafe.run(document.configuration.firstTts).getOrThrowFiberFailure()
     }
   }
 
@@ -56,16 +56,27 @@ final class LocalTtsConfigSuite extends FunSuite {
       Some(ConfigService.ResolvedTts(ProviderId.unsafe("second"), kokoro, "af_heart"))
     )
     assertEquals(selected(providers), None)
+    assertEquals(selected(providers + "tts: []"), None)
     assertEquals(selected("{}"), None)
+  }
+
+  test("tts preserves order, permits several voices per provider and rejects repeated pairs") {
+    val yaml = withDefault("second", "af_heart") +
+      "  - {providerId: first, voice: lessac}\n  - {providerId: second, voice: am_adam}\n"
+    assertEquals(selected(yaml).map(_.provider.model), Some("kokoro"))
+    assertEquals(parse(yaml).toOption.get.config.tts.map(_.voice), List("af_heart", "lessac", "am_adam"))
+    assert(parse(yaml.replace("am_adam", "af_heart")).isLeft)
+    assert(parse(yaml.replace("am_adam", "' '")).isLeft)
+    assert(parse(yaml.replace("providerId: first", "providerId: chat")).isLeft)
   }
 
   test("missing and non-speech selections fail instead of picking another engine") {
     for id <- List("missing", "chat") do assert(parse(withDefault(id, "af_heart")).isLeft)
   }
 
-  test("defaultTts requires both a provider ID and a nonblank voice") {
-    assert(parse(providers + "defaultTts: {providerId: first}").isLeft)
-    assert(parse(providers + "defaultTts: {voice: af_heart}").isLeft)
+  test("each tts entry requires both a provider ID and a nonblank voice") {
+    assert(parse(providers + "tts: [{providerId: first}]").isLeft)
+    assert(parse(providers + "tts: [{voice: af_heart}]").isLeft)
     for voice <- List("", "   ") do assert(parse(withDefault("first", voice)).isLeft)
   }
 
@@ -84,6 +95,34 @@ final class LocalTtsConfigSuite extends FunSuite {
       assert(result.isLeft)
       assert(!result.swap.toOption.get.getMessage.contains("secret"))
     }
+  }
+
+  test("singular TtsAgent providerId YAML works offline independently of Read choices") {
+    val agent = """agents:
+      |  narrator:
+      |    agentType: TtsAgent
+      |    providerId: "second"
+      |    config:
+      |      voice: "af_heart"
+      |""".stripMargin
+    val yaml = providers + "tts: []\n" + agent
+    val definition = parse(yaml).toOption.get.config.agents(AgentId("narrator"))
+    assertEquals(definition.providerIds, Seq(ProviderId.unsafe("second")))
+    assertEquals(TtsAgentConfig.decode(definition), Right(TtsAgentConfig("af_heart")))
+    assertEquals(
+      parse(yaml.replace("providerId: \"second\"", "providerIds: [second]")).toOption.get.config
+        .agents(AgentId("narrator")),
+      definition
+    )
+    for invalid <- List(
+        yaml.replace("providerId: \"second\"", "providerId: second\n    providerIds: [second]"),
+        yaml.replace("providerId: \"second\"", "providerIds: [first, second]"),
+        yaml.replace("providerId: \"second\"", "providerId: chat"),
+        yaml.replace("providerId: \"second\"", "providerIds: []"),
+        yaml.replace("voice: \"af_heart\"", "voice: ' '"),
+        yaml.replace("voice: \"af_heart\"", "other: value")
+      )
+    do assert(parse(invalid).isLeft)
   }
 
   test("speech output cannot be used as an agent inference provider") {

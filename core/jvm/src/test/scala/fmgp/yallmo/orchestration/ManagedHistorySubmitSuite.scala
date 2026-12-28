@@ -23,6 +23,72 @@ final class ManagedHistorySubmitSuite extends FunSuite {
   private val failure = YallmoError.InvalidConfig("injected storage failure")
 
   for backend <- List("memory", "filesystem") do {
+    test(s"$backend: generated blobs are durable before referencing output is saved") {
+      withStorage(backend) { storage =>
+        val blob = Blob(BlobId.fresh(), Chunk[Byte](1, 2))
+        val audio = MessagePayload.AudioAttachment(blob.id, AudioFormat.Wav)
+        val probe = new StorageProbe(storage) {
+          override def putMessage(message: Message) =
+            ZIO.foreachDiscard(message.payload.blobIds)(id => storage.getBlob(id)) *> super.putMessage(message)
+        }
+        val program = new AgentInstance[Any] {
+          val id = agentId
+          def next(task: AgentTask, context: StaticContext[Any], current: RunContext) =
+            ZIO.succeed(AgentTurn(Seq(audio), AgentDecision.FinalAnswer(""), blobs = Chunk(blob)))
+        }
+        for {
+          orchestrator <- make(probe)
+          result <- orchestrator.submit(
+            sessionId,
+            userId,
+            AgentTask("read me"),
+            new AgentRunner[Any](Map.empty).execution(program, context)
+          )
+          reopened <- reload(storage)
+          saved <- reopened.loadSession(sessionId)
+          bytes <- reopened.getBlob(blob.id)
+        } yield {
+          assertEquals(result.newMessages, Chunk(Message.User("read me"), audio))
+          assertEquals(saved.messages.map(_.payload), result.newMessages)
+          assertEquals(bytes, blob)
+        }
+      }
+    }
+
+    test(s"$backend: blob write failure never accepts or publishes referencing output") {
+      withStorage(backend) { storage =>
+        val blob = Blob(BlobId.fresh(), Chunk[Byte](1, 2))
+        val audio = MessagePayload.AudioAttachment(blob.id, AudioFormat.Wav)
+        val probe = new StorageProbe(storage) {
+          override def putBlob(blob: Blob): IO[YallmoError, Unit] = ZIO.fail(failure)
+        }
+        val program = new AgentInstance[Any] {
+          val id = agentId
+          def next(task: AgentTask, context: StaticContext[Any], current: RunContext) =
+            ZIO.succeed(AgentTurn(Seq(audio), AgentDecision.FinalAnswer(""), blobs = Chunk(blob)))
+        }
+        for {
+          orchestrator <- make(probe)
+          result <- orchestrator
+            .submit(
+              sessionId,
+              userId,
+              AgentTask("read me"),
+              new AgentRunner[Any](Map.empty).execution(program, context)
+            )
+            .either
+          messages <- storage.listMessages
+          saved <- storage.loadSession(sessionId)
+          blobs <- storage.listBlobIds
+        } yield {
+          assert(result.isLeft)
+          assertEquals(messages.map(_.payload), Chunk(Message.User("read me")))
+          assertEquals(saved.messages.map(_.payload), Chunk(Message.User("read me")))
+          assertEquals(blobs, Chunk.empty)
+        }
+      }
+    }
+
     test(s"$backend: managed inference sees newest rendering guidance without changing accepted history") {
       withStorage(backend) { storage =>
         val firstSnapshot = ClientCapabilities(true, false, false, false, false, false, false)

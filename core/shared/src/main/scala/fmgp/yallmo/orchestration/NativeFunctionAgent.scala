@@ -112,7 +112,8 @@ final case class NativeFunctionAgent[R <: Agent[Any]](
                     LlmAction.CallExternalFunction(ExternalFunctionCall(call.name, call.argumentsJson, Some(call.id)))
                   )
                 ),
-                response.inference
+                response.inference,
+                response.blobs
               )
             )
           else
@@ -126,7 +127,8 @@ final case class NativeFunctionAgent[R <: Agent[Any]](
                 AgentTurn(
                   response.output,
                   AgentDecision.FinalAnswer(text),
-                  response.inference
+                  response.inference,
+                  response.blobs
                 )
               )
         }

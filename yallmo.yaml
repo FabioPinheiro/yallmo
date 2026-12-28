@@ -1,7 +1,9 @@
-# For Kokoro, use providerId: "tts-kokoro" and voice: "af_heart".
-defaultTts:
-  providerId: "tts-piper"
-  voice: "en_US-lessac-medium"
+# Manual Read options for the Web Harness.
+tts:
+  - providerId: "tts-piper"
+    voice: "en_US-lessac-medium"
+  - providerId: "tts-kokoro"
+    voice: "af_heart"
 users:
   fabio:
     # python3 -c 'import getpass, hashlib, secrets; p = getpass.getpass("Password: "); s = secrets.token_bytes(16); print("pbkdf2-sha256$600000$" + s.hex() + "$" + hashlib.pbkdf2_hmac("sha256", p.encode("utf-8"), s, 600000, dklen=32).hex())'
@@ -38,6 +40,11 @@ remotes:
     hostKeyFingerprint: SHA256:w+RUg/QJFranEFijXJA/3LtXO0YB3p6VxhMd+1jwYBQ
     directory: /home/fabio
 agents:
+  narrator:
+    agentType: TtsAgent
+    providerId: "tts-kokoro"
+    config:
+      voice: "af_heart"
   portfolio:
     agentType: ChatGPTAgent
     providerIds: [sbx-openai]
@@ -236,6 +243,12 @@ agents:
       model: gpt-6.1-sol
       thinkingLevel: high
       systemPrompt: You are Sol, a coding assistant running inside yallmo, a coding agent harness. Help users inspect files, run commands, and modify code.
+      guidelines:
+      - Use bash for file operations like ls, rg, and find when dedicated tools aren’t enabled.
+      - Use read to examine files instead of cat or sed.
+      - Use edit for targeted changes. Batch edits to one file in a single call, using short, exact, unique, non-overlapping matches.
+      - Use write only for new files or complete rewrites.
+      - Be concise and show file paths clearly.
 providers:
   tts-piper:
     providerType: LocalTts

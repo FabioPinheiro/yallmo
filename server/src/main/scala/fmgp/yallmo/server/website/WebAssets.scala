@@ -36,10 +36,12 @@ private[server] object WebAssets {
       }
     loaded.fold(
       reason => {
-        java.lang.System.getLogger(getClass.getName).log(
-          java.lang.System.Logger.Level.WARNING,
-          s"Diagram sandbox scripts disabled: $reason ($diagramHashResource). Rebuild/package the frontend."
-        )
+        java.lang.System
+          .getLogger(getClass.getName)
+          .log(
+            java.lang.System.Logger.Level.WARNING,
+            s"Diagram sandbox scripts disabled: $reason ($diagramHashResource). Rebuild/package the frontend."
+          )
         ""
       },
       identity
@@ -97,7 +99,7 @@ private[server] object WebAssets {
       .addHeader(
         "Content-Security-Policy",
         // Diagrams use client-created sandbox documents and ordinary JS assets.
-        s"default-src 'none'; script-src 'self'$diagramScriptHashes; style-src 'self' 'unsafe-inline'; frame-src 'self'; connect-src 'self'${host
+        s"default-src 'none'; script-src 'self'$diagramScriptHashes; style-src 'self' 'unsafe-inline'; frame-src 'self'; media-src blob:; connect-src 'self'${host
             .fold("")(value => s" ws://$value")}; base-uri 'none'; frame-ancestors 'none'"
       )
   }

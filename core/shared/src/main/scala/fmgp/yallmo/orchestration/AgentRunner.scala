@@ -124,13 +124,17 @@ final class AgentRunner[R](
                   .fromEither(turn.messagesWithCalls(Chunk.empty))
                   .tapError(_ => InferenceMetadata.logUnstored(turn.inference))
                 result <- (turn.decision match {
+                  case AgentDecision.FinalAnswer(_)
+                      if turn.output.size == 1 &&
+                        turn.output.head.isInstanceOf[MessagePayload.AudioAttachment] =>
+                    ZIO.succeed(InvocationOutput(turn.output.head, turn.inference, turn.blobs))
                   case AgentDecision.FinalAnswer(text) if text.trim.nonEmpty =>
                     val answer = turn.output.reverseIterator
                       .collectFirst {
                         case assistant: MessagePayload.Assistant if assistant.text == text => assistant
                       }
                       .getOrElse(MessagePayload.Assistant(text))
-                    ZIO.succeed(InvocationOutput(answer, turn.inference))
+                    ZIO.succeed(InvocationOutput(answer, turn.inference, turn.blobs))
                   case AgentDecision.FinalAnswer(_) =>
                     ZIO.fail(YallmoError.InvalidAgentDecision("Agent invocation must return a non-blank answer"))
                   case AgentDecision.Actions(_) =>
@@ -241,7 +245,7 @@ final class AgentRunner[R](
             generated <- ZIO
               .fromEither(agentTurn.messagesWithCalls(Chunk.empty))
               .tapError(_ => InferenceMetadata.logUnstored(agentTurn.inference))
-            _ <- history.appendInferenceAt(generated, fence, agentTurn.inference)
+            _ <- history.appendGeneratedAt(generated, fence, agentTurn.inference, agentTurn.blobs)
             finalSnapshot <- history.messages.map(messages =>
               RunContext(messages.map(_.payload), executionId = Some(executionId), cacheKey = cacheKey)
             )
@@ -270,7 +274,7 @@ final class AgentRunner[R](
                 budget,
                 actionCount,
                 history,
-                history.appendInferenceAt(generated, fence, agentTurn.inference),
+                history.appendGeneratedAt(generated, fence, agentTurn.inference, agentTurn.blobs),
                 executionId,
                 cacheKey
               )
@@ -568,8 +572,13 @@ object AgentRunner {
     }
 
   def invocation(agent: ResolvedAgent, scalamodeExecutor: Option[ScalaExecutor] = None): AgentInvocation[Any] =
-    new AgentRunner[Any](agent.functions.map(tool => tool.definition.name -> tool).toMap)
-      .invocationWithContext(agent.program, agent.context, agent.budget, resolved = true, scalamodeExecutor)
+    agent.adapter match {
+      case direct: AgentInvocation[?] if scalamodeExecutor.isEmpty =>
+        direct.asInstanceOf[AgentInvocation[Any]]
+      case _ =>
+        new AgentRunner[Any](agent.functions.map(tool => tool.definition.name -> tool).toMap)
+          .invocationWithContext(agent.program, agent.context, agent.budget, resolved = true, scalamodeExecutor)
+    }
 
   val LogAnnotationKey = "agentRunnerId"
 }

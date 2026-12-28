@@ -184,6 +184,7 @@ private[webharness] object ConversationGraphView {
                       client,
                       speech,
                       getMessage = Some(getMessage),
+                      conversation = Val(id),
                       beforeRead = recovery.controls(message)
                     )
                   }),
@@ -212,7 +213,7 @@ private[webharness] object ConversationGraphView {
                 child <-- EventStream
                   .fromFuture(
                     getMessage(messageId)
-                      .map(value => App.messageCard(value, Val(value), client, speech))
+                      .map(value => App.messageCard(value, Val(value), client, speech, conversation = Val(id)))
                       .recover { case NonFatal(error) => p(cls := "error", role := "alert", error.getMessage) }
                   )
                   .startWith(p(role := "status", "Loading message…"))

@@ -90,10 +90,11 @@ final case class AgentTurnRequest(
     } yield this
 }
 
-/** One parsed provider response. [[output]] preserves the provider's response ordering. */
+/** One parsed response. [[output]] preserves response ordering; generated [[blobs]] must be persisted before output. */
 final case class AgentTurnResponse(
     output: Chunk[MessagePayload],
     stopReason: LlmStopReason,
     responseId: Option[String] = None,
-    inference: Option[InferenceMetadata] = None
+    inference: Option[InferenceMetadata] = None,
+    blobs: Chunk[Blob] = Chunk.empty
 )

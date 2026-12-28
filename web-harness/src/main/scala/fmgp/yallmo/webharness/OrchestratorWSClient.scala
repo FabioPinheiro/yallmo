@@ -200,6 +200,16 @@ final class OrchestratorWSClient private[webharness] (
     request(ScalamodeCapabilities.method, Empty())
 
   def invokeAgent(params: AgentsInvoke.Params): Future[Message] = request(AgentsInvoke.method, params)
+
+  def synthesizeSpeech(params: SpeechSynthesize.Params): Future[Array[Byte]] =
+    request[SpeechSynthesize.Params, SpeechSynthesize.Result](SpeechSynthesize.method, params).map { result =>
+      if result.wavBase64.length > ((SpeechSynthesize.MaxWavBytes + 2) / 3) * 4 then
+        throw new RuntimeException("Oversized speech audio")
+      val bytes = decodeBase64(result.wavBase64)
+      if bytes.isEmpty || bytes.length > SpeechSynthesize.MaxWavBytes then
+        throw new RuntimeException("Invalid speech audio")
+      bytes
+    }
   def uploadBlob(params: BlobsUpload.Params): Future[BlobsUpload.Result] = request(BlobsUpload.method, params)
   def providers(): Future[ProvidersList.Result] = request(ProvidersList.method, Empty())
   def startProviderLogin(params: ProvidersLoginStart.Params): Future[ProvidersLoginStart.Result] =
@@ -398,9 +408,10 @@ final class OrchestratorWSClient private[webharness] (
       val id = nextId.toString
       val result = Promise[Json]()
       // Execution is terminal-response only and may legitimately outlast a read deadline.
+      val deadline = if method == SpeechSynthesize.method then SpeechQueue.LoadTimeoutMillis else timeoutMillis
       val timer = Option.when(
         !terminal && method != AgentsInvoke.method && method != ProvidersLoginComplete.method
-      )(setTimeout(timeoutMillis) {
+      )(setTimeout(deadline) {
         pending.get(id).foreach { entry =>
           val error = new RequestTimeout(method)
           // A late subscribe result has an unknown remote ID; close so server scope cleanup cannot be lost.

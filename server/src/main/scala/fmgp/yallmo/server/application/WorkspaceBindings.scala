@@ -160,19 +160,35 @@ private[application] final class WorkspaceBindings private (
               }
             case RemoteToolDefinition.Status =>
               RemoteToolDefinition.status.invoke(call)(_ => snapshot(workspace, remote))
-            case RemoteToolDefinition.Disconnect => RemoteToolDefinition.disconnect.invoke(call)(_ => changed(local))
-            case RemoteToolDefinition.Connect    =>
+            case RemoteToolDefinition.Disconnect =>
+              RemoteToolDefinition.disconnect.invoke(call) { _ =>
+                ZIO.logInfo(
+                  "remoteDisconnect requested; returning to local workspace routing (shared SSH transport retained)"
+                ) *>
+                  changed(local)
+              }
+            case RemoteToolDefinition.Connect =>
               RemoteToolDefinition.connect.invoke(call) { args =>
-                for {
-                  target <- ZIO
-                    .fromOption(targets.get(args.target))
-                    .orElseFail(failure(call.functionKey, "Unknown remote target"))
-                  ssh <- transport(args.target, call.functionKey)
-                  directory <- ssh
-                    .resolveCwd("/", target.directory)
-                    .mapError(error => failure(call.functionKey, error.getMessage))
-                  result <- changed(WorkspaceContext.SSH(args.target, directory))
-                } yield result
+                ZIO.logAnnotate("ssh.target", MachineId.value(args.target)) {
+                  (for {
+                    _ <- ZIO.logInfo("remoteConnect requested; validating SSH target and directory")
+                    target <- ZIO
+                      .fromOption(targets.get(args.target))
+                      .orElseFail(failure(call.functionKey, "Unknown remote target"))
+                    ssh <- transport(args.target, call.functionKey)
+                    directory <- ssh
+                      .resolveCwd("/", target.directory)
+                      .mapError(error => failure(call.functionKey, error.getMessage))
+                    result <- changed(WorkspaceContext.SSH(args.target, directory))
+                    _ <- ZIO.logInfo(
+                      "remoteConnect succeeded; SSH target and directory validated for workspace selection"
+                    )
+                  } yield result)
+                    .tapError(error =>
+                      ZIO.logWarning(s"remoteConnect failed; workspace unchanged: ${error.getMessage}")
+                    )
+                    .onInterrupt(ZIO.logInfo("remoteConnect interrupted; workspace unchanged"))
+                }
               }
             case _ => ZIO.fail(failure(call.functionKey, "Unknown workspace control"))
           }

@@ -26,14 +26,15 @@ import scala.jdk.CollectionConverters.*
   * never dials. Idle expiry releases the socket; only pending readiness may retry, never dispatched commands.
   */
 final class SshWorkspace private (
-    target: RemoteTargetConfig,
+    target: (MachineId, RemoteTargetConfig),
     state: Ref[SshWorkspace.State],
     gate: Semaphore,
     idleTimeout: Duration
 ) extends BashExecutor.Workspace {
   import SshWorkspace.*
 
-  val directory: String = target.directory
+  private val (machine, config) = target
+  val directory: String = config.directory
 
   def status: UIO[TransportState] = state.get.map { current =>
     if current.closed then TransportState.Closed
@@ -155,63 +156,73 @@ final class SshWorkspace private (
   }
 
   private def invalidate(client: SSHClient): UIO[Unit] = gate.withPermit {
-    state.update(s => s.copy(client = s.client.filterNot(_ eq client))) *> close(client)
+    ZIO.logAnnotate("ssh.target", MachineId.value(machine)) {
+      ZIO.logWarning("SSH transport lost; subsequent calls must reconnect; dispatched commands are not replayed") *>
+        state.update(s => s.copy(client = s.client.filterNot(_ eq client))) *> close(client)
+    }
   }
 
   private def connect: IO[Failure, SSHClient] =
-    ZIO.scoped {
-      for {
-        client <- ZIO.acquireReleaseExit(
-          ZIO
-            .attemptBlocking {
-              val config = new DefaultConfig()
-              config.setLoggerFactory(silentLoggerFactory)
-              config.setKeepAliveProvider(KeepAliveProvider.KEEP_ALIVE)
-              new SSHClient(config)
-            }
-            .mapError(_ => Failure.Unavailable)
-        )((client, exit) => ZIO.when(exit.isFailure)(close(client)).unit)
-        rejected <- ZIO.succeed(new AtomicBoolean(false))
-        agentFailed <- ZIO.succeed(new AtomicBoolean(false))
-        credential <- ZIO
-          .attemptBlocking {
-            client.addHostKeyVerifier(hostVerifier(rejected))
-            credentialFor(client, agentFailed)
-          }
-          .mapError(_ => Failure.Credentials)
-        _ <- ZIO
-          .attemptBlockingCancelable {
-            client.setConnectTimeout(10000)
-            client.setTimeout(10000)
-            client.getTransport.setTimeoutMs(10000)
-            client.getConnection.setTimeoutMs(10000)
-            client.connect(target.host, target.port)
-            credential.authenticate(client, target.user)
-            // Bound handshakes, not quiet commands: liveness after authentication is owned by keepalives.
-            client.getSocket.setSoTimeout(0)
-            client.getConnection.getKeepAlive.setKeepAliveInterval(15)
-            client.getConnection.getKeepAlive.asInstanceOf[KeepAliveRunner].setMaxAliveCount(3)
-          }(close(client))
-          .mapError { error =>
-            if rejected.get() then Failure.HostKey
-            else if agentFailed.get() then Failure.Credentials
-            else if error.isInstanceOf[UserAuthException] then Failure.Authentication
-            else if !client.isConnected then Failure.Unavailable
-            else Failure.Credentials
-          }
-        validation <- run(client, validationCommand("/"), 1024)
-          .mapError(error => if !healthy(client) then Failure.Unavailable else error)
-          .timeoutFail(Failure.Unavailable)(15.seconds)
-        _ <- ZIO.fail(Failure.Directory).unless(validation.exitCode == 0)
-        _ <- state.update(_.copy(client = Some(client)))
-      } yield client
+    ZIO.logAnnotate("ssh.target", MachineId.value(machine)) {
+      ZIO
+        .scoped {
+          for {
+            _ <- ZIO.logInfo("SSH connection attempt started")
+            client <- ZIO.acquireReleaseExit(
+              ZIO
+                .attemptBlocking {
+                  val config = new DefaultConfig()
+                  config.setLoggerFactory(silentLoggerFactory)
+                  config.setKeepAliveProvider(KeepAliveProvider.KEEP_ALIVE)
+                  new SSHClient(config)
+                }
+                .mapError(_ => Failure.Unavailable)
+            )((client, exit) => ZIO.when(exit.isFailure)(close(client)).unit)
+            rejected <- ZIO.succeed(new AtomicBoolean(false))
+            agentFailed <- ZIO.succeed(new AtomicBoolean(false))
+            credential <- ZIO
+              .attemptBlocking {
+                client.addHostKeyVerifier(hostVerifier(rejected))
+                credentialFor(client, agentFailed)
+              }
+              .mapError(_ => Failure.Credentials)
+            _ <- ZIO
+              .attemptBlockingCancelable {
+                client.setConnectTimeout(10000)
+                client.setTimeout(10000)
+                client.getTransport.setTimeoutMs(10000)
+                client.getConnection.setTimeoutMs(10000)
+                client.connect(config.host, config.port)
+                credential.authenticate(client, config.user)
+                // Bound handshakes, not quiet commands: liveness after authentication is owned by keepalives.
+                client.getSocket.setSoTimeout(0)
+                client.getConnection.getKeepAlive.setKeepAliveInterval(15)
+                client.getConnection.getKeepAlive.asInstanceOf[KeepAliveRunner].setMaxAliveCount(3)
+              }(close(client))
+              .mapError { error =>
+                if rejected.get() then Failure.HostKey
+                else if agentFailed.get() then Failure.Credentials
+                else if error.isInstanceOf[UserAuthException] then Failure.Authentication
+                else if !client.isConnected then Failure.Unavailable
+                else Failure.Credentials
+              }
+            validation <- run(client, validationCommand("/"), 1024)
+              .mapError(error => if !healthy(client) then Failure.Unavailable else error)
+              .timeoutFail(Failure.Unavailable)(15.seconds)
+            _ <- ZIO.fail(Failure.Directory).unless(validation.exitCode == 0)
+            _ <- state.update(_.copy(client = Some(client)))
+            _ <- ZIO.logInfo("SSH connection established and authenticated")
+          } yield client
+        }
+        .tapError(error => ZIO.logWarning(s"SSH connection attempt failed: ${error.getMessage}"))
+        .onInterrupt(ZIO.logInfo("SSH connection attempt interrupted"))
     }
 
   /** Exactly one host-key trust source: a configured known_hosts file or a pinned SHA-256 fingerprint. */
   private def hostVerifier(rejected: AtomicBoolean): HostKeyVerifier =
-    val delegate: HostKeyVerifier = target.knownHosts match
+    val delegate: HostKeyVerifier = config.knownHosts match
       case Some(path) => new OpenSSHKnownHosts(new File(path), silentLoggerFactory)
-      case None       => new PinnedHostKeyVerifier(target.hostKeyFingerprint.getOrElse(""))
+      case None       => new PinnedHostKeyVerifier(config.hostKeyFingerprint.getOrElse(""))
     new HostKeyVerifier {
       override def verify(hostname: String, port: Int, key: PublicKey): Boolean = {
         val accepted = delegate.verify(hostname, port, key)
@@ -224,7 +235,7 @@ final class SshWorkspace private (
 
   /** Exactly one credential source: a key file, or identities held by the configured SSH agent. */
   private def credentialFor(client: SSHClient, agentFailed: AtomicBoolean): Credential =
-    target.privateKey match
+    config.privateKey match
       case Some(path) => Credential.KeyFile(client.loadKeys(path, Array.emptyCharArray))
       case None       =>
         val socket = agentSocket
@@ -238,7 +249,7 @@ final class SshWorkspace private (
 
   /** `env` resolves the server process environment at connect time; a literal absolute socket path is used as given. */
   private def agentSocket: Path =
-    val reference = target.sshAgent.getOrElse(throw new IOException("Missing SSH agent reference"))
+    val reference = config.sshAgent.getOrElse(throw new IOException("Missing SSH agent reference"))
     val value =
       if reference == RemoteTargetConfig.AgentEnvironment then
         sys.env.getOrElse("SSH_AUTH_SOCK", throw new IOException("SSH_AUTH_SOCK is not set"))
@@ -282,7 +293,12 @@ final class SshWorkspace private (
       now <- Clock.nanoTime
       current <- state.get
       _ <- ZIO.when(current.active == 0 && now - current.lastUsed >= idleTimeout.toNanos) {
-        state.update(_.copy(client = None)) *> ZIO.foreachDiscard(current.client)(close)
+        ZIO.foreachDiscard(current.client) { client =>
+          ZIO.logAnnotate("ssh.target", MachineId.value(machine))(
+            ZIO.logInfo("SSH idle timeout reached; closing transport")
+          ) *>
+            state.update(_.copy(client = None)) *> close(client)
+        }
       }
     } yield ()
   }
@@ -346,19 +362,26 @@ object SshWorkspace {
   /** Bounded by configured machines, independent of sessions and history. Construction never loads keys or dials. */
   def cache(targets: Map[MachineId, RemoteTargetConfig]): ZIO[Scope, Failure, Map[MachineId, SshWorkspace]] =
     ZIO
-      .foreach(targets.toList) { case (machine, target) =>
-        make(target, 5.minutes).map(machine -> _)
+      .foreach(targets.toList) { target =>
+        make(target, 5.minutes).map(target._1 -> _)
       }
       .map(_.toMap)
 
-  def open(target: RemoteTargetConfig): ZIO[Scope, Failure, SshWorkspace] = open(target, 5.minutes)
+  /** Open a named target and validate its configured directory. The machine ID is retained for transport logs. */
+  def open(target: (MachineId, RemoteTargetConfig)): ZIO[Scope, Failure, SshWorkspace] = open(target, 5.minutes)
 
-  private[tool] def open(target: RemoteTargetConfig, idleTimeout: Duration): ZIO[Scope, Failure, SshWorkspace] =
-    make(target, idleTimeout).tap(_.validate(target.directory))
+  private[tool] def open(
+      target: (MachineId, RemoteTargetConfig),
+      idleTimeout: Duration
+  ): ZIO[Scope, Failure, SshWorkspace] =
+    make(target, idleTimeout).tap(_.validate(target._2.directory))
 
-  private def make(target: RemoteTargetConfig, idleTimeout: Duration): ZIO[Scope, Failure, SshWorkspace] =
+  private def make(
+      target: (MachineId, RemoteTargetConfig),
+      idleTimeout: Duration
+  ): ZIO[Scope, Failure, SshWorkspace] =
     for {
-      _ <- ZIO.fail(Failure.InvalidTarget).unless(target.isValid)
+      _ <- ZIO.fail(Failure.InvalidTarget).unless(target._2.isValid)
       now <- Clock.nanoTime
       state <- Ref.make(State(lastUsed = now))
       gate <- Semaphore.make(1)

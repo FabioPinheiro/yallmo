@@ -1,6 +1,7 @@
 package fmgp.yallmo.tool
 
 import fmgp.yallmo.fs.FsError
+import fmgp.yallmo.model.MachineId
 import fmgp.yallmo.orchestration.ExternalFunctionCall
 import fmgp.yallmo.orchestration.config.RemoteTargetConfig
 import munit.FunSuite
@@ -28,6 +29,7 @@ import scala.jdk.CollectionConverters.*
 /** An in-process, loopback-only SSH server with disposable keys and directories; no host SSH config is read. */
 final class SshWorkspaceSuite extends FunSuite {
   override val munitTimeout = scala.concurrent.duration.Duration(90, "seconds")
+  private val machine = MachineId("fixture")
 
   test("machine cache is lazy, shares transport across cwd and never poisons another invocation's directory") {
     withServer { fixture =>
@@ -54,6 +56,73 @@ final class SshWorkspaceSuite extends FunSuite {
     }
   }
 
+  test("connection logs identify the machine and each readiness attempt, but status and reuse stay quiet") {
+    withServer { fixture =>
+      fixture.dropValidations.set(2)
+      val (_, logs) = withLogs {
+        for {
+          cache <- SshWorkspace.cache(Map(fmgp.yallmo.model.MachineId("fixture") -> fixture.target))
+          workspace = cache.values.head
+          _ <- workspace.status
+          _ <- workspace.validate(fixture.directory.toString)
+          _ <- workspace.status
+          _ <- workspace.execute("printf secret-command", 2.seconds, 1024)
+        } yield ()
+      }
+      assertEquals(logs.count(_.contains("SSH connection attempt started")), 3)
+      assertEquals(logs.count(_.contains("SSH connection attempt failed")), 2)
+      assertEquals(logs.count(_.contains("SSH connection established and authenticated")), 1)
+      assert(logs.forall(_.contains("ssh.target=fixture")))
+      assert(!logs.exists(_.contains(fixture.target.host)))
+      assert(!logs.exists(_.contains(fixture.root.toString)))
+      assert(!logs.exists(_.contains("secret-command")))
+    }
+  }
+
+  test("connection failures log sanitized reasons without exposing credential paths or retrying permanent failures") {
+    withServer { fixture =>
+      val targets = List(
+        fixture.target.copy(user = "rejected") -> SshWorkspace.Failure.Authentication,
+        fixture.target.copy(knownHosts = Some(fixture.emptyKnownHosts.toString)) -> SshWorkspace.Failure.HostKey,
+        fixture.target.copy(privateKey = Some(fixture.root.resolve("private-missing-key").toString)) ->
+          SshWorkspace.Failure.Credentials
+      )
+      targets.foreach { case (target, expected) =>
+        val (result, logs) = withLogs(SshWorkspace.open(machine -> target).unit.either)
+        assertEquals(result, Left(expected))
+        assertEquals(logs.count(_.contains("SSH connection attempt started")), 1)
+        assertEquals(logs.count(_.contains(s"SSH connection attempt failed: ${expected.getMessage}")), 1)
+        assert(!logs.exists(_.contains("SSH connection established")))
+        assert(
+          logs.filter(_.contains("message=\"SSH ")).forall(_.contains("ssh.target=fixture")),
+          logs.mkString("\n")
+        )
+        assert(!logs.exists(_.contains(fixture.root.toString)))
+        assert(!logs.exists(_.contains("private-missing-key")))
+      }
+    }
+  }
+
+  test("machine IDs distinguish configured targets with identical connection settings") {
+    withServer { fixture =>
+      val other = MachineId("other-fixture")
+      val (_, logs) = withLogs {
+        for {
+          cache <- SshWorkspace.cache(Map(machine -> fixture.target, other -> fixture.target))
+          _ <- cache(machine).validate(fixture.directory.toString)
+          _ <- cache(other).validate(fixture.directory.toString)
+        } yield ()
+      }
+      for id <- List(machine, other) do {
+        val lines = logs.filter(_.contains(s"ssh.target=${MachineId.value(id)}"))
+        assertEquals(lines.count(_.contains("SSH connection attempt started")), 1)
+        assertEquals(lines.count(_.contains("SSH connection established and authenticated")), 1)
+      }
+      assert(!logs.exists(_.contains(fixture.target.host)))
+      assert(!logs.exists(_.contains(fixture.root.toString)))
+    }
+  }
+
   test("Bash uses physical traversal for a recorded directory containing a symlink followed by ..") {
     withServer { fixture =>
       val child = Files.createDirectory(fixture.directory.resolve("child"))
@@ -61,7 +130,7 @@ final class SshWorkspaceSuite extends FunSuite {
       val cwd = alias.resolve("..").toString
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target)
+          workspace <- SshWorkspace.open(machine -> fixture.target)
           resolved <- workspace.resolveCwd("/", cwd)
           output <- workspace.at(cwd).execute("pwd", 2.seconds, 1024)
           _ <- workspace.filesAt(resolved).withFile("note")(_.replace(Chunk.empty, createParents = true))
@@ -84,7 +153,7 @@ final class SshWorkspaceSuite extends FunSuite {
       val changed = Chunk.fromArray("changed".getBytes(UTF_8))
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target)
+          workspace <- SshWorkspace.open(machine -> fixture.target)
           files = workspace.filesAt(fixture.directory.toString)
           _ <- files.withFile(path)(_.replace(original, createParents = true))
           _ <- ZIO.attemptBlocking {
@@ -124,7 +193,7 @@ final class SshWorkspaceSuite extends FunSuite {
       val link = Files.createSymbolicLink(fixture.directory.resolve("dangling"), absent)
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target)
+          workspace <- SshWorkspace.open(machine -> fixture.target)
           files = workspace.filesAt(fixture.directory.toString)
           badCwd <- workspace.filesAt(absent.toString).withFile("new")(_.replace(Chunk.empty, true)).either
           edit <- files.withFile("absent/file")(_.replace(Chunk.empty, false)).either
@@ -159,7 +228,7 @@ final class SshWorkspaceSuite extends FunSuite {
       })
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target)
+          workspace <- SshWorkspace.open(machine -> fixture.target)
           files = workspace.filesAt(fixture.directory.toString)
           result <- files.withFile("file")(_.replace(Chunk.empty, createParents = true)).either
           status <- workspace.status
@@ -192,7 +261,7 @@ final class SshWorkspaceSuite extends FunSuite {
       })
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target)
+          workspace <- SshWorkspace.open(machine -> fixture.target)
           files = workspace.filesAt(fixture.directory.toString)
           callbacks <- Ref.make(0)
           result <- files
@@ -218,7 +287,7 @@ final class SshWorkspaceSuite extends FunSuite {
     withServer { fixture =>
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target, 200.millis)
+          workspace <- SshWorkspace.open(machine -> fixture.target, 200.millis)
           files = workspace.filesAt(fixture.directory.toString)
           entered <- Promise.make[Nothing, Unit]
           stalled <- files.withFile("file")(_ => entered.succeed(()) *> ZIO.never).fork
@@ -243,7 +312,7 @@ final class SshWorkspaceSuite extends FunSuite {
     withServer { fixture =>
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target)
+          workspace <- SshWorkspace.open(machine -> fixture.target)
           result <- new BashTool()
             .inWorkspace(workspace)
             .execute(
@@ -274,7 +343,7 @@ final class SshWorkspaceSuite extends FunSuite {
     withServer { fixture =>
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target)
+          workspace <- SshWorkspace.open(machine -> fixture.target)
           output <- workspace.execute(
             "(head -c 262144 /dev/zero | tr '\\0' x) & (head -c 262144 /dev/zero | tr '\\0' y >&2) & wait",
             5.seconds,
@@ -293,7 +362,7 @@ final class SshWorkspaceSuite extends FunSuite {
     withServer { fixture =>
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target)
+          workspace <- SshWorkspace.open(machine -> fixture.target)
           output <- workspace.execute("printf started; sleep 20", 100.millis, 1024)
         } yield {
           assertEquals(output.output, "started")
@@ -308,7 +377,7 @@ final class SshWorkspaceSuite extends FunSuite {
     withServer { fixture =>
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target)
+          workspace <- SshWorkspace.open(machine -> fixture.target)
           output <- workspace.execute("trap '' TERM; printf running; while :; do sleep 1; done", 100.millis, 1024)
         } yield {
           assertEquals(output.output, "running")
@@ -323,7 +392,7 @@ final class SshWorkspaceSuite extends FunSuite {
     withServer { fixture =>
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target)
+          workspace <- SshWorkspace.open(machine -> fixture.target)
           missing <- workspace.execute("fixture:missing-status", 2.seconds, 1024).either
           dropped <- workspace.execute("fixture:drop", 2.seconds, 1024).either
           next <- workspace.execute("printf recovered", 2.seconds, 1024)
@@ -342,7 +411,7 @@ final class SshWorkspaceSuite extends FunSuite {
     withServer { fixture =>
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target)
+          workspace <- SshWorkspace.open(machine -> fixture.target)
           result <- workspace.execute("fixture:stall", 1.millis, 1024).either
           next <- workspace.execute("printf after-deadline", 2.seconds, 1024)
         } yield {
@@ -358,7 +427,7 @@ final class SshWorkspaceSuite extends FunSuite {
     withServer { fixture =>
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target, 200.millis)
+          workspace <- SshWorkspace.open(machine -> fixture.target, 200.millis)
           authenticated <- ZIO.succeed(fixture.authentications.get())
           results <- ZIO.foreachPar(1 to 5)(_ => workspace.execute("sleep 0.4; printf ok", 2.seconds, 1024))
           status <- workspace.status
@@ -375,7 +444,7 @@ final class SshWorkspaceSuite extends FunSuite {
     withServer { fixture =>
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target)
+          workspace <- SshWorkspace.open(machine -> fixture.target)
           authenticated <- ZIO.succeed(fixture.authentications.get())
           stalled <- workspace.execute("fixture:stall", 20.seconds, 1024).fork
           survivor <- workspace.execute("sleep 1; printf survivor-once", 5.seconds, 1024).fork
@@ -401,7 +470,7 @@ final class SshWorkspaceSuite extends FunSuite {
     withServer { fixture =>
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target)
+          workspace <- SshWorkspace.open(machine -> fixture.target)
           authenticated <- ZIO.succeed(fixture.authentications.get())
           output <- workspace.execute("sleep 12; printf quiet", 20.seconds, 1024)
           status <- workspace.status
@@ -417,7 +486,7 @@ final class SshWorkspaceSuite extends FunSuite {
   test("authentication rejection followed by disconnect does not retry readiness") {
     withServer { fixture =>
       fixture.server.getProperties.put("max-auth-requests", Integer.valueOf(1))
-      val result = run(ZIO.scoped(SshWorkspace.open(fixture.target.copy(user = "rejected"))).either)
+      val result = run(ZIO.scoped(SshWorkspace.open(machine -> fixture.target.copy(user = "rejected"))).either)
       assertEquals(result, Left(SshWorkspace.Failure.Authentication))
       assert(fixture.rejections.get() > 0)
       assertEquals(fixture.connections.get(), 1)
@@ -428,7 +497,7 @@ final class SshWorkspaceSuite extends FunSuite {
     withServer { fixture =>
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target, 100.millis)
+          workspace <- SshWorkspace.open(machine -> fixture.target, 100.millis)
           authenticated <- ZIO.succeed(fixture.authentications.get())
           _ <- ZIO.sleep(250.millis)
           status <- workspace.status
@@ -448,7 +517,7 @@ final class SshWorkspaceSuite extends FunSuite {
     withServer { fixture =>
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target, 100.millis)
+          workspace <- SshWorkspace.open(machine -> fixture.target, 100.millis)
           _ <- ZIO.sleep(250.millis)
           _ <- ZIO.attempt(Files.delete(fixture.directory))
           result <- workspace.execute("printf must-not-run", 2.seconds, 1024).either
@@ -483,7 +552,7 @@ final class SshWorkspaceSuite extends FunSuite {
           SshWorkspace.Failure.Credentials
       )
       targets.foreach { case (target, expected) =>
-        val error = run(ZIO.scoped(SshWorkspace.open(target)).either).swap.toOption.get
+        val error = run(ZIO.scoped(SshWorkspace.open(machine -> target)).either).swap.toOption.get
         assertEquals(error, expected)
         assertEquals(error.getCause, null)
         assert(!error.getMessage.contains(fixture.root.toString))
@@ -495,10 +564,12 @@ final class SshWorkspaceSuite extends FunSuite {
     withServer { fixture =>
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.pinnedTarget)
+          workspace <- SshWorkspace.open(machine -> fixture.pinnedTarget)
           result <- workspace.execute("printf pinned", 2.seconds, 1024)
           wrong <- ZIO.scoped(
-            SshWorkspace.open(fixture.pinnedTarget.copy(hostKeyFingerprint = Some("SHA256:" + "A" * 43))).either
+            SshWorkspace
+              .open(machine -> fixture.pinnedTarget.copy(hostKeyFingerprint = Some("SHA256:" + "A" * 43)))
+              .either
           )
         } yield {
           assertEquals(result.output, "pinned")
@@ -513,7 +584,7 @@ final class SshWorkspaceSuite extends FunSuite {
     withServer { fixture =>
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.agentTarget)
+          workspace <- SshWorkspace.open(machine -> fixture.agentTarget)
           result <- workspace.execute("printf agent", 2500.millis, 1024)
           authenticated <- ZIO.succeed(fixture.authentications.get())
           status <- workspace.status
@@ -534,10 +605,12 @@ final class SshWorkspaceSuite extends FunSuite {
       run(ZIO.scoped {
         for {
           missing <- ZIO.scoped(
-            SshWorkspace.open(fixture.agentTarget.copy(sshAgent = Some("/absent/agent.sock"))).either
+            SshWorkspace.open(machine -> fixture.agentTarget.copy(sshAgent = Some("/absent/agent.sock"))).either
           )
           empty <- ZIO.scoped(
-            SshWorkspace.open(fixture.agentTarget.copy(sshAgent = Some(fixture.emptyAgentSocket.toString))).either
+            SshWorkspace
+              .open(machine -> fixture.agentTarget.copy(sshAgent = Some(fixture.emptyAgentSocket.toString)))
+              .either
           )
         } yield {
           assertEquals(missing, Left(SshWorkspace.Failure.Credentials))
@@ -552,7 +625,7 @@ final class SshWorkspaceSuite extends FunSuite {
       fixture.dropValidations.set(2)
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target)
+          workspace <- SshWorkspace.open(machine -> fixture.target)
           result <- workspace.execute("printf once", 2.seconds, 1024)
         } yield {
           assertEquals(result.output, "once")
@@ -565,7 +638,7 @@ final class SshWorkspaceSuite extends FunSuite {
 
   test("scope shutdown closes transport and prevents further use") {
     withServer { fixture =>
-      val workspace = run(ZIO.scoped(SshWorkspace.open(fixture.target)))
+      val workspace = run(ZIO.scoped(SshWorkspace.open(machine -> fixture.target)))
       assertEquals(run(workspace.status), SshWorkspace.TransportState.Closed)
       assertEquals(run(workspace.execute("printf closed", 1.second, 1024).either), Left(SshWorkspace.Failure.Closed))
       run(
@@ -582,7 +655,7 @@ final class SshWorkspaceSuite extends FunSuite {
       run(
         ZIO.acquireReleaseWith(Scope.make)(_.close(Exit.unit)) { scope =>
           for {
-            workspace <- SshWorkspace.open(fixture.target).provideEnvironment(ZEnvironment(scope))
+            workspace <- SshWorkspace.open(machine -> fixture.target).provideEnvironment(ZEnvironment(scope))
             fiber <- workspace.execute("fixture:stall", 20.seconds, 1024).either.fork
             _ <- ZIO
               .succeed(fixture.commands.asScala.exists(_.contains("fixture:stall")))
@@ -604,7 +677,7 @@ final class SshWorkspaceSuite extends FunSuite {
     withServer { fixture =>
       run(ZIO.scoped {
         for {
-          workspace <- SshWorkspace.open(fixture.target)
+          workspace <- SshWorkspace.open(machine -> fixture.target)
           fiber <- workspace.execute("fixture:stall", 20.seconds, 1024).fork
           _ <- ZIO
             .succeed(fixture.commands.asScala.exists(_.contains("fixture:stall")))
@@ -623,6 +696,15 @@ final class SshWorkspaceSuite extends FunSuite {
 
   private def run[E, A](effect: ZIO[Any, E, A]): A =
     Unsafe.unsafe { unsafe ?=> Runtime.default.unsafe.run(effect).getOrThrowFiberFailure() }
+
+  private def withLogs[E, A](effect: ZIO[Scope, E, A]): (A, Vector[String]) = {
+    val logs = new ConcurrentLinkedQueue[String]()
+    val logger = ZLogger.default.map(line => { logs.add(line); () })
+    val result = run(ZIO.scoped {
+      (Runtime.removeDefaultLoggers >>> Runtime.addLogger(logger)).build *> effect
+    })
+    (result, logs.asScala.toVector)
+  }
 
   private def withServer(test: Fixture => Unit): Unit = {
     val fixture = new Fixture

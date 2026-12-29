@@ -83,7 +83,15 @@ for (const terminal of ['succeeded', 'failed', 'unknown']) {
     await expect(page.locator('#chat-composer')).toHaveValue('synthetic next draft');
     await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
     completed = true;
-    await expect(page.locator('.message-fake')).toHaveCount(0);
+    if (terminal === 'succeeded') await expect(recoveryStatus).toHaveCount(0);
+    else {
+      await expect(recoveryStatus).toHaveCount(1);
+      await expect(recoveryStatus.locator('.chat-notice')).toContainText(
+        terminal === 'failed' ? 'original turn failed' : 'Turn status unavailable',
+      );
+      await expect(page.locator('.composer .chat-notice')).toHaveCount(0);
+      expect(await page.locator('.messages').evaluate(element => element.lastElementChild.classList.contains('message-fake'))).toBe(true);
+    }
     const assistant = page.locator('.message-assistant');
     const answerBody = assistant.getByText(answer.content, { exact: true });
     await expect(answerBody).toBeVisible();
@@ -261,8 +269,9 @@ test('lost Regenerate result follows the failed destination; Retry uses saved hi
   await expect(agent).toHaveValue('assistant');
   await agent.selectOption('alternate');
   await dialog.getByRole('button', { name: 'Regenerate', exact: true }).click();
-  await expect(page.locator('.chat-notice')).toContainText('original turn failed');
-  await expect(page.locator('.message')).toHaveCount(1);
+  await expect(page.locator('.messages > .message-fake .chat-notice')).toContainText('original turn failed');
+  await expect(page.locator('.composer .chat-notice')).toHaveCount(0);
+  await expect(page.locator('.message:not(.message-fake)')).toHaveCount(1);
   await expect(page.locator('#chat-composer')).toHaveValue('');
   expect(generations).toHaveLength(1);
   expect(generations[0]).toMatchObject({ source: 'source', agentId: 'alternate', expectedHead: id('e'),

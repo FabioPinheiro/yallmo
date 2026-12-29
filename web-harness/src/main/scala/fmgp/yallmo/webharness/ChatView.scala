@@ -24,7 +24,7 @@ import scala.scalajs.js
   * | Conversations  Reload  |                                    | Agent picker                     |
   * | Show archived          |                                    | Read aloud / Auto-read / Stop    |
   * | Scrollable session list|------------------------------------| Live dictation / language        |
-  * |                        | Recovery notice (when needed)      | Preview / Compact view           |
+  * |                        |                                    | Preview / Compact view           |
   * |                        | Editable message composer          | Status / Reconnect               |
   * |                        | Agent warning / usage              | Rebuild & restart (if available) |
   * |                        | Send icon beside textarea          | DEBUG / Commands                 |
@@ -45,8 +45,8 @@ import scala.scalajs.js
   *
   * All components observe the same application-root [[ChatModel]]. Sending clears the composer but leaves it editable
   * for the next draft; only real server observations enter saved history, before turn completion. A local grey waiting
-  * card ends the transcript. History follows new content only while near the bottom. Mount-local state controls
-  * scrolling, not connection, draft or pending-turn ownership.
+  * or notice card ends the transcript, including terminal errors. History follows new content only while near the
+  * bottom. Mount-local state controls scrolling, not connection, draft or pending-turn ownership.
   */
 private[webharness] object ChatView {
 
@@ -355,14 +355,17 @@ private[webharness] object ChatView {
     val recovery = new ToolRecoveryView(model, getMessage)
     val follow = Var(true)
     // Presentation only: never add this placeholder to saved history or usage calculations.
-    val waiting = state.map { s =>
-      if s.currentPending.exists(_.recovering) then
-        Option
-          .when(s.current.notice.nonEmpty)(s.current.notice)
-          .getOrElse("Recovering the original turn; no prompt will be resent…")
-      else if s.currentPending.nonEmpty then "Waiting for the terminal result…"
-      else if s.pending.nonEmpty then "Waiting for another conversation…"
-      else ""
+    val status = state.map { s =>
+      val recovering = s.currentPending.exists(_.recovering)
+      val waiting =
+        if recovering then
+          Option
+            .when(s.current.notice.nonEmpty)(s.current.notice)
+            .getOrElse("Recovering the original turn; no prompt will be resent…")
+        else if s.currentPending.nonEmpty then "Waiting for the terminal result…"
+        else if s.pending.nonEmpty then "Waiting for another conversation…"
+        else ""
+      (waiting, if recovering then "" else s.current.notice)
     }.distinct
     val history =
       current.map(c => (c.snapshot.toList.flatMap(_.messages.toList) ++ c.serverPending).distinctBy(_.id)).distinct
@@ -458,7 +461,7 @@ private[webharness] object ChatView {
           follow.set(element.scrollHeight - element.scrollTop - element.clientHeight < 100)
         },
         onMountBind { context =>
-          history.combineWith(waiting, compactView) --> { _ =>
+          history.combineWith(status, compactView) --> { _ =>
             if follow.now() then {
               val _ = dom.window.requestAnimationFrame { _ =>
                 if follow.now() && context.thisNode.ref.isConnected then
@@ -503,9 +506,15 @@ private[webharness] object ChatView {
                   )
                 )
             },
-          child <-- waiting.map {
-            case ""   => emptyNode
-            case text => div(cls := "message message-fake", role := "status", text)
+          child <-- status.map {
+            case ("", "")          => emptyNode
+            case (waiting, notice) =>
+              div(
+                cls := "message message-fake",
+                role := "status",
+                waiting,
+                Option.when(notice.nonEmpty)(p(cls := "chat-notice", notice))
+              )
           }
         )
       ),
@@ -517,13 +526,6 @@ private[webharness] object ChatView {
       },
       div(
         cls := "composer",
-        p(
-          cls := "chat-notice",
-          role := "status",
-          aria.live := "polite",
-          hidden <-- state.map(s => s.current.notice.isEmpty || s.currentPending.exists(_.recovering)),
-          child.text <-- current.map(_.notice)
-        ),
         form(
           cls := "composer-input",
           onSubmit.preventDefault --> (_ => model.send()),

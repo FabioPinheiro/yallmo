@@ -511,9 +511,10 @@ On servers advertising `turn.generate`, eligible Chat messages have a **↻** bu
 These actions never resend the user prompt as a new message. A new agent run can still request tools and does not undo past side effects. See [manual generation](../server/PROTOCOL.md#manual-generation-from-saved-history).
 
 Saved history contains only real server-issued message IDs and timestamps. A local grey `message message-fake` card
-at the end of the transcript shows waiting/recovery status until the pending turn resolves; it is never saved or counted
+at the end of the transcript shows waiting/recovery status and conversation notices; it is never saved or counted
 in usage totals. During recovery, this single status card shows the latest connection/recovery notice, including
-reconnection progress, instead of duplicating it near the input. Terminal errors remain near the input for review.
+reconnection progress, without duplication. Terminal errors remain inside this card for review after the pending turn
+resolves. No conversation notice is rendered separately near the input.
 The composer has a screen-reader-only Message label and a circular up-arrow Send button to the right
 of the text area, with no actions row. Send itself creates no prompt bubble:
 it captures the author, agent, parent and draft once, clears the composer, and leaves the next draft editable.

@@ -452,7 +452,12 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
 .agent-warning { color: var(--warning-text); font-size: .8rem; }
 .chat-notice { padding: .5rem; border-left: 3px solid var(--accent); overflow-wrap: anywhere; font-size: .85rem; }
 .toasts { position: absolute; z-index: 5; top: .6rem; right: 1rem; width: min(360px, calc(100% - 2rem)); display: grid; gap: .5rem; pointer-events: none; }
-.toast { border: 1px solid var(--control-border); border-radius: 8px; padding: .7rem 1rem; background: var(--surface-info); box-shadow: 0 3px 12px var(--shadow); font-size: .85rem; overflow-wrap: anywhere; }
+.toast { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: .5rem; border: 1px solid var(--control-border); border-radius: 8px; padding: .4rem .4rem .4rem 1rem; background: var(--surface-info); box-shadow: 0 3px 12px var(--shadow); font-size: .85rem; overflow-wrap: anywhere; }
+.toast-dismiss { pointer-events: auto; align-self: start; padding: 0; min-inline-size: 32px; min-block-size: 32px; font-size: 1.25rem; line-height: 1; background: transparent; border: none; }
+.toast-dismiss:hover { background: rgb(255 255 255 / 10%); }
+@media (any-pointer: coarse) {
+  .toast-dismiss { min-inline-size: 44px; min-block-size: 44px; }
+}
 .toast-warn { background: var(--warning-background); border-color: var(--warning-border); }
 .toast-error { background: var(--error-background); border-color: var(--error-border); color: var(--error-text); }
 @media (max-width: 700px) {

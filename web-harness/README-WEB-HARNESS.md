@@ -489,7 +489,8 @@ Choose an agent in the shared toolbar from the configured IDs advertised by `ini
 registry in Agents). Send behavior and shortcuts are defined in the [client controls guide](../docs/CLIENT_CONTROLS.md#website-keys).
 A blocked send attempt shows a small temporary notification (also logged to the browser console); with text but no
 agent, a warning appears beside the disabled Send button. Failures also notify, while important recovery instructions
-remain in the conversation. Notifications expire after five seconds and never retry requests.
+remain in the conversation. Use **×** to dismiss an individual notification immediately. Otherwise it expires after
+five seconds. Focusing the dismiss button pauses expiry; leaving it restarts the timer. Notifications never retry requests.
 
 Chat allocates an ID locally and establishes a read-only session-scoped
 `events.subscribe` before Send is enabled. A missing-session subscription waits without creating anything.

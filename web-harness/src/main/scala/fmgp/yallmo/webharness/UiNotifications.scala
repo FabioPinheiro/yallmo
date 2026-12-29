@@ -16,6 +16,7 @@ private[webharness] final class UiNotifications {
     var nextId = 0L
     div(
       cls := "toasts",
+      role := "region",
       aria.live := "polite",
       aria.label := "Notifications",
       events.events --> { notice =>
@@ -28,15 +29,34 @@ private[webharness] final class UiNotifications {
         visible.update(items => (items :+ (nextId -> notice)).takeRight(3))
       },
       children <-- visible.signal.split(_._1) { (id, initial, _) =>
+        val messageId = s"toast-message-$id"
         var timer = Option.empty[scala.scalajs.js.timers.SetTimeoutHandle]
+        var returnFocus = Option.empty[dom.HTMLElement]
+        def dismiss(): Unit = visible.update(_.filterNot(_._1 == id))
+        def stopTimer(): Unit = { timer.foreach(clearTimeout); timer = None }
+        def startTimer(): Unit = timer = Some(setTimeout(5000)(dismiss()))
         div(
           cls := s"toast toast-${initial._2.level}",
-          role := "status",
-          initial._2.message,
-          onMountCallback { _ =>
-            timer = Some(setTimeout(5000) { visible.update(_.filterNot(_._1 == id)) })
-          },
-          onUnmountCallback { _ => timer.foreach(clearTimeout); timer = None }
+          span(idAttr := messageId, role := "status", initial._2.message),
+          button(
+            typ := "button",
+            cls := "toast-dismiss",
+            aria.label := "Dismiss notification",
+            aria.describedBy := messageId,
+            span(aria.hidden := true, "×"),
+            onMouseDown.preventDefault --> (_ => ()), // Keep the composer focused on pointer dismissal.
+            onFocus --> { event =>
+              stopTimer()
+              returnFocus = Option(event.relatedTarget).collect { case element: dom.HTMLElement => element }
+            },
+            onBlur --> { _ => returnFocus = None; startTimer() },
+            onClick --> { _ =>
+              returnFocus.filter(_.isConnected).foreach(_.focus(new dom.FocusOptions { preventScroll = true }))
+              dismiss()
+            }
+          ),
+          onMountCallback(_ => startTimer()),
+          onUnmountCallback(_ => stopTimer())
         )
       }
     )

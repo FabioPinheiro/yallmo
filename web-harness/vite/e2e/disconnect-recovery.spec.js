@@ -1,5 +1,34 @@
 import { test, expect } from '@playwright/test';
 import { selectAgent } from './settings-helpers.js';
+import { setup } from './settings-fixture.js';
+
+test('dismiss a single notification without interrupting the draft or other timers', async ({ page }) => {
+  await page.clock.install();
+  await setup(page, { live: false });
+  const composer = page.locator('#chat-composer');
+  const notices = page.getByRole('region', { name: 'Notifications' });
+  const dismiss = notices.getByRole('button', { name: 'Dismiss notification' });
+  await composer.fill('keep this draft');
+  await composer.press('Enter'); // No agent selected: add a warning alongside the connection notice.
+  await expect(dismiss).toHaveCount(2);
+  await notices.locator('.toast-info').getByRole('button').click();
+  await expect(dismiss).toHaveCount(1);
+  await expect(notices).toContainText('Choose an agent before sending.');
+  await expect(composer).toBeFocused();
+  await dismiss.focus();
+  await page.clock.fastForward(5100);
+  await expect(dismiss).toBeVisible();
+  await dismiss.press('Enter');
+  await expect(dismiss).toHaveCount(0);
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveValue('keep this draft');
+  await composer.press('Enter');
+  await expect(dismiss).toHaveCount(1);
+  await dismiss.focus();
+  await composer.focus();
+  await page.clock.fastForward(5100);
+  await expect(dismiss).toHaveCount(0);
+});
 
 for (const terminal of ['succeeded', 'failed', 'unknown']) {
   test(`closed RPC reconnects, preserves draft and recovers ${terminal} without resubmitting`, async ({ page }) => {

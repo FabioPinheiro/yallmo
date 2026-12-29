@@ -59,11 +59,19 @@ private[webharness] object ChatView {
   ): HtmlElement = {
     val state = model.state.signal
     val includeArchived = Var(false)
+    def draftIndicator(id: String): HtmlElement =
+      span(
+        cls := "muted",
+        child.text <-- state
+          .map(s => if s.conversations.get(id).exists(_.draft.trim.nonEmpty) then " · Draft" else "")
+          .distinct
+      )
     div(
       cls := "conversations",
       button(
         typ := "button",
         "New conversation",
+        draftIndicator(""),
         idAttr := "new-conversation",
         disabled <-- state.map(s => !s.enabled || s.pending.nonEmpty || s.voiceBusy),
         onClick --> (_ => { model.resume(""); openChat() })
@@ -87,8 +95,10 @@ private[webharness] object ChatView {
       ul(
         cls := "session-list conversation-list",
         children <-- state
+          .map(_.sessions)
+          .distinct
           .combineWith(includeArchived.signal)
-          .map((s, include) => SessionPresentation.visible(s.sessions, include))
+          .map((sessions, include) => SessionPresentation.visible(sessions, include))
           .split(_.id.value) { (id, _, summary) =>
             li(
               button(
@@ -107,7 +117,8 @@ private[webharness] object ChatView {
                   child.text <-- summary.map(s =>
                     s"${s.messageCount} messages" + (if s.meta.flatMap(_.archivedAt).nonEmpty then " · Archived"
                                                      else "")
-                  )
+                  ),
+                  draftIndicator(id)
                 ),
                 onClick --> (_ => selectSession(id))
               )

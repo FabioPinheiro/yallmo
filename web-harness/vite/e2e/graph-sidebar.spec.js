@@ -789,6 +789,32 @@ for (const width of [1280, 390]) {
   });
 }
 
+test('sidebar Draft indicators follow unsent text independently through navigation, clearing and sending', async ({ page }) => {
+  await setup(page);
+  const fresh = page.locator('#new-conversation');
+  const main = page.locator('.conversation-list button[title="main"]');
+  const composer = page.locator('#chat-composer');
+  await fresh.click();
+  await composer.fill('  \n ');
+  await expect(fresh).not.toContainText('Draft');
+  await composer.fill('unsent new conversation');
+  await expect(fresh).toContainText('· Draft');
+  await expect(main).not.toContainText('Draft');
+
+  await main.click();
+  await composer.fill('existing conversation');
+  await expect(main).toContainText('· Draft');
+  await expect(fresh).toContainText('· Draft');
+  await composer.clear();
+  await expect(main).not.toContainText('Draft');
+  await selectAgent(page, 'assistant');
+  await composer.fill('send this message');
+  await expect(main).toContainText('· Draft');
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(main).not.toContainText('Draft');
+  await expect(fresh).toContainText('· Draft');
+});
+
 for (const width of [390, 1280]) {
   test(`New conversation resumes the unsent draft from Chat and Graph at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 800 });

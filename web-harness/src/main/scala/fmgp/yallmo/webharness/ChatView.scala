@@ -408,7 +408,7 @@ private[webharness] object ChatView {
       // Visibility gates new auto-reads, not playback that has already started.
       model.visibilityChanged(visible)
     }
-    var composer = Option.empty[dom.HTMLTextAreaElement]
+    val editor = textArea()
     var cursor = Option.empty[(String, Long, Int, Int)]
     def remember(element: dom.HTMLTextAreaElement): Unit = {
       val s = model.state.now()
@@ -416,7 +416,7 @@ private[webharness] object ChatView {
         cursor = Some((s.active, s.current.draftVersion, element.selectionStart, element.selectionEnd))
     }
     def target(): VoiceDraftTarget = {
-      composer.filter(_ == dom.document.activeElement).foreach(remember)
+      if editor.ref == dom.document.activeElement then remember(editor.ref)
       val s = model.state.now()
       model.voiceTarget(cursor.collect {
         case (key, revision, start, end) if key == s.active && revision == s.current.draftVersion => (start, end)
@@ -450,34 +450,48 @@ private[webharness] object ChatView {
           }
         )
       )
-    sectionTag(
+    val inputRow = form()
+    val mobile = new MobileComposer(inputRow.ref, editor.ref)
+    val chat = sectionTag()
+    // Growing the editor shrinks the log without a new message or scroll event.
+    val resize = new dom.ResizeObserver((_, _) => {
+      if mobile.active then {
+        if follow.now() then scrollToLatest() else updateFollow()
+      }
+    })
+    chat.amend(
       cls := "conversation-layout chat-main",
+      MobileViewport.watch(chat, List(chat))(_ => ()),
+      state.map(_.currentPending.nonEmpty).distinct.changes.filter(identity) --> (_ => mobile.reset()),
       liveStarts --> (_ => liveVoice.start(target())),
       dictationStarts --> (_ => voice.start(target())),
       onMountCallback { _ =>
         dom.document.addEventListener("visibilitychange", visibility)
+        resize.observe(transcript.ref)
         model.enter(dom.document.visibilityState != "hidden")
       },
       onUnmountCallback { _ =>
         speech.reset()
+        resize.disconnect()
         model.leave()
         dom.document.removeEventListener("visibilitychange", visibility)
         voice.cancel(false)
         liveVoice.cancel()
       },
-      state.map(_.active).distinct.changes --> (_ => { speech.reset(); voice.cancel(false); liveVoice.cancel() }),
+      state.map(_.active).distinct.changes --> (_ => {
+        mobile.reset(); speech.reset(); voice.cancel(false); liveVoice.cancel()
+      }),
       model.completedReplies.events --> { reply =>
         if model.state.now().active == reply.conversation && model.state.now().enabled &&
           dom.document.visibilityState != "hidden"
         then speech.readReply(reply)
       },
       model.voiceInsertions.events --> { insertion =>
-        composer.foreach { element =>
-          val _ = dom.window.requestAnimationFrame { _ =>
-            if element.isConnected && model.state.now().active == insertion.conversation &&
-              element.value == insertion.text && dom.document.activeElement == element
-            then element.setSelectionRange(insertion.cursor, insertion.cursor)
-          }
+        val element = editor.ref
+        val _ = dom.window.requestAnimationFrame { _ =>
+          if element.isConnected && model.state.now().active == insertion.conversation &&
+            element.value == insertion.text && dom.document.activeElement == element
+          then element.setSelectionRange(insertion.cursor, insertion.cursor)
         }
       },
       transcript.amend(
@@ -562,17 +576,17 @@ private[webharness] object ChatView {
       },
       div(
         cls := "composer",
-        form(
+        mobile.controls,
+        inputRow.amend(
           cls := "composer-input",
           onSubmit.preventDefault --> (_ => model.send()),
           label(cls := "sr-only", forId := "chat-composer", "Message"),
-          textArea(
+          editor.amend(
             idAttr := "chat-composer",
-            rows := 3,
+            rows <-- mobile.initialRows,
             value <-- current.map(_.draft),
-            placeholder := "Write a message… (Enter to send · Shift+Enter for newline)",
-            onMountCallback(context => composer = Some(context.thisNode.ref)),
-            onUnmountCallback(_ => composer = None),
+            placeholder <-- mobile.hint,
+            mobile.autoFit(current.map(_.draft).distinct),
             onInput --> { event =>
               val element = event.target.asInstanceOf[dom.HTMLTextAreaElement]
               model.draft(element.value)
@@ -621,7 +635,7 @@ private[webharness] object ChatView {
               else ""
             )
             .distinct
-        )
+        ).amend(idAttr := "chat-usage", hidden <-- mobile.hideUsage)
       )
     )
   }

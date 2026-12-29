@@ -516,8 +516,13 @@ at the end of the transcript shows waiting/recovery status and conversation noti
 in usage totals. During recovery, this single status card shows the latest connection/recovery notice, including
 reconnection progress, without duplication. Terminal errors remain inside this card for review after the pending turn
 resolves. No conversation notice is rendered separately near the input.
-The composer has a screen-reader-only Message label and a circular up-arrow Send button to the right
-of the text area, with no actions row. Send itself creates no prompt bubble:
+The composer has a screen-reader-only Message label and a circular up-arrow Send button to the right of the text area.
+On phones (up to 700 px wide), tap **ⓘ** to show or hide token usage. The choice lasts across conversations until
+reload and does not hide warnings. The message box grows up to six lines before scrolling. Drag the handle above it
+up or down to set the height, tap to expand or collapse, or focus it and use the arrow keys. Sending or switching
+conversations restores automatic sizing. Desktop keeps the visible usage footer and native resize handle.
+
+Send itself creates no prompt bubble:
 it captures the author, agent, parent and draft once, clears the composer, and leaves the next draft editable.
 Server observations appear immediately as **Pending publication**; canonical confirmations promote them
 by ID. Object-only storage confirmations keep those observations visible as provisional publication until canonical

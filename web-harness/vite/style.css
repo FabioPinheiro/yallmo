@@ -431,6 +431,7 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
 .tool-review li strong { color: var(--accent); }
 .tool-review button, .tool-rewind { min-block-size: 36px; }
 .tool-review button:last-child { border-color: var(--warning-border); }
+.composer-tools { display: none; }
 .composer-input { display: flex; align-items: center; gap: .6rem; }
 .composer-send { display: grid; place-items: center; flex: none; min-inline-size: 36px; min-block-size: 36px; padding: 0; border-radius: 50%; font-size: 1.5rem; line-height: 1; color: var(--accent); }
 @media (any-pointer: coarse) {
@@ -505,6 +506,45 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
   .blob-row { grid-template-columns: minmax(0, 1fr); gap: .75rem; padding: 1rem; }
   .blob-row > .download-control { align-items: flex-start; max-width: 100%; }
   .conversation-header, .composer { padding: .6rem .8rem; }
+  /* The keyboard may pan the visual viewport without resizing the page. */
+  .chat-main {
+    --visible-height: var(--mobile-viewport-height, 100dvh);
+    height: calc(100% - max(0px, 100dvh - var(--visible-height) - var(--mobile-viewport-top, 0px)));
+  }
+  .chat-main .composer {
+    display: flex;
+    flex-direction: column;
+    padding-block: 0 max(.5rem, env(safe-area-inset-bottom));
+    max-height: min(60%, var(--visible-height) * .6);
+  }
+  .composer-tools { flex: none; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; }
+  .composer-tools button { display: grid; place-items: center; padding: 0; min-height: 36px; border: 0; color: var(--text-muted); }
+  .composer-grip { grid-column: 2; width: 96px; touch-action: none; user-select: none; -webkit-user-select: none; cursor: ns-resize; }
+  .composer-grip::before { content: ''; width: 44px; height: 5px; border-radius: 3px; background: currentColor; }
+  .composer-usage { justify-self: end; width: 48px; font-size: 1.15rem; }
+  .composer-tools button:is(:hover, :focus-visible, [aria-expanded=true]) { color: var(--accent); background: var(--surface-hover); }
+  .composer-tools button:focus-visible { outline-offset: -3px; }
+  .chat-main .composer-input {
+    align-items: flex-end;
+    min-height: 48px;
+    line-height: 1.4;
+    height: var(--chat-input-height, var(--chat-auto-height, auto));
+    max-height: var(--chat-input-height, calc(6lh + 1.2rem + 2px));
+  }
+  .chat-main .composer-send { min-width: 48px; min-height: 48px; }
+  .chat-main #chat-composer {
+    resize: none;
+    field-sizing: content;
+    line-height: 1.4;
+    min-height: 48px;
+    align-self: stretch;
+    /* Override any native desktop drag height only while on mobile. */
+    height: auto !important;
+    max-height: 100%;
+    overflow-y: auto;
+  }
+  .chat-main .agent-warning { margin: .35rem 0 0; }
+  .chat-main .usage-footer { flex-shrink: .1; min-height: 2.5rem; overflow-y: auto; }
   .chat-history { padding: 0 .8rem .8rem; }
   .composer-actions { flex-wrap: wrap; gap: .4rem; }
   time { margin-left: 0; }

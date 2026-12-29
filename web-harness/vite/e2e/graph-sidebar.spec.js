@@ -789,6 +789,24 @@ for (const width of [1280, 390]) {
   });
 }
 
+test('sending a message resets the manual mobile editor size', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(() => { location.hash = '#/chat'; });
+  await page.locator('.conversation-list button[title="main"]').click();
+  await selectAgent(page, 'assistant');
+  await page.setViewportSize({ width: 390, height: 800 });
+  const editor = page.locator('#chat-composer');
+  // Wait for the mobile placeholder; the longer desktop hint wraps while the breakpoint changes.
+  await expect(editor).toHaveAttribute('placeholder', 'Write a message…');
+  const compact = (await editor.boundingBox()).height;
+  await editor.fill('send this message');
+  await page.locator('.composer-grip').click();
+  expect((await editor.boundingBox()).height).toBeGreaterThan(compact);
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(editor).toHaveValue('');
+  expect((await editor.boundingBox()).height).toBe(compact);
+});
+
 test('sidebar Draft indicators follow unsent text independently through navigation, clearing and sending', async ({ page }) => {
   await setup(page);
   const fresh = page.locator('#new-conversation');

@@ -102,7 +102,13 @@ test('Jump to latest message preserves the reading position until activated, the
   await expect(jump).toBeInViewport();
   const box = await jump.boundingBox();
   expect(box.y + box.height).toBeLessThan((await page.locator('.composer').boundingBox()).y);
+  const grip = page.locator('.composer-grip');
+  await grip.click();
+  expect(await history.evaluate(el => el.scrollTop)).toBe(0);
   await jump.press('Enter');
+  await expect.poll(distance).toBeLessThan(1);
+  await grip.click();
+  await grip.click();
   await expect.poll(distance).toBeLessThan(1);
   await expect(jump).toBeHidden();
 });

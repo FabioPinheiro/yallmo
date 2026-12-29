@@ -144,6 +144,10 @@ test('footer wraps long escaped metadata at desktop, phone and enlarged text siz
   await footer.locator('summary').click();
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
+    if (width === 390) {
+      await expect(footer).toBeHidden();
+      await page.getByRole('button', { name: 'Token usage' }).click();
+    }
     await expect(metric(footer, 'Last CH')).toBeVisible();
     expect(await footer.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);

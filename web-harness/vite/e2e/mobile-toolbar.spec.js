@@ -11,6 +11,81 @@ async function keyboard(page) {
   await expect(settingsAnchor(page)).toHaveClass(/is-floating/);
 }
 
+test('mobile composer grows to six lines, keeps warnings visible and remembers the usage toggle', async ({ page }) => {
+  await setup(page, { live: false });
+  const editor = page.locator('#chat-composer');
+  const usage = page.getByRole('button', { name: 'Token usage' });
+  const footer = page.locator('.usage-footer');
+  await expect(editor).toHaveAttribute('placeholder', 'Write a message…');
+  await expect(footer).toBeHidden();
+  await expect(usage).toHaveAttribute('aria-expanded', 'false');
+  const height = async () => (await editor.boundingBox()).height;
+  const compact = await height();
+  await editor.fill('one\ntwo\nthree');
+  await expect(page.locator('.agent-warning')).toBeVisible();
+  expect(await height()).toBeGreaterThan(compact);
+  await editor.fill('line\n'.repeat(5) + 'six');
+  const six = await height();
+  await editor.fill('line\n'.repeat(20));
+  expect(await height()).toBeCloseTo(six, 0);
+  expect(await editor.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  expect((await page.locator('.composer-input').boundingBox()).height).toBeCloseTo(six, 0);
+  await editor.clear();
+  expect(await height()).toBe(compact);
+  await usage.tap();
+  await expect(usage).toHaveAttribute('aria-expanded', 'true');
+  await expect(footer).toBeVisible();
+  await page.evaluate(() => { location.hash = '#/scalamode'; });
+  await expect(editor).toHaveCount(0);
+  await page.evaluate(() => { location.hash = '#/chat'; });
+  await expect(footer).toBeVisible();
+  await usage.tap();
+  await expect(footer).toBeHidden();
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await expect(footer).toBeVisible();
+  await expect(editor).toHaveAttribute('placeholder', /Enter to send/);
+  await expect(editor).toHaveCSS('resize', 'vertical');
+  await expect(page.locator('.composer-tools')).toBeHidden();
+});
+
+test('drag upwards or tap to resize the mobile composer above the keyboard', async ({ page }) => {
+  await setup(page, { live: false });
+  await selectAgent(page, 'assistant');
+  const editor = page.locator('#chat-composer');
+  const grip = page.locator('.composer-grip');
+  await editor.fill('keep this draft');
+  const initial = await editor.boundingBox();
+  const { x, y, width, height } = await grip.boundingBox();
+  const client = await page.context().newCDPSession(page);
+  const touch = (type, dy) => client.send('Input.dispatchTouchEvent', {
+    type, touchPoints: type === 'touchEnd' ? [] : [{ x: x + width / 2, y: y + height / 2 + dy }],
+  });
+  await touch('touchStart', 0);
+  await touch('touchMove', -90);
+  await touch('touchEnd');
+  await expect.poll(async () => (await editor.boundingBox()).height).toBeCloseTo(initial.height + 90, 0);
+  const resized = await editor.boundingBox();
+  expect(resized.y + resized.height).toBeCloseTo(initial.y + initial.height, 0);
+  await expect(editor).toBeFocused();
+  await editor.fill('next draft');
+  expect((await editor.boundingBox()).height).toBe(resized.height);
+  await grip.tap();
+  await expect(editor).toBeFocused();
+  await expect.poll(async () => (await editor.boundingBox()).height).toBe(initial.height);
+  await grip.tap();
+  await expect.poll(async () => (await editor.boundingBox()).height).toBeGreaterThan(resized.height);
+  await keyboard(page);
+  const panel = await page.locator('.composer').boundingBox();
+  expect(panel.height).toBeLessThanOrEqual(180);
+  expect(panel.y + panel.height).toBeCloseTo(550, 0);
+  const send = await page.locator('.composer-send').boundingBox();
+  const input = await editor.boundingBox();
+  expect(input.y + input.height).toBeCloseTo(send.y + send.height, 0);
+  await grip.press('ArrowDown');
+  expect((await editor.boundingBox()).height).toBeLessThan(input.height);
+  await expect(editor).toHaveValue('next draft');
+});
+
 for (const width of [320, 390, 640]) {
   test(`keyboard-open quick actions and right settings drawer fit ${width}px`, async ({ page }) => {
     await setup(page, { width });

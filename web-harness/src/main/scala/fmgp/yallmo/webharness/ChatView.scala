@@ -365,6 +365,23 @@ private[webharness] object ChatView {
     val current = state.map(_.current)
     val recovery = new ToolRecoveryView(model, getMessage)
     val follow = Var(true)
+    val transcript = div(
+      cls := "chat-history",
+      role := "log",
+      aria.label := "Server-observed conversation messages",
+      tabIndex := 0
+    )
+    def updateFollow(): Unit = {
+      val element = transcript.ref
+      follow.set(element.scrollHeight - element.scrollTop - element.clientHeight < 100)
+    }
+    // A scroll event may arrive after more messages have already extended the transcript.
+    var followTarget = Option.empty[Double]
+    def scrollToLatest(): Unit = {
+      val element = transcript.ref
+      element.scrollTop = element.scrollHeight
+      followTarget = Some(element.scrollTop)
+    }
     // Presentation only: never add this placeholder to saved history or usage calculations.
     val status = state.map { s =>
       val recovering = s.currentPending.exists(_.recovering)
@@ -463,22 +480,16 @@ private[webharness] object ChatView {
           }
         }
       },
-      div(
-        cls := "chat-history",
-        role := "log",
-        aria.label := "Server-observed conversation messages",
-        onScroll --> { event =>
-          val element = event.target.asInstanceOf[dom.HTMLElement]
-          follow.set(element.scrollHeight - element.scrollTop - element.clientHeight < 100)
+      transcript.amend(
+        onScroll --> { _ =>
+          if !followTarget.contains(transcript.ref.scrollTop) then updateFollow()
+          followTarget = None
         },
-        onMountBind { context =>
-          history.combineWith(status, compactView) --> { _ =>
-            if follow.now() then {
-              val _ = dom.window.requestAnimationFrame { _ =>
-                if follow.now() && context.thisNode.ref.isConnected then
-                  context.thisNode.ref.scrollTop = context.thisNode.ref.scrollHeight
-              }
-            }
+        history.combineWith(status, compactView) --> { _ =>
+          val _ = dom.window.requestAnimationFrame { _ =>
+            if transcript.ref.isConnected then
+              if follow.now() then scrollToLatest()
+              else updateFollow() // A shorter transcript can reach the bottom without a scroll event.
           }
         },
         p(cls := "muted", hidden <-- current.map(!_.loading), role := "status", "Loading history…"),
@@ -526,6 +537,20 @@ private[webharness] object ChatView {
                 waiting,
                 Option.when(notice.nonEmpty)(p(cls := "chat-notice", notice))
               )
+          }
+        )
+      ),
+      div(
+        cls := "chat-jump",
+        button(
+          typ := "button",
+          hidden <-- follow.signal.distinct,
+          span(aria.hidden := true, "↓ "),
+          "Jump to latest message",
+          onClick --> { _ =>
+            transcript.ref.focus()
+            follow.set(true)
+            scrollToLatest()
           }
         )
       ),

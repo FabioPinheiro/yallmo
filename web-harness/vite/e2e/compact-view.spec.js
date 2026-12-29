@@ -68,6 +68,45 @@ async function setup(page) {
   };
 }
 
+test('Jump to latest message preserves the reading position until activated, then resumes following', async ({ page }) => {
+  const { append } = await setup(page);
+  const history = page.locator('.chat-history');
+  const jump = page.getByRole('button', { name: 'Jump to latest message' });
+  const distance = () => history.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight);
+  const messages = history.locator('article.message');
+  await expect(jump).toBeHidden();
+  for (let i = 0; i < 16; i++) append('assistant');
+  await expect(messages).toHaveCount(23);
+  await expect.poll(distance).toBeLessThan(1);
+  await history.evaluate(el => { el.scrollTop -= 120; });
+  await expect(jump).toBeVisible();
+  await history.evaluate(el => { el.scrollTop += 60; });
+  await expect(jump).toBeHidden();
+  await history.evaluate(el => { el.scrollTop = 50; });
+  await expect(jump).toBeVisible();
+  append('assistant');
+  await expect(messages).toHaveCount(24);
+  await expect(jump).toBeVisible();
+  expect(await history.evaluate(el => el.scrollTop)).toBe(50);
+  await jump.click();
+  await expect(jump).toBeHidden();
+  await expect(history).toBeFocused();
+  await expect.poll(distance).toBeLessThan(1);
+  append('assistant');
+  await expect(messages).toHaveCount(25);
+  await expect.poll(distance).toBeLessThan(1);
+  await expect(jump).toBeHidden();
+
+  await page.setViewportSize({ width: 390, height: 640 });
+  await history.evaluate(el => { el.scrollTop = 0; });
+  await expect(jump).toBeInViewport();
+  const box = await jump.boundingBox();
+  expect(box.y + box.height).toBeLessThan((await page.locator('.composer').boundingBox()).y);
+  await jump.press('Enter');
+  await expect.poll(distance).toBeLessThan(1);
+  await expect(jump).toBeHidden();
+});
+
 test('Compact view starts enabled, supports keyboard disclosure and full view, and resets on reload', async ({ page }) => {
   const { requests } = await setup(page);
   const toggle = page.getByRole('button', { name: 'Compact view', exact: true });

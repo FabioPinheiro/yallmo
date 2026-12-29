@@ -385,6 +385,13 @@ button.conversation-title-edit { display: inline-flex; align-items: center; just
   .chat-heading .conversation-title { flex-basis: 100%; }
 }
 .chat-history { flex: 1; min-height: 0; overflow-y: auto; padding: 0 1.2rem 1rem; overflow-anchor: none; }
+.chat-history:focus-visible { outline-offset: -3px; }
+/* Anchor above the composer without changing the transcript's scroll range. */
+.chat-jump { position: relative; display: flex; justify-content: center; }
+.chat-jump button { position: absolute; inset-block-end: .6rem; padding: .45rem .8rem; border-radius: 2rem; box-shadow: 0 2px 8px var(--modal-shadow); color: var(--accent); font-size: .875rem; }
+@media (any-pointer: coarse) {
+  .chat-jump button { min-block-size: 44px; }
+}
 /* Compact transcript spacing without changing shared cards in other views. */
 .chat-main .messages { gap: .5rem; margin-top: .5rem; }
 .chat-main .message { padding-block: .5rem; }

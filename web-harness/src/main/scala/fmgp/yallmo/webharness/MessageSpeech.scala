@@ -128,7 +128,10 @@ private[webharness] final class MessageSpeech(
           then if autoRead.ref.disabled then voice.ref.focus() else autoRead.ref.focus()
         },
         hidden <-- active.signal.map(_.isEmpty),
-        span(child.text <-- active.signal.map(_.fold("")(_.status))),
+        span(
+          child.text <-- active.signal.map(_.fold("")(_.status)).distinct,
+          title <-- active.signal.map(_.fold("")(_.description))
+        ),
         playButton,
         stopButton
       )
@@ -211,8 +214,9 @@ private[webharness] final class MessageSpeech(
       client,
       settings,
       text,
-      (started, resume) =>
-        if generation == current then active.set(Some(Reading(owner, caption, reply, started, resume))),
+      (clips, resume) =>
+        if generation == current then
+          active.set(Some(Reading(owner, caption, reply, clips.started, resume, Some(clips)))),
       error =>
         if generation == current then {
           stop()
@@ -287,10 +291,20 @@ private[webharness] object MessageSpeech {
       caption: String,
       reply: Option[CompletedChatReply],
       started: Boolean,
-      resume: Option[() => Unit] = None
+      resume: Option[() => Unit] = None,
+      clips: Option[SpeechQueue.Progress] = None
   ) {
-    def status: String = (if resume.nonEmpty then "Ready" else if started then "Reading" else "Preparing")
-    + " · " + caption
+    def status: String = clips match {
+      case _ if resume.nonEmpty => s"Ready · $caption"
+      case Some(p) if !started  => s"Preparing ${p.clip}"
+      case Some(p)              =>
+        val preparing = if p.loading then s"\nPreparing ${p.downloaded + 1}" else ""
+        s"Reading ${p.clip} of ${p.downloaded} (${p.total})$preparing"
+      case None => (if started then "Reading" else "Preparing") + " · " + caption
+    }
+
+    def description: String =
+      clips.fold(caption)(p => s"$caption · Clip ${p.clip} · ${p.downloaded} of ${p.total} clips downloaded")
   }
 
   private val autoReadKey = "yallmo.chat.autoRead"

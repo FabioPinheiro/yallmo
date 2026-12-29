@@ -48,7 +48,7 @@ async function setup(page, route, { failOnce = false, speech = false, interceptS
       }
       case 'speech.synthesize': {
         if (!speech) throw new Error('Unexpected speech synthesis');
-        const respond = () => reply({ wavBase64: 'UklGRiYAAABXQVZFZm10IBAAAAABAAEAIi4AAERcAAACABAAZGF0YQIAAAAAAA==' });
+        const respond = (wavBase64 = 'UklGRiYAAABXQVZFZm10IBAAAAABAAEAIi4AAERcAAACABAAZGF0YQIAAAAAAA==') => reply({ wavBase64 });
         const reject = (code = -32001) => ws.send(JSON.stringify({ jsonrpc: '2.0', id: request.id,
           error: { code, message: 'Speech service busy' } }));
         return interceptSpeech ? interceptSpeech(respond, reject, request.params.text) : respond();
@@ -161,7 +161,7 @@ test('Local Auto-read needs fresh opt-in and reads only new completed replies wi
   expect(calls()).toHaveLength(0); // Pending generations are not speech.
   await page.locator('#chat-composer').focus();
   turns.finish('**New reply.** Second sentence.');
-  await expect(status).toContainText('Reading · New reply');
+  await expect(status).toContainText('Reading 1 of 2 (2)');
   await expect(page.locator('#chat-composer')).toBeFocused();
   await expect.poll(() => calls().length).toBe(2);
   expect(calls().map(r => r.params)).toEqual([
@@ -244,7 +244,7 @@ test('Local Auto-read works without browser speech and a blocked clip exposes Pl
     };
   });
   await status.getByRole('button', { name: 'Play', exact: true }).click();
-  await expect(status).toContainText('Reading · New reply');
+  await expect(status).toContainText('Reading 1 of 1 (1)');
   expect(calls()).toHaveLength(1);
   await page.evaluate(() => window.clip.dispatchEvent(new Event('ended')));
   await expect(status).toBeHidden();
@@ -258,7 +258,7 @@ for (const action of ['disable', 'voice', 'chat', 'leave']) {
     await page.locator('#auto-read').click();
     await sendReply(page, turns);
     await expect.poll(() => calls().length).toBe(1);
-    await expect(page.locator('.read-aloud-status')).toContainText('Preparing · New reply');
+    await expect(page.locator('.read-aloud-status')).toContainText('Preparing 1');
     if (action === 'disable') await page.locator('#auto-read').click();
     else if (action === 'voice') await page.getByLabel('Assistant voice').selectOption({ label: 'Local · Kokoro · af_heart' });
     else if (action === 'chat') await page.getByRole('button', { name: 'New conversation', exact: true }).click();
@@ -345,7 +345,7 @@ test('Read aloud precedes Live dictation and stops the message during preparatio
   expect(await page.evaluate(() => window.currentSpeech)).toBeNull();
 });
 
-test('Local Read preloads one clip on playing, hands over on ended and releases both clips on Stop', async ({ page }) => {
+async function trackLocalClips(page) {
   await page.addInitScript(() => {
     window.plays = 0;
     window.urls = new Set();
@@ -364,11 +364,22 @@ test('Local Read preloads one clip on playing, hands over on ended and releases 
     };
     localStorage.setItem('yallmo.chat.autoRead', 'true');
   });
-  const requests = await setup(page, 'chat', { speech: true, pages: 3 });
+}
+
+test('Local Read starts immediately, synthesizes sequentially ahead and releases buffered clips on Stop', async ({ page }) => {
+  await trackLocalClips(page);
+  let second, fourth;
+  const selectionText = '**First sentence.** Second sentence. Third sentence. Fourth sentence.';
+  const requests = await setup(page, 'chat', { speech: true, selectionText, interceptSpeech(respond, _reject, text) {
+    if (text === 'Second sentence.') second = respond;
+    else if (text === 'Fourth sentence.') fourth = respond;
+    else respond();
+  } });
   await page.locator('.conversation-list button').filter({ hasText: 'Raw fixture' }).click();
   const panel = page.locator('.read-aloud');
   const voice = panel.getByRole('combobox', { name: 'Assistant voice' });
   await expect(panel.getByText('Assistant voice', { exact: true })).toHaveCount(0);
+  await expect(panel).not.toContainText('Voice: Browser default. Auto-read preference is saved in this browser.');
   await expect(panel.locator('#auto-read-description')).toHaveCount(0);
   await expect(panel.locator('#auto-read')).not.toHaveAttribute('aria-describedby', 'auto-read-description');
   await expect(voice).toHaveValue('browser');
@@ -386,16 +397,26 @@ test('Local Read preloads one clip on playing, hands over on ended and releases 
   await page.locator('.message-assistant .message-read').click();
   const status = page.locator('.read-aloud-status');
   await expect(status).toContainText('Reading');
+  await expect.poll(() => typeof second).toBe('function');
+  await expect(status.locator('span')).toHaveText('Reading 1 of 1 (4) Preparing 2');
   await page.evaluate(() => window.clip.dispatchEvent(new Event('playing')));
-  await expect.poll(() => page.evaluate(() => window.urls.size)).toBe(2);
-  expect(await page.evaluate(() => window.plays)).toBe(1);
+  expect(await page.evaluate(() => [window.plays, window.urls.size])).toEqual([1, 1]);
   expect(calls()).toHaveLength(2);
+  second();
+  await expect.poll(() => page.evaluate(() => window.urls.size)).toBe(3);
+  expect(await page.evaluate(() => window.plays)).toBe(1);
+  await expect.poll(() => typeof fourth).toBe('function');
+  await expect(status.locator('span')).toHaveText('Reading 1 of 3 (4) Preparing 4');
+  expect(calls()).toHaveLength(4);
   expect(calls()[0].params).toEqual({ voiceId: 'local-voice-0', text: 'First sentence.' });
   expect(calls()[1].params.text).toBe('Second sentence.');
   await page.evaluate(() => window.clip.dispatchEvent(new Event('ended')));
   await expect.poll(() => page.evaluate(() => window.urls.size)).toBe(2);
   expect(await page.evaluate(() => window.plays)).toBe(2);
   expect(calls()[2].params.text).toBe('Third sentence.');
+  await expect(status.locator('span')).toHaveText('Reading 2 of 3 (4) Preparing 4');
+  fourth();
+  await expect(status.locator('span')).toHaveText('Reading 2 of 4 (4)');
   expect(lookups()).toBe(beforeRead);
   expect(requests.filter(r => ['agents.invoke', 'blobs.read', 'blobs.upload'].includes(r.method))).toHaveLength(0);
   await expect(status).toContainText('Reading');
@@ -414,6 +435,58 @@ test('Local Read preloads one clip on playing, hands over on ended and releases 
   }
   await voice.selectOption('browser');
   await expect(page.locator('#auto-read')).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('Local Read reserves 90 seconds before each request and refills when a clip leaves the buffer', async ({ page }) => {
+  await trackLocalClips(page);
+  // 45 seconds of mono PCM16 at 4 kHz fits the 512 KiB RPC limit.
+  const wav = Buffer.alloc(44 + 45 * 4000 * 2);
+  Buffer.from('UklGRiYAAABXQVZFZm10IBAAAAABAAEAIi4AAERcAAACABAAZGF0YQIAAAAAAA==', 'base64').copy(wav);
+  wav.writeUInt32LE(wav.length - 8, 4);
+  wav.writeUInt32LE(4000, 24);
+  wav.writeUInt32LE(8000, 28);
+  wav.writeUInt32LE(wav.length - 44, 40);
+  const audio = wav.toString('base64');
+  const sentences = ['First.', 'Second.', 'Third.', 'Fourth.', 'Fifth.', 'Sixth.'];
+  const accepted = [];
+  await setup(page, 'chat', { speech: true, selectionText: sentences.join(' '), interceptSpeech(respond, _reject, text) {
+    accepted.push(text);
+    respond(audio);
+  } });
+  await page.locator('.conversation-list button').filter({ hasText: 'Raw fixture' }).click();
+  await page.getByLabel('Assistant voice').selectOption({ label: 'Local · Piper · lessac' });
+  const read = page.locator('.message-assistant .message-read');
+  await read.click();
+  // One playing plus 135 s pending. A fourth queued response could exceed 180 s.
+  await expect.poll(() => page.evaluate(() => window.urls.size)).toBe(4);
+  expect(await page.evaluate(() => window.plays)).toBe(1);
+  expect(accepted).toEqual(sentences.slice(0, 4));
+  await expect(page.locator('.read-aloud-status span')).toHaveText('Reading 1 of 4 (6)');
+  await page.evaluate(() => window.clip.dispatchEvent(new Event('ended')));
+  await expect.poll(() => page.evaluate(() => window.urls.size)).toBe(4);
+  expect(await page.evaluate(() => window.plays)).toBe(2);
+  expect(accepted).toEqual(sentences.slice(0, 5));
+  await read.click();
+  expect(await page.evaluate(() => window.urls.size)).toBe(0);
+});
+
+test('A later synthesis failure waits for all earlier buffered clips to finish', async ({ page }) => {
+  await trackLocalClips(page);
+  let failed = false;
+  await setup(page, 'chat', { speech: true, pages: 3, interceptSpeech(respond, reject, text) {
+    if (text === 'Third sentence.') { failed = true; reject(); }
+    else respond();
+  } });
+  await page.locator('.conversation-list button').filter({ hasText: 'Raw fixture' }).click();
+  await page.getByLabel('Assistant voice').selectOption({ label: 'Local · Piper · lessac' });
+  await page.locator('.message-assistant .message-read').click();
+  await expect.poll(() => failed).toBe(true);
+  await page.evaluate(() => window.clip.dispatchEvent(new Event('ended')));
+  expect(await page.evaluate(() => window.plays)).toBe(2);
+  await expect(page.locator('.read-aloud-status')).toContainText('Reading');
+  await page.evaluate(() => window.clip.dispatchEvent(new Event('ended')));
+  await expect(page.getByText('Speech service busy', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.urls.size)).toBe(0);
 });
 
 test('Kokoro handles both pages and switching to Piper stops the current read', async ({ page }) => {
@@ -483,7 +556,7 @@ test('A slow prefetch waits at the boundary; a failed prefetch does not interrup
   await expect.poll(() => count).toBe(2);
   await expect(status).toContainText('Reading');
   await page.evaluate(() => window.clip.dispatchEvent(new Event('ended')));
-  await expect(status).toContainText('Preparing');
+  await expect(status.locator('span')).toHaveText('Preparing 2');
   second();
   await expect.poll(() => count).toBe(3);
   await expect(status).toContainText('Reading');
@@ -520,6 +593,21 @@ test('Local Stop during synthesis drops a late response; a failed retry never us
   await expect(status).toBeHidden();
   expect(requests.filter(r => r.method === 'blobs.read')).toHaveLength(0);
   expect(await page.evaluate(() => window.spoken)).toBe(0);
+});
+
+test('A split increases the clip total without counting the rejected download', async ({ page }) => {
+  const { calls } = await automaticSpeech(page, { interceptSpeech(respond, reject, text) {
+    if (text === 'Second sentence.') reject(-32020);
+    else respond();
+  } });
+  const read = page.locator('.message-assistant .message-read');
+  await read.click();
+  const progress = page.locator('.read-aloud-status span');
+  await expect(progress).toHaveText('Reading 1 of 3 (3)');
+  expect(calls()).toHaveLength(4);
+  await page.evaluate(() => window.clip.dispatchEvent(new Event('ended')));
+  await expect(progress).toHaveText('Reading 2 of 3 (3)');
+  await read.click();
 });
 
 test('Oversized audio splits only the unplayed segment and reads every sentence once', async ({ page }) => {

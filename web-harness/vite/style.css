@@ -317,7 +317,7 @@ code { display: block; overflow-wrap: anywhere; margin-top: .5rem; }
 .connection-status { color: var(--success); font-size: .8rem; overflow-wrap: anywhere; }
 .chat-toolbar-controls { display: flex; align-items: center; flex-wrap: wrap; flex-shrink: 0; gap: .6rem; margin-left: auto; min-width: 0; max-width: 100%; }
 .read-aloud-status:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
-.read-aloud-status span { flex: 1 1 8rem; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.read-aloud-status span { flex: 1 1 8rem; white-space: pre-line; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .read-aloud-status button { margin-inline-start: auto; }
 /* Each control has one DOM instance; its slot stays in the toolbar when the control floats. */
 .floating-toolbar-anchor, .floating-toolbar-action { display: flex; align-items: center; min-width: 0; max-width: 100%; }

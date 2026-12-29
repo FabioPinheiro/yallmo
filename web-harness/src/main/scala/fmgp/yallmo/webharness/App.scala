@@ -700,6 +700,7 @@ object App {
   ): HtmlElement = {
     val loaded = Var(Option.empty[MessageSnapshot])
     val message = updates.combineWith(loaded.signal).map { (header, full) => full.getOrElse(header) }
+    val readAloud = speech.forCard(message, pending, conversation)
     val collapsed = Var(
       (initial.role != "assistant" && initial.role != "user" && initial.content.isEmpty) ||
         MessageText.startsCollapsed(initial.role, initial.content.getOrElse(""))
@@ -758,7 +759,7 @@ object App {
             collapsed.set(false)
           }
         ),
-        speech.buttonFor(message, pending, conversation)
+        readAloud.button
       ),
       div(
         cls := "message-body",
@@ -788,9 +789,10 @@ object App {
             )
           }
           .map { (value, provisional, error, raw) =>
-            if value.content.nonEmpty then
-              if raw then MessageBodyView.raw(value.content.getOrElse("")) else messageBody(value)
-            else if provisional || getMessage.isEmpty then
+            if value.content.nonEmpty then {
+              val body = if raw then MessageBodyView.raw(value.content.getOrElse("")) else messageBody(value)
+              MarkdownView.withSpeechHighlight(body, readAloud.current)
+            } else if provisional || getMessage.isEmpty then
               p(role := "status", "Content not delivered; pending publication.")
             else
               error.fold[HtmlElement](p(role := "status", "Loading message…"))(reason =>

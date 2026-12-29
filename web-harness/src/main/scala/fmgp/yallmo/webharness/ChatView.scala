@@ -374,7 +374,7 @@ private[webharness] object ChatView {
     val pendingIds = current.map(_.serverPending.map(_.id).toSet).distinct
     val visibility: js.Function1[dom.Event, Unit] = _ => {
       val visible = dom.document.visibilityState != "hidden"
-      if !visible then speech.stop()
+      // Visibility gates new auto-reads, not playback that has already started.
       model.visibilityChanged(visible)
     }
     var composer = Option.empty[dom.HTMLTextAreaElement]
@@ -428,13 +428,13 @@ private[webharness] object ChatView {
         model.enter(dom.document.visibilityState != "hidden")
       },
       onUnmountCallback { _ =>
-        speech.stop()
+        speech.reset()
         model.leave()
         dom.document.removeEventListener("visibilitychange", visibility)
         voice.cancel(false)
         liveVoice.cancel()
       },
-      state.map(_.active).distinct.changes --> (_ => { speech.stop(); voice.cancel(false); liveVoice.cancel() }),
+      state.map(_.active).distinct.changes --> (_ => { speech.reset(); voice.cancel(false); liveVoice.cancel() }),
       model.completedReplies.events --> { reply =>
         if model.state.now().active == reply.conversation && model.state.now().enabled &&
           dom.document.visibilityState != "hidden"

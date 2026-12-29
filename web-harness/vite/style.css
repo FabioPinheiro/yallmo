@@ -250,6 +250,7 @@ h2 { font-size: 1.1rem; overflow-wrap: anywhere; }
 .message-assistant { border-left: 3px solid var(--success); }
 .message-meta { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; font-size: .8rem; overflow-wrap: anywhere; }
 .message-read, .message-raw-toggle { flex-shrink: 0; padding: .25rem .45rem; font-size: .75rem; }
+::highlight(spoken-sentence) { color: var(--background); background-color: var(--accent); text-decoration: underline; }
 .role { background: var(--surface-hover); color: var(--text-secondary); border-radius: 5px; padding: .25rem .5rem; }
 time { color: var(--text-muted); margin-left: auto; }
 pre { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .9rem; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -316,9 +317,11 @@ code { display: block; overflow-wrap: anywhere; margin-top: .5rem; }
 .username { width: 7rem; }
 .connection-status { color: var(--success); font-size: .8rem; overflow-wrap: anywhere; }
 .chat-toolbar-controls { display: flex; align-items: center; flex-wrap: wrap; flex-shrink: 0; gap: .6rem; margin-left: auto; min-width: 0; max-width: 100%; }
-.read-aloud-status:not([hidden]) { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
-.read-aloud-status span { flex: 1 1 8rem; white-space: pre-line; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.read-aloud-status button { margin-inline-start: auto; }
+.read-aloud-status:not([hidden]) { display: grid; gap: .5rem; }
+.read-aloud-status span { white-space: pre-line; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.speech-transport { display: flex; flex-wrap: wrap; gap: 4px; }
+.speech-transport button { display: grid; place-items: center; flex: 1 0 44px; min-height: 44px; padding: 0; }
+.speech-transport svg { width: 22px; height: 22px; fill: currentColor; }
 /* Each control has one DOM instance; its slot stays in the toolbar when the control floats. */
 .floating-toolbar-anchor, .floating-toolbar-action { display: flex; align-items: center; min-width: 0; max-width: 100%; }
 /* Settings is a desktop layout column and a dismissible mobile overlay. */

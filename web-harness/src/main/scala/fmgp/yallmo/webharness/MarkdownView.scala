@@ -4,6 +4,7 @@ import com.raquo.laminar.api.L.*
 import org.scalajs.dom
 import scala.scalajs.js
 import scala.scalajs.js.annotation.JSGlobal
+import scala.scalajs.js.JSConverters.*
 import scala.util.control.NonFatal
 
 /** Mount-owned interop in an otherwise empty host. Vite returns sanitized Markdown and asynchronously enhances Mermaid
@@ -18,6 +19,27 @@ private[webharness] object MarkdownView {
     def renderBlocks(source: String): dom.DocumentFragment = js.native
     def renderScala(source: String): dom.DocumentFragment = js.native
     def enhance(host: dom.Element): js.Function0[Unit] = js.native
+    def speechHighlight(host: dom.Element, sentences: js.Array[String]): js.Function1[Int, Unit] = js.native
+  }
+
+  /** Index only the active body. Changing Raw mode or replacing a card releases its DOM ranges. */
+  def withSpeechHighlight(body: HtmlElement, current: Signal[Option[MessageSpeech.Reading]]): HtmlElement = {
+    var show = Option.empty[js.Function1[Int, Unit]]
+    def clear(): Unit = {
+      show.foreach(_(-1))
+      show = None
+    }
+    body.amend(
+      current.map(_.map(r => (r.sentence, !r.clips.blocked && (r.started || r.clips.paused)))).distinct --> {
+        case None                      => clear()
+        case Some((sentence, visible)) =>
+          try {
+            if visible && show.isEmpty then show = Some(Browser.speechHighlight(body.ref, sentence.texts.toJSArray))
+            show.foreach(_(if visible then sentence.index else -1))
+          } catch { case NonFatal(_) => show = None } // A missing highlight bridge must not interrupt playback.
+      },
+      onUnmountCallback(_ => clear())
+    )
   }
 
   def apply(source: String): HtmlElement = component(source, fencedOnly = false)

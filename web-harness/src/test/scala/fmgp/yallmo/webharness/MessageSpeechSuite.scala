@@ -28,11 +28,15 @@ final class MessageSpeechSuite extends FunSuite {
     val requests = mutable.ListBuffer.empty[Request]
     val notices = mutable.ListBuffer.empty[UiNotice]
     val preferences = mutable.ListBuffer.empty[Boolean]
+    val media = new StubMediaSession
     var throwOnSpeak = false
     var failImmediately = false
     var errorOnCancel = false
+    var paused = false
     val playback = new MessageSpeech.Playback {
       def available: Boolean = supported
+      def pause(): Unit = paused = true
+      def resume(): Unit = paused = false
       def speak(text: String, started: () => Unit, ended: () => Unit, failed: () => Unit): () => Unit = {
         if throwOnSpeak then throw new IllegalStateException("speech rejected")
         val request = new Request(text, started, ended, failed)
@@ -54,7 +58,8 @@ final class MessageSpeechSuite extends FunSuite {
         if failSaving then throw new IllegalStateException("storage blocked")
         preferences += value
         ()
-      }
+      },
+      new MediaSessionController(media)
     )
   }
 
@@ -179,12 +184,79 @@ final class MessageSpeechSuite extends FunSuite {
     val owner = new Object
     val text = "  **Verbatim**\n" + "long text\n" * 1500
     h.speech.toggle(owner, text)
-    assertEquals(h.requests.map(_.text).toList, List(text))
     assert(h.speech.active.now().exists(_.owner == owner))
-    h.requests.last.started()
-    h.requests.last.ended()
+    while h.speech.active.now().nonEmpty do {
+      h.requests.last.started()
+      h.requests.last.ended()
+    }
+    assertEquals(h.requests.map(_.text).mkString(" ").split("\\s+").toList, text.trim.split("\\s+").toList)
     assertEquals(h.speech.active.now(), None)
     assert(h.notices.isEmpty)
+  }
+
+  test("native media actions follow the active read and release handlers on completion, failure and reset") {
+    val h = new Harness()
+    h.speech.toggle(new Object, "One. Two. Three.", "Test message")
+    assertEquals(h.media.state, "paused") // Preparing is not yet playing.
+    assertEquals(h.media.metadata.map(_.title), Some("Test message"))
+    assert(!h.media.handlers.contains("previoustrack"))
+    h.media.press("play") // No duplicate utterance while preparing.
+    assertEquals(h.requests.size, 1)
+    h.requests.last.started()
+    assertEquals(h.media.state, "playing")
+    h.media.press("play")
+    assert(!h.paused)
+    h.media.press("pause")
+    h.media.press("pause")
+    assert(h.paused)
+    assertEquals(h.media.state, "paused")
+    h.media.press("nexttrack")
+    assertEquals(h.requests.size, 1) // Moving while paused does not start speaking.
+    assertEquals(h.media.metadata.map(_.album), Some("Read aloud · Clip 2 of 3"))
+    h.media.press("play")
+    h.requests.last.started()
+    assertEquals(h.requests.last.text, "Two.")
+    assertEquals(h.media.state, "playing")
+    h.media.press("previoustrack")
+    h.requests.last.started()
+    assertEquals(h.requests.last.text, "One.")
+    val stale = h.media.handlers("nexttrack")
+    h.media.press("stop")
+    assert(h.requests.last.cancelled)
+    assert(h.media.handlers.isEmpty)
+    assertEquals(h.media.metadata, None)
+    assertEquals(h.media.state, "none")
+    stale()
+    assertEquals(h.speech.active.now(), None)
+    h.speech.toggle(new Object, "Final.")
+    h.requests.last.started()
+    h.requests.last.ended()
+    assert(h.media.handlers.isEmpty)
+    h.speech.toggle(new Object, "Fail.")
+    h.requests.last.failed()
+    assert(h.media.handlers.isEmpty)
+    h.speech.toggle(new Object, "Reset.")
+    h.speech.reset()
+    assert(h.media.handlers.isEmpty)
+    assertEquals(h.media.state, "none")
+  }
+
+  test("pause suspends the browser watchdog and resume keeps the current utterance") {
+    val h = new Harness(completionTimeout = 10)
+    h.speech.toggle(new Object, "One. Two.")
+    h.requests.head.started()
+    h.speech.active.now().get.togglePause()
+    assert(h.paused)
+    waitForTimers().map { _ =>
+      assertEquals(h.speech.active.now().map(_.status), Some("Paused 1 of 2"))
+      h.speech.active.now().get.togglePause()
+      assert(!h.paused)
+      assertEquals(h.requests.size, 1)
+      h.requests.head.ended()
+      assertEquals(h.requests.last.text, "Two.")
+      h.speech.stop()
+      assert(h.notices.isEmpty)
+    }
   }
 
   test("clicking the same control stops; clicking another replaces playback without queueing") {

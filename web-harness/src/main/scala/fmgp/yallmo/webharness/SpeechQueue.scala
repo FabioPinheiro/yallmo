@@ -14,8 +14,27 @@ import scala.util.control.NonFatal
 
 private[webharness] object SpeechQueue {
   val LoadTimeoutMillis = 120000
-  final case class Page(wav: Array[Byte], remaining: Int)
-  final case class Progress(clip: Int, downloaded: Int, total: Int, started: Boolean, loading: Boolean)
+  // Cache immutable audio, never the media element, playback position or revocable URL.
+  final case class Audio(blob: dom.Blob, millis: Int, byteCount: Int)
+  object Audio {
+    def fromWav(bytes: Array[Byte]): Audio = {
+      val millis = durationMillis(bytes)
+      val data = new Uint8Array(bytes.length)
+      bytes.indices.foreach(i => data(i) = (bytes(i) & 0xff).toShort)
+      val blob = new dom.Blob(js.Array(data.buffer), new dom.BlobPropertyBag { `type` = "audio/wav" })
+      Audio(blob, millis, bytes.length)
+    }
+  }
+  final case class Page(audio: Audio, total: Int)
+  final case class Progress(
+      clip: Int,
+      total: Int,
+      started: Boolean,
+      paused: Boolean,
+      downloaded: Option[Int] = None,
+      loading: Boolean = false,
+      blocked: Boolean = false
+  )
 
   private val MaxClipSeconds = 90 // LocalWav's validated provider limit
   private val MaxPendingSeconds = 180
@@ -60,13 +79,15 @@ private[webharness] object SpeechQueue {
   */
 private[webharness] final class SpeechQueue(
     initialTotal: Int,
-    load: (() => Boolean) => Future[SpeechQueue.Page],
-    progress: (SpeechQueue.Progress, Option[() => Unit]) => Unit,
+    load: (Int, () => Boolean) => Future[SpeechQueue.Page],
+    progress: SpeechQueue.Progress => Unit,
     finish: Option[String] => Unit
 ) {
   import SpeechQueue.*
 
   private var stopped = false
+  private var paused = false
+  private var blocked = false
   private var current = Option.empty[Clip]
   private val pending = mutable.Queue.empty[Clip]
   private var downloaded = 0
@@ -99,13 +120,44 @@ private[webharness] final class SpeechQueue(
     finish(error)
   }
 
-  private def report(resume: Option[() => Unit] = None): Unit = {
-    val clip = current.fold(downloaded + 1)(_.number)
-    progress(Progress(clip, downloaded, total, current.exists(_.started), loading.nonEmpty), resume)
+  private def position: Int = current.fold(downloaded + 1)(_.number)
+
+  private def report(): Unit =
+    progress(Progress(position, total, current.exists(_.started), paused, Some(downloaded), loading.nonEmpty, blocked))
+
+  def togglePause(): Unit = if !stopped then {
+    if paused || blocked then {
+      paused = false
+      blocked = false
+      current.fold(report())(_.play())
+    } else
+      current.filter(_.started).foreach { clip =>
+        paused = true
+        clip.pause()
+        report()
+      }
+  }
+
+  def move(delta: Int): Unit = {
+    val target = position + delta
+    if !stopped && target >= 1 && target <= total then {
+      val reuse = delta == 1 && current.nonEmpty
+      current.foreach(_.release())
+      current = None
+      blocked = false
+      if !reuse then {
+        // Detach the old queue position. A cached target need not wait for outstanding synthesis.
+        clearLoading()
+        clearPending()
+        downloaded = target - 1
+        failure = None
+      }
+      advance()
+    }
   }
 
   // The single in-flight load (including any split retries) owns a worst-case reservation until it settles.
-  private def refill(): Unit = if !stopped && current.forall(_.started) then {
+  private def refill(): Unit = if !stopped && current.forall(_.started) && !blocked then {
     pending.headOption.foreach(_.prepare())
     if downloaded < total && loading.isEmpty && failure.isEmpty && pending.size < MaxPendingClips &&
       pending.iterator.map(_.millis).sum + MaxClipSeconds * 1000 <= MaxPendingSeconds * 1000 &&
@@ -115,21 +167,22 @@ private[webharness] final class SpeechQueue(
   }
 
   private def pull(): Unit = {
-    loading = Some(setTimeout(LoadTimeoutMillis) {
+    val timeout = setTimeout(LoadTimeoutMillis) {
       loading = None
       failure = Some("Local speech timed out.")
       if current.isEmpty then advance() else if current.exists(_.started) then report()
-    })
-    def cancelled(): Boolean = stopped || failure.nonEmpty
-    load(cancelled).onComplete { result =>
+    }
+    loading = Some(timeout)
+    def cancelled(): Boolean = !loading.contains(timeout)
+    load(downloaded, cancelled).onComplete { result =>
       if !cancelled() then {
         clearLoading()
         result match {
           case Success(page) =>
             try {
-              pending.enqueue(new Clip(downloaded + 1, page.wav))
+              pending.enqueue(new Clip(downloaded + 1, page.audio))
               downloaded += 1
-              total = downloaded + page.remaining
+              total = page.total
             } catch { case NonFatal(_) => failure = Some("Could not prepare local audio.") }
           case Failure(error: OrchestratorWSClient.RpcException) => failure = Some(error.error.message)
           case Failure(_)                                        => failure = Some("Could not load local speech.")
@@ -145,23 +198,19 @@ private[webharness] final class SpeechQueue(
       val clip = pending.dequeue()
       current = Some(clip)
       clip.prepare()
-      clip.play()
+      if paused then report() else clip.play()
     } else if failure.nonEmpty || downloaded == total then complete(failure)
     else refill()
   }
 
-  private final class Clip(val number: Int, bytes: Array[Byte]) {
-    val millis = durationMillis(bytes)
-    val byteCount = bytes.length
-    private val url = {
-      val data = new Uint8Array(bytes.length)
-      bytes.indices.foreach(i => data(i) = (bytes(i) & 0xff).toShort)
-      val blob = new dom.Blob(js.Array(data.buffer), new dom.BlobPropertyBag { `type` = "audio/wav" })
-      dom.URL.createObjectURL(blob)
-    }
+  private final class Clip(val number: Int, source: Audio) {
+    val millis = source.millis
+    val byteCount = source.byteCount
+    private val url = dom.URL.createObjectURL(source.blob)
     private lazy val audio = dom.document.createElement("audio").asInstanceOf[dom.HTMLAudioElement]
     private var prepared = false
     private var timer = Option.empty[SetTimeoutHandle]
+    private var attempt = 0
     var started = false
     private def active = !stopped && current.contains(this)
     private val onError: js.Function1[dom.Event, Unit] = _ => invalidAudio()
@@ -182,7 +231,7 @@ private[webharness] final class SpeechQueue(
         audio.addEventListener("error", onError)
         prepared = true
         audio.onplaying = _ =>
-          if active && !started then {
+          if active && !paused && !started then {
             started = true
             refill()
           }
@@ -196,19 +245,28 @@ private[webharness] final class SpeechQueue(
         audio.src = url
       } catch { case NonFatal(_) => invalidAudio() }
 
+    def pause(): Unit = {
+      attempt += 1
+      timer.foreach(clearTimeout)
+      timer = None
+      audio.pause()
+    }
+
     def play(): Unit = if active then {
+      val playing = attempt
       report()
       timer = Some(setTimeout(120000) { if active then complete(Some("Local playback timed out.")) })
       try
         audio
           .play()
           .foreach(_.toFuture.onComplete {
-            case _ if !active => ()
-            case Success(_)   => ()
+            case _ if !active || playing != attempt => ()
+            case Success(_)                         => ()
             case Failure(js.JavaScriptException(e))
                 if e != null && e.asInstanceOf[dom.DOMException].name == "NotAllowedError" =>
               timer.foreach(clearTimeout)
-              report(Some(() => play()))
+              blocked = true
+              report()
             case Failure(_) => complete(Some("Could not play local audio."))
           })
       catch { case NonFatal(_) => complete(Some("Could not play local audio.")) }

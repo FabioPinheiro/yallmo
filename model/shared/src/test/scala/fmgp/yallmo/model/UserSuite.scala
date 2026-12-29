@@ -9,9 +9,15 @@ final class UserSuite extends FunSuite {
 
   test("User round-trips with mandatory id and secretHash") {
     val user = User(UserId("Alice"), hash)
-    assertEquals(user.toJson, s"""{"id":"Alice","secretHash":"$hash","admin":false}""")
+    assertEquals(user.toJson, s"""{"id":"Alice","secretHash":"$hash","admin":false,"enableGitCommit":false}""")
     assertEquals(user.toJson.fromJson[User], Right(user))
     assertEquals(user.toJsonAST.flatMap(_.as[User]), Right(user))
+  }
+
+  test("User retains browser Auto-read without a provider or voice") {
+    val user = User(UserId("fabio"), hash, defaultTTS = Some(User.DefaultTTS(autoRead = true)))
+    assert(user.toJson.contains(""""defaultTTS":{"autoRead":true}"""))
+    assertEquals(user.toJson.fromJson[User], Right(user))
   }
 
   test("User optionally retains a default recipient") {

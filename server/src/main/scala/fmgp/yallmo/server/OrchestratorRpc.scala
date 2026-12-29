@@ -245,7 +245,8 @@ private[server] final class OrchestratorRpc(
             }
             summaries <- configured.application.agentSummaries
             audio <- domain(configured.application.streamingTranscribers)
-            voices = configured.application.speech.voices.filter(_ => userId.nonEmpty)
+            user = userId.flatMap(configured.application.webUsers.get)
+            speech = configured.application.speech
             result <- encode(
               Initialize.Result(
                 instanceId,
@@ -284,11 +285,11 @@ private[server] final class OrchestratorRpc(
                 MaxBlobChunkBytes,
                 Some(Chunk.fromIterable(summaries.map(_.id))),
                 audio,
-                userId
-                  .flatMap(configured.application.webUsers.get)
+                user
                   .flatMap(_.defaultAgentId)
                   .filter(id => summaries.exists(_.id == id) && !audio.exists(_.agentId == id)),
-                speech = voices
+                speech = speech.voices.filter(_ => userId.nonEmpty),
+                defaultTTS = user.flatMap(_.defaultTTS).flatMap(speech.defaultFor)
               )
             )
             _ <- ZIO.when(current == ConnectionState.Uninitialized) {

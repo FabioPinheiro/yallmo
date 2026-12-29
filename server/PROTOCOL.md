@@ -405,7 +405,7 @@ watch, or persistence-format migration. Direct external-process writes are outsi
 
 | Method | `params` | `result` |
 | --- | --- | --- |
-| `initialize` | `{clientName: String, userId?: UserId}` | `{serverInstanceId: String, identity: Identity, methods: [String], notifications: [String], maxBlobChunkBytes: Int, configuredAgentIds?: [AgentId], defaultAgentId?: AgentId}` |
+| `initialize` | `{clientName: String, userId?: UserId}` | `{serverInstanceId: String, identity: Identity, methods: [String], notifications: [String], maxBlobChunkBytes: Int, configuredAgentIds?: [AgentId], defaultAgentId?: AgentId, speech: [SpeechSettings], defaultTTS?: {voiceId?: String, autoRead: Boolean}}` |
 | `sessions.list` | `{}` | `[SessionSummary]` |
 | `sessions.get` | `{sessionId: SessionId}` | `SessionSnapshot` (may defer large history) |
 | `sessions.state` | `{sessionId: SessionId}` | `SessionState` (metadata/head only) |
@@ -637,6 +637,8 @@ reads/listing rather than assuming a safe retry. Browser dictation uses these co
 ## Local speech (optional)
 
 The operator's `initialize` result includes `speech: [{voiceId, model, voice}, …]` in ordered `tts` configuration order. Viewers receive an empty list and cannot synthesize. Keys are opaque and configuration-scoped; refresh on reconnect and invalidate stale choices without silently selecting another engine. No provider endpoint or credentials are advertised. Clients using the retired `agentId` discovery field must update with the server.
+
+Optional `initialize.defaultTTS` is only for the connected operator. Its `voiceId` references the advertised entry matching the configured provider and voice. If the local provider is configured without a voice, the server selects that provider's first entry in `tts`. An omitted `voiceId` means browser speech, even if `speech` is empty. `autoRead` initializes playback of future completed replies only. Without `defaultTTS` the client keeps its usual browser preference.
 
 `speech.synthesize` params are exactly `{voiceId: String, text: String}`; result is `{wavBase64: String}` containing one complete validated mono 16-bit PCM WAV. The caller supplies one nonblank valid Unicode plain-text segment (at most 500 code points and within the provider's 8192-byte encoded body limit). Prepare Markdown and segment long selections on the client. No actor, message ID, parent, session lookup, cache, synthetic agent, upload or blob download is involved. Nothing is persisted. Ordinary request IDs provide correlation.
 

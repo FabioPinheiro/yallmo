@@ -444,6 +444,9 @@ object YallmoProtocol {
   /** Configuration-scoped selection for ephemeral playback; never an agent identity or provider override. */
   final case class SpeechSettings(voiceId: String, model: String, voice: String) derives JsonCodec
 
+  /** Initial Web Harness preference. No voiceId means browser speech, not the first server voice. */
+  final case class SpeechDefault(voiceId: Option[String], autoRead: Boolean) derives JsonCodec
+
   object SpeechSynthesize {
     val method = "speech.synthesize"
     // Base64 plus the complete RPC envelope remains comfortably below RpcWire's unchanged 1 MiB cap.
@@ -473,7 +476,8 @@ object YallmoProtocol {
         streamingTranscribers: Chunk[StreamingTranscriberSettings] = Chunk.empty,
         // Initial recipient preference only; never an acting identity or an instruction to execute.
         defaultAgentId: Option[AgentId] = None,
-        speech: List[SpeechSettings] = Nil
+        speech: List[SpeechSettings] = Nil,
+        defaultTTS: Option[SpeechDefault] = None
     ) derives JsonCodec
   }
 

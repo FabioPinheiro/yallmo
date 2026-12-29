@@ -12,7 +12,7 @@ import zio.json.*
   * @param browserAudioPort
   *   browser microphone/TTS HTTP port (1–65535); missing fields in older files default to 5180
   * @param tts
-  *   local voices in display order. The first is the backend default; the browser starts with its own voice.
+  *   local voices in display order. The first is the backend default; users may select an initial voice via defaultTTS.
   */
 final case class Config(
     agents: Map[AgentId, AgentConfig] = Map.empty,
@@ -70,17 +70,25 @@ object Config {
       secretHash: String,
       defaultAgentId: Option[AgentId] = None,
       admin: Boolean = false,
-      enableGitCommit: Boolean = false
+      enableGitCommit: Boolean = false,
+      @jsonAliases("defualtTTS") defaultTTS: Option[User.DefaultTTS] = None
   ) derives JsonCodec
 
   given JsonCodec[Config] = {
     // Only config users omit id: the mapping key is the login identity, not a duplicate credential field.
     val usersCodec = summon[JsonCodec[Map[UserId, Credential]]].transform[Map[UserId, User]](
       _.map { case (id, credential) =>
-        id -> User(id, credential.secretHash, credential.defaultAgentId, credential.admin, credential.enableGitCommit)
+        id -> User(
+          id,
+          credential.secretHash,
+          credential.defaultAgentId,
+          credential.admin,
+          credential.enableGitCommit,
+          credential.defaultTTS
+        )
       },
       _.map { case (name, user) =>
-        name -> Credential(user.secretHash, user.defaultAgentId, user.admin, user.enableGitCommit)
+        name -> Credential(user.secretHash, user.defaultAgentId, user.admin, user.enableGitCommit, user.defaultTTS)
       }
     )
     given JsonDecoder[Map[UserId, User]] = usersCodec.decoder

@@ -129,6 +129,33 @@ object ConfigFile {
       }
     } yield ConfigService.prepared(config, connections)
 
+  private def validateUserTts(config: Config): Either[YallmoError, Unit] = {
+    val localDefaults = for {
+      user <- config.users.valuesIterator
+      preference <- user.defaultTTS
+      id <- preference.localProviderId
+    } yield (id, preference.voice)
+
+    localDefaults
+      .collectFirst {
+        case (id, _) if !config.tts.exists(_.providerId == id) =>
+          YallmoError.InvalidConfig(
+            "users.<name>.defaultTTS.providerId is not in the top-level tts list. Use a listed providerId or omit it for browser speech."
+          )
+        case (_, Some(voice)) if voice.isBlank =>
+          YallmoError.InvalidConfig(
+            "users.<name>.defaultTTS.voice cannot be blank. Omit voice to use the provider's first voice in tts."
+          )
+        case (id, Some(voice)) if !config.tts.contains(Config.Tts(id, voice)) =>
+          val reason =
+            if voice == ProviderId.value(id) then "repeats the providerId" else "does not match this provider"
+          YallmoError.InvalidConfig(
+            s"users.<name>.defaultTTS.voice $reason. Use a voice listed for that provider in tts or omit voice to use its first entry."
+          )
+      }
+      .toLeft(())
+  }
+
   private def validateStructure(config: Config): Either[YallmoError, Unit] =
     for {
       _ <- Either.cond(
@@ -194,6 +221,7 @@ object ConfigFile {
         (),
         YallmoError.InvalidConfig("tts voices must not be blank")
       )
+      _ <- validateUserTts(config)
       _ <- Either.cond(
         !config.agents.values.exists(agent =>
           agent.agentType != TtsAgentConfig.AgentType && agent.providerIds.exists(localTtsIds.contains)

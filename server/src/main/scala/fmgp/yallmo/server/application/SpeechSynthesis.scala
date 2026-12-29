@@ -1,8 +1,9 @@
 package fmgp.yallmo.server.application
 
-import fmgp.yallmo.orchestration.config.ConfigService
+import fmgp.yallmo.model.User
+import fmgp.yallmo.orchestration.config.{ConfigService, ProviderId}
 import fmgp.yallmo.server.jsonrpc.JsonRpc
-import fmgp.yallmo.server.protocol.YallmoProtocol.{ErrorCode, SpeechSettings, SpeechSynthesize}
+import fmgp.yallmo.server.protocol.YallmoProtocol.{ErrorCode, SpeechDefault, SpeechSettings, SpeechSynthesize}
 import fmgp.yallmo.tts.*
 import java.util.{Base64, UUID}
 import zio.*
@@ -10,11 +11,21 @@ import zio.http.Client
 
 /** Application-owned transient synthesis. No access to messages, sessions, blobs, or agent invocation. */
 final class SpeechSynthesis private (
-    val voices: List[SpeechSettings],
-    synthesize: Map[String, SpeechSegment => IO[TtsError, AudioClip]],
+    entries: List[SpeechSynthesis.Entry],
     active: Ref[Int]
 ) {
   import SpeechSynthesis.tooLarge
+
+  val voices: List[SpeechSettings] = entries.map(_.settings)
+  private val synthesize = entries.map(entry => entry.settings.voiceId -> entry.synthesize).toMap
+
+  def defaultFor(preference: User.DefaultTTS): Option[SpeechDefault] = preference.localProviderId match {
+    case None     => Some(SpeechDefault(None, preference.autoRead))
+    case Some(id) =>
+      entries
+        .find(entry => entry.providerId == id && preference.voice.forall(_ == entry.settings.voice))
+        .map(entry => SpeechDefault(Some(entry.settings.voiceId), preference.autoRead))
+  }
 
   def apply(request: SpeechSynthesize.Params): IO[JsonRpc.Error, SpeechSynthesize.Result] = {
     val work = for {
@@ -53,6 +64,12 @@ final class SpeechSynthesis private (
 }
 
 object SpeechSynthesis {
+  private final case class Entry(
+      providerId: ProviderId,
+      settings: SpeechSettings,
+      synthesize: SpeechSegment => IO[TtsError, AudioClip]
+  )
+
   private[server] val tooLarge =
     JsonRpc.Error(SpeechSynthesize.AudioTooLarge, "Speech audio too large; split this segment")
 
@@ -60,13 +77,12 @@ object SpeechSynthesis {
     val entries = selections.map { selection =>
       val id = UUID.randomUUID().toString
       val service = ZIO.fromEither(TtsService.make(client, selection))
-      (
+      Entry(
+        selection.providerId,
         SpeechSettings(id, selection.provider.model, selection.voice),
         (segment: SpeechSegment) => service.flatMap(_.synthesize(segment))
       )
     }
-    Ref
-      .make(0)
-      .map(active => new SpeechSynthesis(entries.map(_._1), entries.map((s, f) => s.voiceId -> f).toMap, active))
+    Ref.make(0).map(active => new SpeechSynthesis(entries, active))
   }
 }

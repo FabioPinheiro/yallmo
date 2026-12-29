@@ -939,7 +939,7 @@ final class YallmoProtocolSuite extends FunSuite {
         Nil,
         MaxBlobChunkBytes
       ),
-      """{"serverInstanceId":"instance1","identity":{"id":"human","role":"operator","agentIds":["human","web-user-human"],"admin":false},"methods":["sessions.list"],"notifications":[],"maxBlobChunkBytes":65536,"streamingTranscribers":[]}"""
+      """{"serverInstanceId":"instance1","identity":{"id":"human","role":"operator","agentIds":["human","web-user-human"],"admin":false},"methods":["sessions.list"],"notifications":[],"maxBlobChunkBytes":65536,"streamingTranscribers":[],"speech":[]}"""
     )
   }
 
@@ -968,10 +968,13 @@ final class YallmoProtocolSuite extends FunSuite {
     val capable = viewer.copy(configuredAgentIds = Some(Chunk(agentId)))
     assertWire(
       capable,
-      """{"serverInstanceId":"instance1","identity":{"id":"agent1","role":"viewer","agentIds":["agent1","web-user-agent1"],"admin":false},"methods":[],"notifications":[],"maxBlobChunkBytes":65536,"configuredAgentIds":["agent1"],"streamingTranscribers":[]}"""
+      """{"serverInstanceId":"instance1","identity":{"id":"agent1","role":"viewer","agentIds":["agent1","web-user-agent1"],"admin":false},"methods":[],"notifications":[],"maxBlobChunkBytes":65536,"configuredAgentIds":["agent1"],"streamingTranscribers":[],"speech":[]}"""
     )
     assertEquals(viewer.toJson.fromJson[Initialize.Result], Right(viewer))
     assertEquals(viewer.defaultAgentId, None)
+    assertEquals(viewer.defaultTTS, None)
+    assertWire(SpeechDefault(None, autoRead = true), """{"autoRead":true}""")
+    assertWire(SpeechDefault(Some("local"), autoRead = false), """{"voiceId":"local","autoRead":false}""")
     val preferred = capable.copy(defaultAgentId = Some(agentId))
     assertEquals(preferred.toJson.fromJson[Initialize.Result], Right(preferred))
     assert(preferred.toJson.contains(s"\"defaultAgentId\":\"${AgentId.value(agentId)}\""))

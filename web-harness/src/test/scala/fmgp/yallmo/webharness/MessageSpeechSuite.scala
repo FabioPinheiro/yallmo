@@ -1,5 +1,7 @@
 package fmgp.yallmo.webharness
 
+import fmgp.yallmo.model.UserId
+import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import munit.FunSuite
 import scala.collection.mutable
 import scala.concurrent.{Future, Promise}
@@ -62,6 +64,43 @@ final class MessageSpeechSuite extends FunSuite {
     val result = Promise[Unit]()
     val _ = setTimeout(60) { result.success(()); () }
     result.future
+  }
+
+  private def info(default: Option[SpeechDefault]) = Initialize.Result(
+    "server",
+    Identity(UserId("fabio"), Role.Operator, zio.Chunk.empty),
+    List(SpeechSynthesize.method),
+    Nil,
+    1024,
+    speech = List(SpeechSettings("opaque", "piper", "lessac")),
+    defaultTTS = default
+  )
+
+  test("configured local Auto-read works without browser speech, never replays history or renews on reconnect") {
+    val h = new Harness(supported = false)
+    val client = new OrchestratorWSClient("ws://unused")
+    val local = info(Some(SpeechDefault(Some("opaque"), autoRead = true)))
+    h.speech.configure(client, local)
+    assert(h.speech.autoReadEnabled.now())
+    assertEquals(h.speech.active.now(), None)
+    assert(h.preferences.isEmpty)
+    h.speech.disconnect()
+    h.speech.configure(client, local)
+    assert(!h.speech.autoReadEnabled.now())
+    h.speech.setAutoRead(true)
+    assert(h.speech.autoReadEnabled.now())
+  }
+
+  test("browser defaults work without local voices and do not overwrite saved preferences") {
+    val h = new Harness()
+    val client = new OrchestratorWSClient("ws://unused")
+    h.speech.configure(client, info(Some(SpeechDefault(None, autoRead = true))).copy(speech = Nil))
+    assert(h.requests.isEmpty)
+    h.speech.readReply(reply("Browser reply"))
+    assertEquals(h.requests.map(_.text).toList, List("Browser reply"))
+    h.speech.configure(client, info(None))
+    assert(!h.speech.autoReadEnabled.now())
+    assert(h.preferences.isEmpty)
   }
 
   test("auto-read defaults off; enabling persists without starting speech; disabling cancels immediately") {

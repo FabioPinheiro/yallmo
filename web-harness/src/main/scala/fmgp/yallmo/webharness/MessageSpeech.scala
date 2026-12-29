@@ -1,6 +1,7 @@
 package fmgp.yallmo.webharness
 
 import com.raquo.laminar.api.L.*
+import fmgp.yallmo.model.UserId
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import org.scalajs.dom
 import scala.scalajs.js
@@ -21,10 +22,13 @@ private[webharness] final class MessageSpeech(
   import MessageSpeech.Reading
   private[webharness] val active = Var(Option.empty[Reading])
   private val captureActive = Var(false)
-  private var browserAutoRead = initialAutoRead && playback.available
+  private var savedBrowserAutoRead = initialAutoRead && playback.available
+  private var browserAutoRead = savedBrowserAutoRead
+  private var initializedFor = Option.empty[(UserId, Option[SpeechDefault])]
   val autoReadEnabled = Var(browserAutoRead)
 
   private val voices = Var(List.empty[SpeechSettings])
+  private val defaultVoiceId = Var(Option.empty[String])
   private val selected = Var(Option.empty[SpeechSettings])
   private val useLocal = selected.signal.map(_.isDefined)
   private val local =
@@ -33,10 +37,23 @@ private[webharness] final class MessageSpeech(
 
   def configure(client: OrchestratorWSClient, info: Initialize.Result): Unit = {
     disconnect()
-    if info.speech.nonEmpty && info.identity.role == Role.Operator && info.methods.contains(SpeechSynthesize.method)
-    then {
-      connection = Some(client)
-      voices.set(info.speech)
+    val operator = info.identity.role == Role.Operator
+    val available = if operator && info.methods.contains(SpeechSynthesize.method) then info.speech else Nil
+    val preference = info.defaultTTS.filter(_ => operator)
+    val voiceId = preference.flatMap(_.voiceId)
+    val choice = available.find(s => voiceId.contains(s.voiceId))
+    connection = Option.when(available.nonEmpty)(client)
+    defaultVoiceId.set(choice.map(_.voiceId))
+    voices.set(available)
+
+    // Seed once, not on transport retries: a reconnect must not undo a manual choice or renew local consent.
+    val key = info.identity.id -> preference
+    if !initializedFor.contains(key) then {
+      initializedFor = Some(key)
+      browserAutoRead =
+        preference.filter(_.voiceId.isEmpty).fold(savedBrowserAutoRead)(_.autoRead && playback.available)
+      selected.set(choice)
+      autoReadEnabled.set(if voiceId.isEmpty then browserAutoRead else choice.nonEmpty && preference.exists(_.autoRead))
     }
   }
 
@@ -68,6 +85,7 @@ private[webharness] final class MessageSpeech(
     if !next then stop()
     if selected.now().isEmpty then {
       browserAutoRead = next
+      savedBrowserAutoRead = next
       try saveAutoRead(next)
       catch { case NonFatal(_) => () } // Storage may be blocked; the in-memory preference still works.
     }
@@ -90,10 +108,13 @@ private[webharness] final class MessageSpeech(
     val voice = select(
       aria.label := "Assistant voice",
       hidden <-- voices.signal.combineWith(useLocal).map((s, chosen) => s.isEmpty && !chosen),
-      option(value := "browser", "Browser default"),
-      children <-- voices.signal.map(_.map { s =>
-        option(value := optionId(s), s"Local · ${s.model.capitalize} · ${s.voice}")
-      }),
+      option(value := "browser", child.text <-- defaultVoiceId.signal.map(_.fold("Browser default")(_ => "Browser"))),
+      children <-- voices.signal.combineWith(defaultVoiceId.signal).map { (available, defaultId) =>
+        available.map { s =>
+          val suffix = if defaultId.contains(s.voiceId) then " (default)" else ""
+          option(value := optionId(s), s"Local · ${s.model.capitalize} · ${s.voice}$suffix")
+        }
+      },
       option(value := "unavailable", disabled := true, hidden := true, "Local voice unavailable"),
       controlled(
         value <-- selected.signal.combineWith(voices.signal).map { (choice, available) =>

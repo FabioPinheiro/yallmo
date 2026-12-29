@@ -62,6 +62,45 @@ final class OrchestratorRpcSuite extends ZSuite {
     })
   }
 
+  testZ("initialize maps defaultTTS to browser, an explicit voice or the first voice for the selected provider") {
+    val fabio = UserId("fabio")
+    val alice = UserId("alice")
+    val hash = "pbkdf2-sha256$600000$yallmo$" + "0" * 64
+    val first = ProviderId.unsafe("first-provider")
+    val second = ProviderId.unsafe("second-provider")
+    val provider = ProviderConfig.LocalTts("http://localhost:6016/v1", "piper")
+    val preference = User.DefaultTTS(Some(second), Some("lessac"), autoRead = true)
+    val config = Config(
+      providers = Map(first -> provider, second -> provider),
+      tts = List(Config.Tts(first, "lessac"), Config.Tts(second, "other"), Config.Tts(second, "lessac")),
+      users = Map(
+        fabio -> User(fabio, hash, defaultTTS = Some(preference)),
+        alice -> User(alice, hash, defaultTTS = Some(User.DefaultTTS(autoRead = true)))
+      )
+    )
+    ZIO.scoped(for {
+      configured <- application.TestServerApplication.make(config = config)
+      rpc = new OrchestratorRpc(configured)
+      local <- rpc.openAuthenticatedConnection(fabio)
+      browser <- rpc.openAuthenticatedConnection(alice)
+      viewer <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(local) *> rpc.disconnect(browser) *> rpc.disconnect(viewer))
+      initialized <- init(rpc, local, None)
+      browserInfo <- init(rpc, browser, None)
+      viewerInfo <- init(rpc, viewer, None)
+    } yield {
+      val info = success[Initialize.Result](initialized)
+      assertEquals(info.defaultTTS, Some(SpeechDefault(Some(info.speech(2).voiceId), autoRead = true)))
+      assertEquals(
+        configured.application.speech.defaultFor(preference.copy(voice = None)),
+        Some(SpeechDefault(Some(info.speech(1).voiceId), autoRead = true))
+      )
+      assertEquals(success[Initialize.Result](browserInfo).defaultTTS, Some(SpeechDefault(None, autoRead = true)))
+      assertEquals(success[Initialize.Result](viewerInfo).defaultTTS, None)
+      assert(!initialized.contains("second-provider"))
+    })
+  }
+
   testZ("turn.generate requires operator ownership and rejects stale continuation or unsafe stored context") {
     ZIO.scoped(for {
       configured <- backend

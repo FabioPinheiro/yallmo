@@ -1,6 +1,6 @@
 package fmgp.yallmo.orchestration.config
 
-import fmgp.yallmo.model.AgentId
+import fmgp.yallmo.model.{AgentId, User, UserId}
 import fmgp.yallmo.orchestration.config.ProviderConfig.LocalTts
 import java.nio.file.Path
 import munit.FunSuite
@@ -36,6 +36,41 @@ final class LocalTtsConfigSuite extends FunSuite {
     assertEquals(document.config.toJson.fromJson[Config], Right(document.config))
     Unsafe.unsafe { unsafe ?=>
       Runtime.default.unsafe.run(document.configuration.firstTts).getOrThrowFiberFailure()
+    }
+  }
+
+  test("per-user defaultTTS round-trips and accepts an advertised provider with or without a voice") {
+    val hash = "pbkdf2-sha256$600000$yallmo$" + "0" * 64
+    val users = s"users:\n  fabio:\n    secretHash: $hash\n    defaultTTS: "
+    val yaml = withDefault("first", "lessac") + users + "{providerId: first, voice: lessac, autoRead: true}"
+    val config = parse(yaml).fold(error => fail(error.getMessage), _.config)
+    assertEquals(config.toJson.fromJson[Config], Right(config))
+    assertEquals(parse(yaml.replace("defaultTTS", "defualtTTS")).map(_.config), Right(config))
+    assertEquals(
+      config.users(UserId("fabio")).defaultTTS,
+      Some(User.DefaultTTS(Some(ProviderId.unsafe("first")), Some("lessac"), autoRead = true))
+    )
+    for browser <- List("{providerId: browser}", "{autoRead: true}", "{voice: ignored}", "{}") do {
+      val preference = parse(users + browser).toOption.get.config.users(UserId("fabio")).defaultTTS.get
+      assertEquals(preference.localProviderId, None)
+      assertEquals(preference.autoRead, browser.contains("true"))
+    }
+    val implicitVoice = parse(withDefault("first", "lessac") + users + "{providerId: first}")
+    assertEquals(
+      implicitVoice.toOption.get.config.users(UserId("fabio")).defaultTTS,
+      Some(User.DefaultTTS(Some(ProviderId.unsafe("first"))))
+    )
+    for (invalid, reason) <- List(
+        "{providerId: second}" -> "providerId is not in",
+        "{providerId: first, voice: ' '}" -> "voice cannot be blank",
+        "{providerId: second, voice: lessac}" -> "providerId is not in",
+        "{providerId: first, voice: first}" -> "voice repeats the providerId",
+        "{providerId: first, voice: PRIVATE_VOICE}" -> "voice does not match this provider"
+      )
+    do {
+      val error = parse(withDefault("first", "lessac") + users + invalid).swap.toOption.get.getMessage
+      assert(error.contains(s"defaultTTS.$reason"), error)
+      assert(!error.contains("PRIVATE_VOICE"))
     }
   }
 

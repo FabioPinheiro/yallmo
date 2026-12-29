@@ -17,7 +17,7 @@ const messages = [
 const session = { id: 'raw-fixture', head: id('f'), agentIds: ['assistant'], messageCount: messages.length,
   info: { title: 'Raw fixture' }, revision: 1, meta: { revision: 0 } };
 
-async function setup(page, route, { failOnce = false, speech = false, interceptSpeech, pages = 2, detached = false, selectionText, turns } = {}) {
+async function setup(page, route, { failOnce = false, speech = false, defaultTTS, interceptSpeech, pages = 2, detached = false, selectionText, turns } = {}) {
   const requests = [];
   let failed = false;
   let currentSession = { ...session };
@@ -38,6 +38,7 @@ async function setup(page, route, { failOnce = false, speech = false, interceptS
         return reply({
           serverInstanceId: 'raw-test', identity: { id: 'test', role: 'operator', agentIds: ['web-user-test', 'user-test'] },
           methods: ['events.subscribe', 'events.unsubscribe', 'sessions.list', 'messages.read', 'speech.synthesize', 'agents.invoke', 'blobs.read', ...(turns ? ['turn.submit'] : [])],
+          defaultTTS,
           speech: speech ? [
             { voiceId: 'local-voice-0', model: 'piper', voice: 'lessac' },
             { voiceId: 'local-voice-1', model: 'kokoro', voice: 'af_heart' },
@@ -138,9 +139,40 @@ async function automaticSpeech(page, options = {}) {
   const requests = await setup(page, 'chat', { speech: true, turns, ...options });
   await page.locator('.conversation-list button').filter({ hasText: 'Raw fixture' }).click();
   await page.getByLabel('Configured agent').selectOption('assistant');
-  await page.getByLabel('Assistant voice').selectOption({ label: 'Local · Piper · lessac' });
+  if (!options.defaultTTS) await page.getByLabel('Assistant voice').selectOption({ label: 'Local · Piper · lessac' });
   return { turns, requests, calls: () => requests.filter(r => r.method === 'speech.synthesize') };
 }
+
+test('Read aloud uses the configured default for manual Read and Auto-read without selecting a voice', async ({ page }) => {
+  const { turns, calls } = await automaticSpeech(page, {
+    pages: 1, defaultTTS: { voiceId: 'local-voice-1', autoRead: true },
+  });
+  await expect(page.getByLabel('Assistant voice').locator('option:checked')).toHaveText('Local · Kokoro · af_heart (default)');
+  await expect(page.locator('#auto-read')).toHaveAttribute('aria-pressed', 'true');
+  expect(calls()).toHaveLength(0);
+  const read = page.locator('.chat-main .message-assistant .message-read').last();
+  await read.click();
+  await expect.poll(() => calls().map(r => r.params)).toEqual([{ voiceId: 'local-voice-1', text: 'First sentence.' }]);
+  await read.click();
+  await sendReply(page, turns);
+  await expect.poll(() => calls().map(r => r.params.voiceId)).toEqual(['local-voice-1', 'local-voice-1']);
+  expect(await page.evaluate(() => window.spoken)).toBe(0);
+});
+
+test('Read aloud keeps the configured voice when Auto-read is off and allows a manual override', async ({ page }) => {
+  const { calls } = await automaticSpeech(page, {
+    pages: 1, defaultTTS: { voiceId: 'local-voice-1', autoRead: false },
+  });
+  await expect(page.locator('#auto-read')).toHaveAttribute('aria-pressed', 'false');
+  const read = page.locator('.chat-main .message-assistant .message-read').last();
+  await read.click();
+  await expect.poll(() => calls().map(r => r.params.voiceId)).toEqual(['local-voice-1']);
+  const voice = page.getByLabel('Assistant voice');
+  await voice.selectOption('local-local-voice-0');
+  await read.click();
+  await expect.poll(() => calls().map(r => r.params.voiceId)).toEqual(['local-voice-1', 'local-voice-0']);
+  await expect(voice.locator('option[value="local-local-voice-1"]')).toContainText('(default)');
+});
 
 test('Local Auto-read needs fresh opt-in and reads only new completed replies with message Stop ownership', async ({ page }) => {
   const { turns, requests, calls } = await automaticSpeech(page);

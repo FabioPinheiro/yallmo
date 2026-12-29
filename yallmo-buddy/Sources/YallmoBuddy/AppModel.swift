@@ -38,6 +38,10 @@ final class AppModel: ObservableObject {
         config.urlCache = nil
         return URLSession(configuration: config)
     }()
+    let teacher = ReadAloudTeacher()
+    private let selectionShortcut = SelectionShortcut()
+    private lazy var teacherPanel = TeacherPanel(teacher: teacher)
+    private var activeTraining = false
     private let shortcut = FnHoldShortcut()
     private var fnOperation: UUID?
     private var activationObserver: NSObjectProtocol?
@@ -60,6 +64,10 @@ final class AppModel: ObservableObject {
     var selected: HistoryEntry? { history.first { $0.id == selectedID } }
 
     init() {
+        selectionShortcut.onPressed = { [weak self] in self?.speakSelection() }
+        teacher.onShortcutChanged = { [weak self] in self?.installSelectionShortcut() }
+        teacher.onRead = { [weak self] in self?.teacherPanel.show() }
+        installSelectionShortcut()
         shortcut.onPressed = { [weak self] in self?.fnPressed() }
         shortcut.onReleased = { [weak self] in self?.fnReleased() }
         shortcut.onInterrupted = { [weak self] in self?.fnInterrupted() }
@@ -214,15 +222,17 @@ final class AppModel: ObservableObject {
         if phase == .recording { stop() }
         else if !busy { start() }
     }
-    func start() {
+    func start(training: Bool = false) {
         guard !busy else { return }
+        teacher.stop()
         refreshPermissions()
-        if autoType && !typingAllowed { notice = "Enable Accessibility for automatic typing, or turn off Type at cursor to record to history/clipboard."; return }
+        if !training && autoType && !typingAllowed { notice = "Enable Accessibility for automatic typing, or turn off Type at cursor to record to history/clipboard."; return }
         target = destinationApp(); destination = target?.localizedName ?? "no application selected"
-        if autoType && target == nil { notice = "Focus a destination text field in another app, then hold Fn/Globe."; return }
+        if !training && autoType && target == nil { notice = "Focus a destination text field in another app, then hold Fn/Globe."; return }
         let id = UUID(); operation = id; phase = .connecting; selectedID = nil
         preview = ""; transcript = Transcript(); elapsed = 0; finishSent = false
-        activeLanguage = language; activeAutoType = autoType; activeCopyToClipboard = copyToClipboard
+        activeTraining = training
+        activeLanguage = language; activeAutoType = !training && autoType; activeCopyToClipboard = !training && copyToClipboard
         armTimeout(20, id: id)
         receiver = Task { [weak self] in
             guard let self else { return }
@@ -243,7 +253,9 @@ final class AppModel: ObservableObject {
                 microphone.onFailure = { [weak self] error in Task { @MainActor in self?.fail(error, id: id) } }
                 capture = microphone
                 let audio = try microphone.start()
-                phase = .recording; notice = "Listening. Stop to finish; Cancel discards. Maximum 30 seconds."
+                phase = .recording
+                notice = activeTraining ? "Repeat the teacher text. Stop to see your transcript; nothing will be typed, copied or saved to history. Maximum 30 seconds."
+                    : "Listening. Stop to finish; Cancel discards. Maximum 30 seconds."
                 log("Recording started")
                 armTimeout(45, id: id)
                 autoStop = Task { [weak self] in
@@ -309,6 +321,14 @@ final class AppModel: ObservableObject {
             }
             guard operation == id, !Task.isCancelled else { return }
         }
+        if activeTraining {
+            let text = transcript.finalText
+            cleanUp(cancelReceive: false); phase = .idle; preview = ""
+            teacher.practiceTranscript = text
+            notice = text.isEmpty ? "No practice speech was recognized. Try again."
+                : "Practice complete. Compare your transcript with the teacher text. Nothing was typed, copied or saved to history."
+            return
+        }
         let text = transcript.finalText; let duration = elapsed; let selectedLanguage = activeLanguage
         let shouldType = activeAutoType; let shouldCopy = activeCopyToClipboard; let destinationApp = target
         // End all recognition ownership before keyboard insertion or user interaction.
@@ -335,7 +355,7 @@ final class AppModel: ObservableObject {
     }
     private func fail(_ error: Error, id: UUID) {
         guard operation == id else { return }
-        if phase != .testing && !transcript.text.isEmpty {
+        if !activeTraining && phase != .testing && !transcript.text.isEmpty {
             history.insert(HistoryEntry(text: transcript.text, language: activeLanguage, duration: elapsed,
                 outcome: transcript.completed ? "Recognized — manual recovery only" : "Incomplete — manual recovery only"), at: 0)
             trimHistory(); persistHistory()
@@ -352,7 +372,7 @@ final class AppModel: ObservableObject {
         socket?.cancel(with: .goingAway, reason: nil); socket = nil
     }
     private func cleanUp(cancelReceive: Bool = true) {
-        operation = nil; fnOperation = nil
+        operation = nil; fnOperation = nil; activeTraining = false
         watchdog?.cancel(); watchdog = nil; autoStop?.cancel(); autoStop = nil
         closeTransport()
         if cancelReceive { receiver?.cancel() }
@@ -394,6 +414,36 @@ final class AppModel: ObservableObject {
             phase = .idle
         }
     }
+    private func installSelectionShortcut() {
+        if !selectionShortcut.install(key: teacher.shortcutKey) {
+            teacher.report("Could not register ⌥⌘\(teacher.shortcutKey). Choose another shortcut in Settings; Speak Selection in the menu still works.")
+        }
+    }
+    func speakSelection() {
+        teacherPanel.show()
+        guard !busy else { teacher.report("Finish or cancel recording before reading text."); return }
+        teacher.stop()
+        do { teacher.read(try SelectionReader.read(from: destinationApp())) }
+        catch { teacher.report(error.localizedDescription) }
+    }
+    func readClipboard() {
+        guard !busy else { return }
+        teacherPanel.show()
+        teacher.stop()
+        guard let value = NSPasteboard.general.string(forType: .string) else {
+            teacher.report("No plain text is available on the clipboard."); return
+        }
+        teacher.read(value)
+    }
+    func recordPractice() {
+        guard !busy else { return }
+        guard !teacher.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            teacher.report("Select or enter teacher text before recording practice."); return
+        }
+        teacher.practiceTranscript = ""
+        start(training: true)
+    }
+    var practicing: Bool { busy && activeTraining }
     func clearHistory() { history.removeAll(); selectedID = nil; historyReadable = true; persistHistory() }
     private var historyURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

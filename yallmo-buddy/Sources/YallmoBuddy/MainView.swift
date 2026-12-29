@@ -75,6 +75,7 @@ struct MainView: View {
                         .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
+                    TeacherWorkspace(model: model, teacher: model.teacher)
                     if let item = model.selected {
                         GroupBox {
                             VStack(alignment: .leading, spacing: 18) {
@@ -88,6 +89,8 @@ struct MainView: View {
                                 Text(item.outcome).font(.caption).foregroundStyle(.secondary)
                                 HStack {
                                     Button { model.copy(item) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                                    Button { model.teacher.read(item.text) } label: { Label("Read aloud", systemImage: "speaker.wave.2") }
+                                        .disabled(model.busy)
                                     Button { model.typeAgain(item) } label: { Label("Type again", systemImage: "keyboard") }
                                         .disabled(model.busy || !model.typingAllowed || item.outcome.hasPrefix("Incomplete"))
                                     Spacer()
@@ -180,6 +183,7 @@ struct PreferencesView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Test HTTP + WebSocket") { model.testConnection() }
             }
+            TeacherSettings(teacher: model.teacher)
             Section("Fn / Globe shortcut") {
                 Text("Hold Fn to record; release to finish and type. A quick tap is ignored. Use an Apple keyboard or one that exposes the macOS Fn key.")
                 Text("In System Settings → Keyboard, set ‘Press Fn/🌐 key to’ to ‘Do Nothing’. Disable or change Apple's double-Fn Dictation shortcut and any other dictation app using Fn.")

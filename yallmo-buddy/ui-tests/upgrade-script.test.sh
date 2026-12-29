@@ -53,8 +53,8 @@ prepare() {
   cat > "$CASE/new-app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0"?><plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>fmgp.yallmo.buddy</string>
-<key>CFBundleShortVersionString</key><string>0.2.0</string>
-<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>0.3.0</string>
+<key>CFBundleVersion</key><string>3</string>
 </dict></plist>
 PLIST
   printf '%s\n' 'new executable' > "$CASE/new-app/Contents/MacOS/YallmoBuddy"
@@ -88,7 +88,7 @@ assert_clean() {
 assert_new() {
   test "$(cat "$MOCK_DEST_APP/Contents/MacOS/YallmoBuddy")" = 'new executable'
   test ! "$MOCK_DEST_APP/Contents/MacOS/YallmoBuddy" -ef "$CASE/build/YallmoBuddy.app/Contents/MacOS/YallmoBuddy"
-  grep -q 'Installed Yallmo Buddy · v0.2.0 (build 2)' "$CASE/output.log"
+  grep -q 'Installed Yallmo Buddy · v0.3.0 (build 3)' "$CASE/output.log"
   test ! -e "$CASE/install dir/.YallmoBuddy-upgrade.lock"
   test "$(cat "$CASE/user-data")" = 'user settings and history'
 }

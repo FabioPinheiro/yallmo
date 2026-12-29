@@ -21,6 +21,19 @@ remain documented in the README; Linux checks alone cannot establish the fix.
 at a stable installation path, retains the previous bundle and opens the installed copy. Version/build metadata
 comes from the source Info.plist, never an automatic version bump. User data is not reset or migrated by upgrading.
 
+## Read-aloud Teacher implementation (pending macOS verification)
+
+Buddy now has an independent direct Piper/Kokoro HTTP client, saved voice/speed/shortcut settings, explicit selection
+and clipboard readers, sentence playback in a nonactivating floating panel, and Record practice. Initial Kokoro voice
+discovery prefers Heart (`af_heart`). Selection and practice text/audio are memory-only. Practice uses sherpa with
+ordinary dictation outputs disabled and never adds history, including on failure. Fn continues ordinary dictation.
+No Yallmo server or embedded runtime is needed. Version 0.3.0 (build 3) adds one sequential background synthesis
+producer while playback runs. Pending audio is bounded to three minutes with worst-case per-request reservations,
+plus byte/item caps; Stop/navigation/replacement/dictation discard the queue. The operator reports the initial native
+flow roughly working after compilation fixes, but this optimization still needs native validation. See the [README](README-yallmo-buddy.md#read-aloud-teacher-select--listen--repeat)
+for usage, boundaries and outstanding acceptance checks. Native compilation, AX focus/permissions, shortcut delivery,
+playback cancellation and shared cross-client fixtures still need verification; this is not an acceptance claim.
+
 ## Required experience
 
 Like Wispr Flow: press a button/global shortcut, speak, stop/release, and have the finished transcript inserted

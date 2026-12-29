@@ -33,11 +33,13 @@ private struct MenuContent: View {
             .disabled(model.busy && model.phase != .recording)
         if model.busy && model.phase != .inserting { Button("Cancel") { model.cancel() } }
         Divider()
+        TeacherMenu(model: model, teacher: model.teacher)
+        Divider()
         Button("History & connection…") { openWindow(id: "main"); NSApplication.shared.activate() }
         SettingsLink { Text("Settings…") }
         Divider()
         Text("Hold Fn/Globe to record · Release to finish")
         Text(AppVersion.displayLabel)
-        Button("Quit YallmoBuddy") { model.cancel(); NSApplication.shared.terminate(nil) }
+        Button("Quit YallmoBuddy") { model.teacher.stop(); model.cancel(); NSApplication.shared.terminate(nil) }
     }
 }

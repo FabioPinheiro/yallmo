@@ -69,7 +69,7 @@ Apple's normal local-build approval flow; do not disable Gatekeeper or other sys
 ## Version label and manual updates
 
 The sidebar footer and menu-bar menu display the version of the **running app bundle**, for example
-`Yallmo Buddy · v0.2.0 (build 2)`. The single source of version numbers is `Resources/Info.plist`:
+`Yallmo Buddy · v0.3.0 (build 3)`. The single source of version numbers is `Resources/Info.plist`:
 
 - `CFBundleShortVersionString`: manually maintained major.minor.patch release version.
 - `CFBundleVersion`: manually incremented integer build number for a new shared/test build.
@@ -158,6 +158,68 @@ or Apple notarization workflow.
 - Optional bearer token stored in macOS Keychain; endpoint and nonsecret preferences stored in UserDefaults.
 - Bounded, opt-in local text history. **Audio is never saved.** History is session-only by default.
 
+## Read-aloud Teacher: select → listen → repeat
+
+**Native validation is partial:** the operator reports the initial Teacher flow roughly working after compilation
+fixes. The new 0.3.0 background synthesis optimization and detailed acceptance checks remain unverified. The browser
+preview is unchanged and does not include the Teacher controls.
+
+1. Run the existing [Kokoro service](../docker/tts/README-TTS.md) (default `http://127.0.0.1:6017`). Buddy calls it
+   directly; the Yallmo server can stay stopped. Piper is also supported by selecting its service URL, usually port 6016.
+2. In Settings → **Read-aloud Teacher · Local TTS**, choose **Discover voices**. The first Kokoro discovery prefers
+   Heart (`af_heart`, not `ah_heart`). Choose a different installed voice if desired, adjust speed (0.5–2×), and use
+   **Test Voice**. URL, model, voice, speed and the selected Command–Option shortcut save automatically. Editing the
+   URL invalidates model/voice choices. A missing saved voice is an error, never a silent fallback.
+3. Select text in another application and press **⌥⌘R**. Alternatively use **Speak Selection** in the menu bar or main
+   window. Accessibility permission is required for selection reading. The app reads only AXSelectedText from that
+   application's focused control: it does not read the entire field/document, activate the source app, simulate Copy,
+   or inspect the clipboard. If the source does not expose a selection, copy text yourself and explicitly click
+   **Read clipboard**, or enter text in the Teacher editor. Transcript cards also have **Read aloud**.
+4. Use **Previous**, **Pause/Resume**, **Next** and **Stop** in the nonactivating floating player or main window.
+   Navigation is by sentence, even when a sentence needs several requests. Closing the floating player hides it;
+   use Stop to cancel. A new read, endpoint/voice/speed change, or dictation cancels the old request and playback.
+   Late responses cannot restart a cancelled read. Fn remains dictation; selection shortcut options are ⌥⌘R/T/S.
+5. Click **Record practice**, repeat the teacher text, then **Stop practice**. This uses the existing sherpa endpoint
+   and selected recognition language, with the same 30-second limit. Compare the in-memory practice transcript with
+   the reference. Practice never types, copies or adds to history, even if ordinary dictation outputs/history are on.
+   This is listen-and-repeat practice, **not pronunciation grading or model/voice training**. To listen again, press
+   Read aloud; starting practice always stops playback first so the recognizer does not transcribe the teacher.
+
+Selections, speech audio, reference text and practice transcripts stay in memory, not saved history. Selected text is
+sent only to the configured speech service; practice audio goes only to the configured recognition service. Remote
+speech services require HTTPS; URL credentials and redirects are refused. No recognition bearer token is forwarded to
+TTS. Audio is bounded to complete mono PCM16 WAVs, at the header's actual rate, up to 90 seconds per clip. Requests are
+plain text, at most 500 Unicode code points and 8192 encoded bytes. After the first clip is ready, playback starts
+immediately and a single producer synthesizes the following clips one by one in the background. Pending audio is
+capped at **three minutes**, excluding the currently playing clip, with additional byte and item limits. Before each
+request Buddy reserves room for the provider's maximum 90-second clip, so buffering can stop below three minutes
+rather than overshoot it. Playback frees capacity and resumes prefetch automatically; pausing never lets the queue
+grow unbounded. Stop, navigation, replacement and dictation discard the queue and cancel the producer. Background
+work does not change the displayed current sentence. Selections are limited to 50,000 code points. Failures are shown
+without automatic retries or engine fallback.
+
+### Teacher acceptance checks on macOS
+
+- Build and run `swift test --package-path yallmo-buddy`; the new `SpeechProtocolTests` cover discovery, exact JSON
+  fields, Unicode/escaped input, request limits, both provider sample rates and malformed/truncated/overlong WAVs.
+- With Yallmo stopped, discover and test Kokoro Heart, then explicitly switch to Piper. Verify only the selected
+  service receives requests, and restarting Buddy preserves the configured endpoint/voice/speed/shortcut.
+- Try selection reading in TextEdit, Chrome and VS Code with Accessibility allowed, denied and revoked. An unsupported
+  selection must show an explanation; the clipboard must remain untouched and must never be read automatically.
+- Check shortcut registration conflicts, changing the shortcut, and Fn dictation while the floating player is visible.
+  The player and global shortcut must not steal source focus. Entering text manually requires no Accessibility access.
+- Try multi-sentence text, a sentence over 500 code points, emoji, quotes and newlines; verify sentence navigation,
+  pause during synthesis, ordered clips, Stop/replacement during a slow request, and discarded late responses.
+  Verify the next synthesis starts while the current clip is playing, with only one request in flight. Pause for
+  several minutes and confirm prefetch stops at the bounded queue; resume and verify it restarts as clips are consumed.
+- Stop the selected service, select a missing voice, return invalid/oversized WAV data and simulate HTTP 503/413.
+  Errors must not cause another engine to be contacted or a completed clip to replay.
+- Enable typing, copying and saved history, then complete/cancel/fail practice. Neither a destination field, clipboard
+  nor saved history may change. Ordinary dictation must still honor its own output preferences afterward.
+
+Cross-client shared fixtures and automated native playback/cancellation/Accessibility integration checks remain future
+validation work; pure Swift protocol tests and packaging mocks are not substitutes for these checks.
+
 ## First run
 
 1. Start your existing sherpa container when ready; no image changes are needed for this client.
@@ -237,10 +299,18 @@ saving off and clicking Save removes this app's saved history. Clear history ask
 history file is left untouched rather than overwritten automatically. Failed recognition can retain clearly marked
 incomplete text for manual recovery; Cancel discards the active recording without adding a transcript.
 
-No transcription analytics or external text processing is added. The engine endpoint is the only recognition service.
+No transcription analytics is added. The engine endpoint is the only recognition service; explicitly requested
+read-aloud text goes to the separately configured speech service.
 The destination application may have its own cloud synchronization. The later Yallmo integration is not implemented.
 
 ## Tests
+
+Speech protocol and lookahead checks can run with Command Line Tools alone (no XCTest or full Xcode):
+
+`bash yallmo-buddy/scripts/test-speech.sh`
+
+They cover actual WAV duration, ordered buffering, the three-minute reservation, byte/item limits, reset,
+malformed audio and Unicode segmentation. They do not establish native audio or network cancellation behavior.
 
 The normal app build needs Swift developer tools, not XCTest. To explicitly run the protocol tests before packaging:
 

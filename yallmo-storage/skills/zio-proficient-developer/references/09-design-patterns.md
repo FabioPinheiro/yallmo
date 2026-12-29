@@ -2,6 +2,17 @@
 
 Sources: ZIO architecture/design references plus ZIO HTTP routing/endpoint/client/server references.
 
+TODO - https://www.youtube.com/watch?v=6dutPp422mE
+- 1. Sequential - determinitic / fix Seq
+- 2. Handoff - to a especialy agent
+- 3. Orchestrator-Workers - lead agent with multi sub agents
+  - NEED THISQ! Most simple and usefull pattern
+- 4. Generator-Verifier - Separece the Generator from the Verifier (free context remove bieas)
+- 5. Group Chat - chat manager
+  - I WANT TO TRY but with a humane on the loop as one agent!!!
+- 6. Blackboard - Task board
+
+
 ## Layered Hexagonal Pattern
 
 Recommended large-app structure:

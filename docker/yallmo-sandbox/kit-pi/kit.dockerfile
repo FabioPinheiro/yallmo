@@ -69,6 +69,7 @@ RUN node /opt/playwright/browser-smoke.mjs
 # Mixins contribute runtime files only, retaining the workload's user and entrypoint.
 FROM scratch
 COPY --from=pi-build /out/ /
+COPY templates/models.json /usr/local/share/kit-pi/models.json
 COPY --from=pi-build /usr/local/lib/node_modules /usr/local/lib/node_modules
 COPY --from=pi-build /opt/pi-extensions /opt/pi-extensions
 COPY --from=pi-build /opt/playwright /opt/playwright

@@ -307,8 +307,15 @@ and runs the workload's `socat` on `eth0:8799` to relay HTTP and WebSockets.
 Keep `hostIP: 127.0.0.1` in `sbxenv.yaml`: this relay treats forwarded connections
 as local. Ctrl-C stops the relay; run `pi-roam stop` to stop the server too.
 
-Roam uses its own sandbox-local configuration and session storage, not the mounted
-Pi CLI profile. Back up any Roam data you need before recreating SBX (`pi-roam paths`).
+On first launch, `pi-roam-sbx` creates `~/.config/pi/server/default/models.json`
+under the active XDG config root if the file is missing. It copies only `sbx-openai`
+from the kit's public model template and supplies the SBX OAuth placeholder. Select
+**Sandbox ChatGPT (host OAuth)** in Roam; no separate OpenAI login is needed when
+host OAuth is configured. Check the provider with `pi-roam config check`.
+
+The launcher leaves existing files untouched, so later template changes do not
+replace your model list. Roam does not read the mounted Pi CLI credentials. Back up
+any sandbox-local Roam data you need before recreating SBX (`pi-roam paths`).
 
 #### List and update Pi models
 

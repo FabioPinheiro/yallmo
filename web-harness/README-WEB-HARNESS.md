@@ -500,6 +500,10 @@ Chat allocates an ID locally and establishes a read-only session-scoped
 The first Send issues one `turn.submit` with `New(Some(id))`; later turns use Existing and the newest canonical head.
 **New conversation** opens the local draft, preserving any unsent text and agent selection when returning from another
 session or view. With no existing draft, it prepares one with an automatically allocated ID.
+Independent conversations can run concurrently: a running turn blocks Send/Continue/Regenerate only for its source session,
+not another session or **New conversation**. Each turn keeps its own captured request, elapsed timer, completion destination
+and recovery state; out-of-order replies do not clear another session's wait or draft. The server still rejects overlapping
+writes to the same session, including from other clients.
 No empty remote session or separate create request is sent. Choose an existing session, including a REPL session, in the sidebar to
 resume it in Chat, except on **Conversation graph**: there it focuses/highlights the published session path and opens
 its inspector without changing Chat state or route. Graph selection is shared with canvas/search session selection and
@@ -546,7 +550,7 @@ the next Send and obtains one fresh scoped baseline when that conversation is el
 observations after a failed CAS that retained the old head, and reconciles competing/rebased heads without waiting forever
 for a displaced terminal head. Failed/unknown outcomes clear provisional cards and retain confirmed history.
 There is no automatic authoring retry. Dictation uses the independent upload/invoke path above.
-Turn submission has no read deadline; ordinary reads and diagnostics remain bounded. A pending turn and
+Turn submission has no read deadline; ordinary reads and diagnostics remain bounded. Pending turns and
 per-conversation drafts live at application root and survive tab/session navigation, but not page reloads.
 New messages, including pending cards, follow the scroll position only when near the bottom.
 
@@ -554,8 +558,9 @@ Failures preserve your next draft. A known accepted prompt is not copied back in
 server, Chat refreshes saved history before enabling Retry. Unknown outcomes require explicit review. A rejected first
 submission retains a local draft without inventing a remote session.
 When the server advertises `turn.recover`, each submission or generation captures a UUID `recoveryId` before execution. If its reply is lost,
-Chat retains the pending submission and draft, reconnects and reads status every two seconds. Running keeps Send blocked
-and follows saved progress. Succeeded clears the pending wait and requires a fresh canonical history baseline before Send;
+Chat retains every pending submission and draft, reconnects and reads each interrupted turn's status independently every two seconds.
+Running keeps Send blocked only in that conversation and follows saved progress. One completed recovery never cancels another turn's polling.
+Succeeded clears that conversation's pending wait and requires a fresh canonical history baseline before Send;
 recovered replies never trigger Auto-read. A recovered failed submission requires explicit review of refreshed history. For a recovered generation, Chat uses the returned destination ID to load its saved transcript. Recovery reads stop on disconnect/logout and stale callbacks cannot restart them.
 Status is authenticated-user-scoped, process-local and bounded to 256 active/retained submissions. Active records never
 evict; terminal records expire 15 minutes after completion. Full capacity rejects tracked submissions before execution.
@@ -569,7 +574,8 @@ Validation: `sbt ';webHarness/testOnly *;webHarness/compile;webHarness/fastLinkJ
 `npm --prefix web-harness/vite run build`. Browser-adapter tests use the existing fake WebSocket seam; chat transition tests
 use a controlled execution context and event-driven fake-socket requests (no test polling). They cover subscription-before-Send,
 real pending/confirmed IDs, intermediate execution checkpoints, canonical revisions/rebases, sessionless branch exclusions,
-terminal/push deduplication, draft retention, scoped cancellation, route/sidebar freeze and explicit unknown-outcome recovery.
+terminal/push deduplication, independent-session concurrency with out-of-order completion, draft retention, scoped cancellation,
+route/sidebar freeze and independent unknown-outcome recovery.
 `npm --prefix web-harness/vite run test:recovery` (after `sbt 'webHarness/fastLinkJS'`) runs a synthetic Chromium
 regression for running/succeeded/failed/unknown recovery, one-submit-only, close diagnostics and draft retention during
 an auth-check network failure. It starts its own Vite on loopback port 5188 and mocks all auth/RPC, with no live provider

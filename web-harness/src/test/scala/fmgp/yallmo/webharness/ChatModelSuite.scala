@@ -204,6 +204,192 @@ final class ChatModelSuite extends FunSuite {
     def close(): Unit = { owner.killSubscriptions(); model.leave(); socket.client.close(); flush() }
   }
 
+  for newFirst <- List(false, true); newSecond <- List(false, true); firstFinishesFirst <- List(false, true) do
+    test(s"independent turns retain drafts and navigation (new=$newFirst/$newSecond, first=$firstFinishesFirst)") {
+      val h = new Harness
+      if newFirst then h.model.newConversation("one") else h.model.resume("one")
+      h.baseline(if newFirst then Nil else List(first))
+      val one = h.send()
+      h.model.draft("next one")
+      h.model.send() // Same-session double submission must not reach the server.
+      h.flush()
+      assertEquals(h.socket.sent.count(_.method == TurnSubmit.method), 1)
+      assert(h.model.state.now().currentPending.nonEmpty)
+      if newSecond then h.model.newConversation("two") else h.model.resume("two")
+      h.baseline(if newSecond then Nil else List(first))
+      val two = h.send()
+      h.model.draft("next two")
+      assertEquals(h.model.state.now().pending.keySet, Set("one", "two"))
+      val expectedTarget = if newSecond then TurnSubmit.Target.New(Some(SessionId.unsafe("two")))
+      else TurnSubmit.Target.Existing(SessionId.unsafe("two"))
+      assertEquals(h.params[TurnSubmit.Params](two).target, expectedTarget)
+      h.model.resume("three")
+      h.baseline(List(first))
+      h.model.selectAgent("assistant")
+      h.model.draft("untouched three")
+      assertEquals(h.model.state.now().sendBlockedReason, None)
+      assert(h.model.state.now().currentPending.isEmpty)
+      val subscriptions = h.subscribeCount
+      val (earlier, later, remaining) = if firstFinishesFirst then (one, two, "two") else (two, one, "one")
+      h.finish(earlier, List(first, tool, output, reply))
+      assertEquals(h.model.state.now().pending.keySet, Set(remaining))
+      h.finish(later, List(first, tool, output, reply))
+      assert(h.model.state.now().pending.isEmpty)
+      assertEquals(h.model.state.now().active, "three")
+      assertEquals(h.model.state.now().current.draft, "untouched three")
+      assertEquals(h.model.state.now().conversations("one").draft, "next one")
+      assertEquals(h.model.state.now().conversations("two").draft, "next two")
+      assertEquals(h.subscribeCount, subscriptions)
+      assertEquals(h.replies.map(_.conversation).toSet, Set("one", "two"))
+      h.model.resume("one")
+      h.baseline(List(first, tool, output, reply), 2)
+      assertEquals(h.model.state.now().sendBlockedReason, None)
+      h.close()
+    }
+
+  test("a named New composer cannot overwrite a turn already running under that stable session key") {
+    val h = new Harness
+    h.model.newConversation("one")
+    h.baseline()
+    h.send()
+    val original = h.model.state.now().pending("one")
+    h.model.newConversation("one")
+    h.baseline()
+    h.model.draft("different prompt")
+    assertEquals(h.model.state.now().currentPending, Some(original))
+    h.model.send()
+    h.flush()
+    assertEquals(h.model.state.now().pending("one"), original)
+    assertEquals(h.socket.sent.count(_.method == TurnSubmit.method), 1)
+    assertEquals(h.model.state.now().current.draft, "different prompt")
+    h.close()
+  }
+
+  test("Graph generations and Chat submissions own separate destinations, errors and pending entries") {
+    val h = new Harness(generation = true)
+    val a = ChatGeneration(SessionId.unsafe("one"), reply.id, TurnGenerate.Mode.Regenerate(reply.id), Some(assistant))
+    val b = a.copy(source = SessionId.unsafe("two"))
+    val destinations = mutable.ListBuffer.empty[String]
+    h.model.generateFromGraph(a, assistant, id => { destinations += s"one:$id"; () })
+    h.model.generateFromGraph(a, assistant, _ => fail("duplicate source was admitted"))
+    h.flush()
+    val one = h.request(TurnGenerate.method)
+    h.model.generateFromGraph(b, alternate, id => { destinations += s"two:$id"; () })
+    h.flush()
+    val two = h.request(TurnGenerate.method)
+    assertEquals(h.socket.sent.count(_.method == TurnGenerate.method), 2)
+    h.model.resume("three")
+    h.baseline(List(first), canContinue = true)
+    assert(h.model.state.now().canGenerate)
+    val three = h.send()
+    h.model.draft("next three")
+    h.socket.reply(
+      two,
+      GenerationOutcome.Succeeded(
+        SessionState(destination, List(alternate), 2, Some(reply.id)),
+        AgentResult(alternate, "two done")
+      ): GenerationOutcome
+    )
+    h.flush()
+    assertEquals(destinations.toList, List(s"two:${destination.value}"))
+    assertEquals(h.model.state.now().pending.keySet, Set("one", "three"))
+    h.socket.sockets.last.events.message(JsonRpc.Failure(one.id, JsonRpc.Error(ErrorCode.Conflict, "changed")).toJson)
+    h.flush()
+    assert(h.model.state.now().conversations("one").reviewRequired)
+    assertEquals(h.model.state.now().pending.keySet, Set("three"))
+    h.confirm(List(first, tool, output, reply), 2)
+    h.finish(three, List(first, tool, output, reply))
+    assert(h.model.state.now().pending.isEmpty)
+    assertEquals(h.model.state.now().active, "three")
+    assertEquals(h.model.state.now().current.draft, "next three")
+    assert(!h.model.state.now().current.reviewRequired)
+    h.close()
+  }
+
+  test("each interrupted turn recovers independently; one completion cannot cancel another's polling or a new turn") {
+    val h = new Harness(recoverable = true)
+    h.model.resume("one")
+    h.baseline(List(first))
+    val one = h.send()
+    h.model.draft("next one")
+    h.model.resume("two")
+    h.baseline(List(first))
+    val two = h.send()
+    h.model.draft("next two")
+    val tokenOne = h.params[TurnSubmit.Params](one).recoveryId.get
+    val tokenTwo = h.params[TurnSubmit.Params](two).recoveryId.get
+    h.model.disable()
+    h.socket.client.close()
+    h.flush()
+    assert(h.model.state.now().pending.values.forall(_.recovering))
+    h.model.configure(h.initialize())
+    h.baseline(List(first))
+    def lookup(token: String): JsonRpc.Request[Json.Obj] = h.socket.sent
+      .filter(_.method == TurnRecover.method)
+      .findLast(r => h.params[TurnRecover.Params](r).recoveryId == token)
+      .get
+    assertEquals(h.socket.sent.count(_.method == TurnRecover.method), 2)
+    h.socket.reply(lookup(tokenOne), TurnRecover.Result.Running(): TurnRecover.Result)
+    h.flush()
+    val timer = h.recoveryTimers.size - 1
+    h.socket.reply(lookup(tokenTwo), TurnRecover.Result.Succeeded(): TurnRecover.Result)
+    h.flush()
+    assertEquals(h.model.state.now().pending.keySet, Set("one"))
+    assert(!h.cancelledRecoveryTimers.contains(timer))
+    h.model.newConversation("three")
+    h.baseline()
+    val three = h.send()
+    h.model.draft("next three")
+    h.recoveryTimers(timer)()
+    h.flush()
+    assertEquals(h.socket.sent.count(_.method == TurnRecover.method), 3)
+    h.socket.reply(lookup(tokenOne), TurnRecover.Result.Failed(): TurnRecover.Result)
+    h.flush()
+    assertEquals(h.model.state.now().pending.keySet, Set("three"))
+    assert(h.model.state.now().conversations("one").reviewRequired)
+    assertEquals(h.model.state.now().conversations("one").draft, "next one")
+    assertEquals(h.model.state.now().conversations("two").draft, "next two")
+    assertEquals(h.model.state.now().active, "three")
+    h.confirm(List(first, tool, output, reply), 2)
+    h.finish(three, List(first, tool, output, reply))
+    assert(h.model.state.now().pending.isEmpty)
+    assertEquals(h.model.state.now().current.draft, "next three")
+    assertEquals(h.replies.map(_.conversation).toList, List("three"))
+    assertEquals(h.socket.sent.count(_.method == TurnSubmit.method), 3) // No authoring replay.
+    h.close()
+  }
+
+  test("disconnect retires all recovery timers and a replacement server requires review for every pending source") {
+    val h = new Harness(recoverable = true)
+    for id <- List("one", "two") do {
+      h.model.resume(id)
+      h.baseline(List(first))
+      h.send()
+    }
+    h.model.disable()
+    h.socket.client.close()
+    h.flush()
+    h.model.configure(h.initialize())
+    h.flush()
+    val lookups = h.socket.sent.filter(_.method == TurnRecover.method).toList
+    assertEquals(lookups.size, 2)
+    lookups.foreach(r => h.socket.reply(r, TurnRecover.Result.Running(): TurnRecover.Result))
+    h.flush()
+    assertEquals(h.recoveryTimers.size, 2)
+    h.model.disable()
+    h.socket.client.close()
+    h.flush()
+    assertEquals(h.cancelledRecoveryTimers.toSet, Set(0, 1))
+    h.model.configure(h.initialize().copy(serverInstanceId = "replacement"))
+    h.recoveryTimers.foreach(_()) // Even forcibly invoked stale timers are harmless.
+    h.flush()
+    assert(h.model.state.now().pending.isEmpty)
+    assert(List("one", "two").forall(id => h.model.state.now().conversations(id).reviewRequired))
+    assertEquals(h.socket.sent.count(_.method == TurnRecover.method), 2)
+    assertEquals(h.socket.sent.count(_.method == TurnSubmit.method), 2)
+    h.close()
+  }
+
   test("configured default selects a recipient on connection and when opening another conversation, without sending") {
     val h = new Harness(defaultAgentId = Some(assistant))
     assertEquals(h.model.state.now().current.agent, Some(assistant))
@@ -316,7 +502,7 @@ final class ChatModelSuite extends FunSuite {
     assertEquals(state.rewind, Some(point))
     val request = TurnGenerate.Params(id, TurnGenerate.Mode.Continue, tool.id, assistant, assistant, None)
     val pending = ChatPendingTurn(id.value, request, "server", recovering = true)
-    assertEquals(state.copy(pending = Some(pending)).rewind, None)
+    assertEquals(state.copy(pending = Map(id.value -> pending)).rewind, None)
     for blocked <- List(
         conversation.copy(reviewRequired = true),
         conversation.copy(serverPending = List(output)),
@@ -408,7 +594,7 @@ final class ChatModelSuite extends FunSuite {
     )
     assertEquals(h.socket.sent.count(_.method == BranchesSubmit.method), 0)
     h.model.resume("elsewhere")
-    assertEquals(h.model.state.now().pending.map(_.conversation), Some("main"))
+    assertEquals(h.model.state.now().pending.keySet, Set("main"))
     assertEquals(h.params[TurnSubmit.Params](turn), params)
     h.close()
   }
@@ -468,7 +654,7 @@ final class ChatModelSuite extends FunSuite {
     val turn = h.send()
     assertEquals(h.params[TurnSubmit.Params](turn).target, TurnSubmit.Target.New(Some(intended)))
     assertEquals(h.model.state.now().active, intended.value)
-    assertEquals(h.model.state.now().pending.map(_.conversation), Some(intended.value))
+    assertEquals(h.model.state.now().pending.keySet, Set(intended.value))
     assertEquals(h.ids, Nil)
     assertEquals(h.model.state.now().current.serverPending, Nil)
     assertEquals(h.model.state.now().current.draft, "")
@@ -874,7 +1060,7 @@ final class ChatModelSuite extends FunSuite {
       h.model.disable()
       h.socket.client.close()
       h.flush()
-      assert(h.model.state.now().pending.exists(_.recovering))
+      assert(h.model.state.now().pending.values.exists(_.recovering))
       assertEquals(h.model.state.now().current.draft, "next draft")
       val init = h.socket.initialize(methods = h.methods, configured = Some(Chunk(assistant)))
       h.flush()
@@ -978,7 +1164,7 @@ final class ChatModelSuite extends FunSuite {
     h.recoveryTimers.head()
     h.flush()
     assertEquals(h.socket.sent.count(_.method == TurnRecover.method), reads)
-    assert(h.model.state.now().pending.exists(_.recovering))
+    assert(h.model.state.now().pending.values.exists(_.recovering))
     h.close()
   }
 
@@ -1178,9 +1364,6 @@ final class ChatModelSuite extends FunSuite {
     h.model.setVoiceBusy(true)
     h.model.generate(action, assistant)
     h.model.setVoiceBusy(false)
-    h.model.setBranchBusy(true)
-    h.model.generate(action, assistant)
-    h.model.setBranchBusy(false)
     h.event(EventChange.Pending("writing", Chunk(finalAnswer)))
     assert(!h.model.state.now().generationActions.contains(finalAnswer.id))
     h.model.generate(action, assistant)
@@ -1313,7 +1496,7 @@ final class ChatModelSuite extends FunSuite {
       h.model.disable()
       h.socket.client.close()
       h.flush()
-      assert(h.model.state.now().pending.exists(_.recovering))
+      assert(h.model.state.now().pending.values.exists(_.recovering))
       h.model.configure(h.initialize())
       h.baseline(List(first, tool, output, finalAnswer))
       val lookup = h.request(TurnRecover.method)
@@ -1378,9 +1561,6 @@ final class ChatModelSuite extends FunSuite {
     h.model.setVoiceBusy(true)
     generate()
     h.model.setVoiceBusy(false)
-    h.model.setBranchBusy(true)
-    generate()
-    h.model.setBranchBusy(false)
     h.flush()
     assert(!h.socket.sent.exists(_.method == TurnGenerate.method))
     generate()
@@ -1388,7 +1568,7 @@ final class ChatModelSuite extends FunSuite {
     h.flush()
     assertEquals(h.model.state.now().active, "")
     assertEquals(h.model.state.now().current.draft, "unrelated draft")
-    assertEquals(h.model.state.now().pending.map(_.conversation), Some(source.value))
+    assertEquals(h.model.state.now().pending.keySet, Set(source.value))
     h.model.disable()
     h.socket.client.close()
     h.flush()

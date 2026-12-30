@@ -17,6 +17,14 @@ confirmed headers/replies ──► MessageRepository ◄── get(id) ── A
                                  assemble, cache, return
 ```
 
+## Session-scoped turn ownership
+
+`ChatModel` is application-owned. Its pending-turn map is keyed by the captured source conversation, not by the active composer or mounted view. Independent session submissions and Continue/Regenerate operations may overlap; only the affected source's authoring controls wait. An unnamed composer receives its stable session key before its first submission, leaving the empty-key draft reusable. A named New composer also checks that stable key so it cannot overwrite an existing pending turn.
+
+Each terminal callback removes only its own pending entry and preserves other drafts, subscriptions and executions. Regeneration retains its own captured destination-navigation callback. Canonical transcripts still come only from scoped event feeds; a background completion does not select or reload an unrelated active session. Sidebar Running/Recovering indicators are per session. Starting a new conversation, Graph authoring in another session, and dictation in an idle session are not blocked by background Chat turns. Active voice capture still has its existing shared microphone/composer guard; unnamed branch and Scalamode execution retain their own execution guards.
+
+Disconnect recovery polls the read-only status endpoint independently for every interrupted turn, with per-source in-flight reads, retry counts and cancellable timers. Finishing one recovery never cancels another. Reconnection invalidates all old callbacks/timers; a changed server instance or unavailable status requires review only for the affected conversations. Authoring requests and recovered completion/speech events are never replayed. The server remains the authority for same-session Busy rejection, including conflicts from other clients and regeneration's destination session.
+
 ## Intended design: a ZIO RPC service
 
 **Proposed, not implemented:** turn the browser RPC client into an application-scoped `YallmoRpcClient` ZIO service, not a wrapper around its current Futures.

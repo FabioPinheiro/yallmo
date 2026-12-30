@@ -80,7 +80,7 @@ private[webharness] final class LiveVoiceModel(
   def start(draft: VoiceDraftTarget): Unit = {
     if state.now().available && state.now().agentId.nonEmpty && supported && !state.now().busy && !chat.state
         .now()
-        .voiceBusy && chat.state.now().pending.isEmpty
+        .voiceBusy && chat.state.now().currentPending.isEmpty
     then {
       generation += 1
       val current = generation

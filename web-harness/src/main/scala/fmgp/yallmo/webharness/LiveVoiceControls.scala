@@ -37,7 +37,7 @@ private[webharness] final class LiveVoiceControls(
     disabled <-- state.combineWith(chat.state.signal).map { (live, current) =>
       if live.busy then live.phase != LiveVoicePhase.Listening && live.phase != LiveVoicePhase.Connecting
       else
-        !voice.supported || !live.available || live.agentId.isEmpty || !current.enabled || current.pending.nonEmpty || current.voiceBusy
+        !voice.supported || !live.available || live.agentId.isEmpty || !current.enabled || current.currentPending.nonEmpty || current.voiceBusy
     },
     span(aria.hidden := true, child.text <-- state.map(s => if s.busy then "■" else "🎙")),
     span(

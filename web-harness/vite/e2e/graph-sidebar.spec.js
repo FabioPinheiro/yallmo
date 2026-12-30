@@ -230,8 +230,9 @@ for (const label of ['Continue', 'Regenerate']) {
     await expect(sidebar.getByRole('status')).toContainText(`alternate is working from session ${continuing ? 'second' : 'main'}`);
     const runningRows = page.locator('.conversation-list button').filter({ has: page.locator('.session-running') });
     await expect(runningRows).toHaveAttribute('title', continuing ? 'second' : 'main');
-    await expect(actions.last()).toBeDisabled();
-    await expect(sidebar.getByRole('button', { name: 'Send reply' })).toBeDisabled();
+    // Forking and unnamed branch replies do not write to the running source session.
+    await expect(actions.last()).toBeEnabled();
+    await expect(sidebar.getByRole('button', { name: 'Send reply' })).toBeEnabled();
     generation.finish();
     await expect(sidebar.getByRole('timer')).toHaveCount(0);
     await expect(runningRows).toHaveCount(0);
@@ -299,6 +300,7 @@ test('leaving Graph while regenerating preserves the running state, elapsed time
   await page.clock.install();
   const generation = { shared: true };
   const requests = await setup(page, null, [root, older, later], generation);
+  await selectAgent(page, 'assistant');
   await search(page, 'Main');
   await page.locator('#graph-composer').fill('keep session draft');
   await search(page, older.id);
@@ -311,16 +313,22 @@ test('leaving Graph while regenerating preserves the running state, elapsed time
   await expect(mainRow).toContainText('· Draft · Running');
   await page.evaluate(() => { location.hash = '#/chat'; });
   await expect(page.locator('#chat-composer')).toHaveValue('keep session draft');
-  await expect(page.locator('#new-conversation')).toBeDisabled();
+  await expect(page.locator('#new-conversation')).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
   const footer = page.locator('.usage-footer-line');
   const timer = footer.getByRole('timer');
   await expect(timer).toHaveText(/· [3-9]s/);
   await expect(page.locator('.messages').getByRole('timer')).toHaveCount(0);
   await page.locator('.conversation-list button[title=second]').click();
   await expect(footer.locator('.usage-progress')).toHaveCount(0);
-  await expect(page.locator('.message-fake')).toHaveText('Waiting for another conversation…');
+  await expect(page.locator('.message-fake')).toHaveCount(0);
+  await selectAgent(page, 'assistant');
+  await page.locator('#chat-composer').fill('independent second draft');
+  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
   await page.clock.fastForward(61000);
   await mainRow.click();
+  await expect(page.locator('#chat-composer')).toHaveValue('keep session draft');
+  await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeDisabled();
   await expect(timer).toHaveText(/· 1m [4-9]s/);
   generation.finish();
   await expect(page.locator('#new-conversation')).toBeEnabled();

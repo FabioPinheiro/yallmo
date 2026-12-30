@@ -100,7 +100,7 @@ private[webharness] object ChatView {
         child <-- state
           .map { s =>
             // A first turn already has a stable key but may not yet have a published sidebar row.
-            s.pending.filter(turn =>
+            s.pending.values.find(turn =>
               s.conversations.get(turn.conversation).exists(_.newSubmitted) &&
                 !s.sessions.exists(_.id.value == turn.conversation)
             )
@@ -108,7 +108,7 @@ private[webharness] object ChatView {
           .distinct
           .map(running),
         idAttr := "new-conversation",
-        disabled <-- state.map(s => !s.enabled || s.pending.nonEmpty || s.voiceBusy),
+        disabled <-- state.map(s => !s.enabled || s.voiceBusy),
         onClick --> (_ => { model.resume(""); openChat() })
       ),
       div(
@@ -171,7 +171,7 @@ private[webharness] object ChatView {
                                                    else "")
                 ),
                 draftIndicator(id),
-                child <-- pending.map(_.filter(_.conversation == id)).distinct.map(running)
+                child <-- pending.map(_.get(id)).distinct.map(running)
               ),
               onClick --> (_ => selectSession(id))
             )
@@ -302,7 +302,7 @@ private[webharness] object ChatView {
         title := (if voice.supported then "Record up to 30 seconds; Space: stop and transcribe · Esc: discard"
                   else "Microphone capture requires HTTPS or localhost and AudioWorklet support"),
         disabled <-- state.combineWith(model.state.signal).map { (v, c) =>
-          !voice.supported || !v.available || c.pending.nonEmpty ||
+          !voice.supported || !v.available || c.currentPending.nonEmpty ||
           (c.voiceBusy && !v.busy) || (v.busy && v.phase != VoicePhase.Recording)
         },
         // Prevent mouse focus from moving the textarea cursor before it is captured.
@@ -380,7 +380,8 @@ private[webharness] object ChatView {
             new HtmlAttr("aria-haspopup", StringAsIsCodec) := "dialog",
             disabled <-- head.combineWith(state, creations.enabled.signal, creations.attempts.signal).map {
               case (head, state, _, _) =>
-                !state.enabled || state.pending.nonEmpty || state.voiceBusy || head.forall(h => !creations.canCreate(h))
+                !state.enabled || state.currentPending.nonEmpty || state.voiceBusy || head
+                  .forall(h => !creations.canCreate(h))
             },
             onClick.compose(_.withCurrentValueOf(head).map(_._2)) --> (_.foreach(creations.begin))
           )
@@ -453,7 +454,6 @@ private[webharness] object ChatView {
           Option
             .when(s.current.notice.nonEmpty)(s.current.notice)
             .getOrElse("Recovering the original turn; no prompt will be resent…")
-        else if s.currentPending.isEmpty && s.pending.nonEmpty then "Waiting for another conversation…"
         else ""
       (waiting, if recovering then "" else s.current.notice)
     }.distinct

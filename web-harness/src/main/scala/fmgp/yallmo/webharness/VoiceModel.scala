@@ -72,7 +72,7 @@ private[webharness] final class VoiceModel(
 
   def start(target: VoiceDraftTarget): Unit = {
     val s = chat.state.now()
-    if state.now().available && !state.now().busy && supported && s.pending.isEmpty && !s.voiceBusy then {
+    if state.now().available && !state.now().busy && supported && s.currentPending.isEmpty && !s.voiceBusy then {
       generation += 1
       val current = generation
       chat.setVoiceBusy(true)

@@ -103,7 +103,7 @@ object App {
     val branch = new GraphBranchModel(
       client.submitBranch,
       () => chat.state.now().current.agent,
-      () => chat.state.now().pending.nonEmpty || chat.state.now().voiceBusy || scalamode.state.now().pending,
+      () => chat.state.now().voiceBusy || scalamode.state.now().pending,
       () => client.connectionVersion
     )
     val branchBusy = branch.state.signal.map(_.pending.nonEmpty).distinct
@@ -113,7 +113,7 @@ object App {
       client.sessionState,
       () => client.connectionVersion,
       () =>
-        chat.state.now().pending.nonEmpty || chat.state.now().voiceBusy || scalamode.state
+        chat.state.now().voiceBusy || scalamode.state
           .now()
           .pending || branch.state.now().pending.nonEmpty,
       headUpdates.emit
@@ -122,7 +122,7 @@ object App {
       client.createSession,
       () => client.connectionVersion,
       () =>
-        chat.state.now().pending.nonEmpty || chat.state.now().voiceBusy ||
+        chat.state.now().voiceBusy ||
           scalamode.state
             .now()
             .pending || branch.state.now().pending.nonEmpty || heads.drafts.now().values.exists(_.saving)
@@ -255,7 +255,7 @@ object App {
       intentionalClose = false
     }
     def connect(): Unit = {
-      if !connecting.now() && chat.state.now().pending.forall(_.recovering) && !chat.state.now().voiceBusy &&
+      if !connecting.now() && chat.state.now().pending.values.forall(_.recovering) && !chat.state.now().voiceBusy &&
         !scalamode.state.now().pending && branch.state.now().pending.isEmpty && !providers.state.now().busy
       then if !restart.restarting then recovery.reconnect()
     }
@@ -377,7 +377,7 @@ object App {
         notifications.publish(UiNotice("Session created. Open it from the conversation list."))
       },
       sidebarOpen.signal.changes --> (expanded => if expanded then settings.close()),
-      branchBusy --> (busy => { chat.setBranchBusy(busy); scalamode.setBranchBusy(busy) }),
+      branchBusy --> scalamode.setBranchBusy,
       voice.state.signal
         .combineWith(liveVoice.state.signal)
         .map { (batch, live) =>
@@ -425,7 +425,7 @@ object App {
             h2("Agent"),
             label(
               "Chat agent",
-              ChatView.agentSelect(chat, scalamode.state.signal.map(_.pending).combineWith(branchBusy).map(_ || _))
+              ChatView.agentSelect(chat)
             )
           ),
           speech.controls(),
@@ -472,7 +472,7 @@ object App {
                   restart.phase.signal.map(_.restarting)
                 )
                 .map { case (busy, state, scalaState, providerState, branchPending, restartPending) =>
-                  restartPending || busy || state.pending.exists(
+                  restartPending || busy || state.pending.values.exists(
                     !_.recovering
                   ) || state.voiceBusy || scalaState.pending || providerState.busy || branchPending
                 },
@@ -582,7 +582,7 @@ object App {
                   connected.signal,
                   chat.updateSummaries,
                   chat.state.signal
-                    .map(s => s.pending.nonEmpty || s.voiceBusy)
+                    .map(_.voiceBusy)
                     .combineWith(scalamode.state.signal.map(_.pending))
                     .map(_ || _),
                   titles,

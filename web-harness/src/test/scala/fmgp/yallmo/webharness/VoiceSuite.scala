@@ -257,7 +257,7 @@ final class VoiceSuite extends FunSuite {
     chat.send()
     chat.newConversation("")
     chat.draft("still editable")
-    assertEquals(chat.state.now().pending, None)
+    assert(chat.state.now().pending.isEmpty)
     assertEquals(chat.state.now().current.draft, "still editable")
     assertEquals(chat.state.now().sendBlockedReason, Some("Finish or discard dictation before sending."))
   }
@@ -294,7 +294,7 @@ final class VoiceSuite extends FunSuite {
       assertEquals(chat.state.now().current.draft, "hello new world")
       assertEquals(chat.state.now().active, "")
       assertEquals(chat.state.now().sessions, Nil)
-      assertEquals(chat.state.now().pending, None)
+      assert(chat.state.now().pending.isEmpty)
       assert(notices.exists(_.message.contains("30-second limit")))
       assert(!chat.state.now().voiceBusy)
     }

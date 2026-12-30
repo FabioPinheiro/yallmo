@@ -157,7 +157,7 @@ private[webharness] object GraphMessageInfoView {
       child <-- selected
         .combineWith(chat.state.signal)
         .map { (choice, state) =>
-          val pending = state.pending.filter(turn =>
+          val pending = state.pending.values.find(turn =>
             turn.graphDestination.nonEmpty && (turn.request match {
               case request: TurnGenerate.Params =>
                 choice.forall(_.source == request.source) && (request.mode match {

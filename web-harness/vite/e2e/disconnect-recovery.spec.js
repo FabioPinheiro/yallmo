@@ -2,6 +2,89 @@ import { test, expect } from '@playwright/test';
 import { selectAgent } from './settings-helpers.js';
 import { setup } from './settings-fixture.js';
 
+test('independent sessions and New conversation stay usable while other turns run', async ({ page }) => {
+  const requests = [], turns = [];
+  const histories = new Map(['one', 'two'].map((sessionId, index) => [sessionId, [{
+    id: `sha256:${String(index + 1).repeat(64)}`, agentId: 'user-test',
+    timestamp: '2026-01-01T00:00:00Z', role: 'user', content: `Saved ${sessionId}`, blobIds: [],
+  }]]));
+  const summary = sessionId => ({ id: sessionId, agentIds: ['user-test', 'assistant'],
+    messageCount: histories.get(sessionId).length, head: histories.get(sessionId).at(-1).id, revision: 1 });
+  await page.route('**/auth/session', route => route.fulfill({ json: { username: 'test' } }));
+  await page.routeWebSocket('**/rpc', ws => ws.onMessage(raw => {
+    const request = JSON.parse(String(raw));
+    requests.push(request);
+    const reply = result => ws.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }));
+    switch (request.method) {
+      case 'initialize': return reply({
+        serverInstanceId: 'concurrent-test', identity: { id: 'test', role: 'operator', agentIds: ['user-test'] },
+        methods: ['turn.submit', 'events.subscribe', 'events.unsubscribe'], notifications: ['events.update'],
+        maxBlobChunkBytes: 16384, configuredAgentIds: ['assistant'], defaultAgentId: 'assistant',
+      });
+      case 'events.subscribe': {
+        const { scope, nonce } = request.params;
+        return reply({ subscriptionId: `sub-${request.id}`, streamId: 'concurrent', nonce, startSequence: 0,
+          messages: scope.kind === 'inventory' ? [] : histories.get(scope.sessionId) ?? [],
+          sessions: scope.kind === 'inventory' ? [...histories.keys()].map(summary)
+            : histories.has(scope.sessionId) ? [summary(scope.sessionId)] : [], pending: [], scope });
+      }
+      case 'events.unsubscribe': return reply({});
+      case 'blobs.list': return reply([]);
+      case 'turn.submit': {
+        const sessionId = request.params.target.sessionId ?? request.params.target.name;
+        const head = histories.get(sessionId)?.at(-1)?.id;
+        const prompt = { id: `sha256:${String(turns.length + 3).repeat(64)}`, parentId: head,
+          agentId: 'user-test', timestamp: '2026-01-01T00:00:01Z', role: 'user',
+          content: request.params.task.prompt, blobIds: [] };
+        const answer = { ...prompt, id: `sha256:${String.fromCharCode(97 + turns.length).repeat(64)}`,
+          parentId: prompt.id, agentId: 'assistant', role: 'assistant', content: `Done ${sessionId}` };
+        turns.push({ sessionId, finish: () => {
+          histories.set(sessionId, [...(histories.get(sessionId) ?? []), prompt, answer]);
+          reply({ status: 'succeeded', session: summary(sessionId), result: { agentId: 'assistant', text: answer.content } });
+        } });
+        return; // Hold each response independently; no provider or tool is contacted.
+      }
+      default: throw new Error(`Unexpected RPC: ${request.method}`);
+    }
+  }));
+  await page.goto('/#/chat');
+  const composer = page.locator('#chat-composer');
+  const send = page.getByRole('button', { name: 'Send', exact: true });
+  const newConversation = page.locator('#new-conversation');
+  for (const [index, sessionId] of ['one', 'two'].entries()) {
+    await page.locator(`.conversation-list button[title=${sessionId}]`).click();
+    await composer.fill(`Run ${sessionId}`);
+    await expect(send).toBeEnabled();
+    await send.click();
+    await expect.poll(() => turns.length).toBe(index + 1);
+    await composer.fill(`Next ${sessionId}`);
+    await expect(send).toBeDisabled();
+    await expect(newConversation).toBeEnabled();
+  }
+  await expect(page.locator('.session-running')).toHaveCount(2);
+  await newConversation.click();
+  await composer.fill('Run new');
+  await expect(send).toBeEnabled();
+  await send.click();
+  await expect.poll(() => turns.length).toBe(3);
+  await composer.fill('Next new');
+  await expect(page.locator('.session-running')).toHaveCount(3);
+  turns[1].finish(); // Reverse completion must clear only session two's pending state.
+  await expect(page.locator('.session-running')).toHaveCount(2);
+  await expect(composer).toHaveValue('Next new');
+  await expect(send).toBeDisabled();
+  turns[0].finish();
+  await expect(page.locator('.session-running')).toHaveCount(1);
+  await page.locator('.conversation-list button[title=one]').click();
+  await expect(composer).toHaveValue('Next one');
+  await expect(send).toBeEnabled();
+  turns[2].finish();
+  await expect(page.locator('.session-running')).toHaveCount(0);
+  await expect(composer).toHaveValue('Next one');
+  await expect(send).toBeEnabled();
+  expect(requests.filter(request => request.method === 'turn.submit')).toHaveLength(3);
+});
+
 test('dismiss a single notification without interrupting the draft or other timers', async ({ page }) => {
   await page.clock.install();
   await setup(page, { live: false, width: 1200 });

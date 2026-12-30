@@ -21,20 +21,7 @@ private[webharness] object GraphSessionReplyView {
         value <-- state.map(_.current.draft),
         placeholder := "Message…",
         onInput.mapToValue --> model.draft,
-        onKeyDown --> { event =>
-          if !event.repeat && ChatView.shouldSend(
-              event.key,
-              event.shiftKey,
-              event.ctrlKey,
-              event.metaKey,
-              event.altKey,
-              event.isComposing || event.keyCode == 229
-            )
-          then {
-            event.preventDefault()
-            send()
-          }
-        }
+        ChatView.sendOnEnter(send)
       ),
       div(
         cls := "composer-actions",
@@ -55,12 +42,16 @@ private[webharness] object GraphSessionReplyView {
       ),
       p(
         cls := "muted",
-        role := "status",
-        child.text <-- state.map { s =>
-          if s.currentPending.exists(_.recovering) then "Recovering the original turn; no prompt will be resent…"
-          else if s.currentPending.nonEmpty then "Generating…"
-          else s.current.notice
-        }
+        span(
+          role := "status",
+          child.text <-- state.map { s =>
+            s.currentPending.fold(s.current.notice) { turn =>
+              if turn.recovering then "Recovering the original turn; no prompt will be resent…"
+              else TurnProgress.working(turn.agent)
+            }
+          }.distinct
+        ),
+        child <-- state.map(_.currentPending.map(_.startedAtNanos)).distinct.map(TurnProgress.optionalTimer)
       )
     )
   }

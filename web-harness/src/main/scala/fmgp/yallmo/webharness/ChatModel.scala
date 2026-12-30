@@ -100,8 +100,13 @@ private[webharness] final case class ChatPendingTurn(
     request: TurnSubmit.Params | TurnGenerate.Params,
     serverInstance: String,
     recovering: Boolean = false,
-    graphDestination: Option[String => Unit] = None
+    graphDestination: Option[String => Unit] = None,
+    startedAtNanos: Long = System.nanoTime()
 ) {
+  def agent: AgentId = request match {
+    case p: TurnSubmit.Params   => p.agentId
+    case p: TurnGenerate.Params => p.agentId
+  }
   def recoveryId: Option[String] = request match {
     case p: TurnSubmit.Params   => p.recoveryId
     case p: TurnGenerate.Params => p.recoveryId

@@ -226,9 +226,15 @@ for (const label of ['Continue', 'Regenerate']) {
       mode: continuing ? { kind: 'continue' } : { kind: 'regenerate', answerId: older.id },
     });
     await expect(generate).toBeDisabled();
+    await expect(sidebar.getByRole('timer', { name: 'Elapsed time since submission' })).toBeVisible();
+    await expect(sidebar.getByRole('status')).toContainText(`alternate is working from session ${continuing ? 'second' : 'main'}`);
+    const runningRows = page.locator('.conversation-list button').filter({ has: page.locator('.session-running') });
+    await expect(runningRows).toHaveAttribute('title', continuing ? 'second' : 'main');
     await expect(actions.last()).toBeDisabled();
     await expect(sidebar.getByRole('button', { name: 'Send reply' })).toBeDisabled();
     generation.finish();
+    await expect(sidebar.getByRole('timer')).toHaveCount(0);
+    await expect(runningRows).toHaveCount(0);
     await expect(sidebar.locator('.graph-session-metadata dd')).toHaveText([continuing ? 'second' : 'destination', id('e')]);
     await expect(sidebar.locator('.graph-session-message-card')).toContainText('Generated answer');
     expect(requests.filter(r => r.method === 'events.subscribe').map(r => r.params.scope)).toEqual([
@@ -289,23 +295,60 @@ test('a later graph selection is not replaced when a generation finishes', async
   expect(requests.filter(r => r.method === 'events.subscribe')).toHaveLength(1);
 });
 
-test('leaving Graph while regenerating preserves the original session and its draft in Chat', async ({ page }) => {
-  const generation = {};
+test('leaving Graph while regenerating preserves the running state, elapsed time and draft in Chat', async ({ page }) => {
+  await page.clock.install();
+  const generation = { shared: true };
   const requests = await setup(page, null, [root, older, later], generation);
   await search(page, 'Main');
   await page.locator('#graph-composer').fill('keep session draft');
   await search(page, older.id);
+  await page.locator('.graph-message-sidebar').getByRole('combobox', { name: 'Source session' }).selectOption('main');
   await page.getByRole('button', { name: 'Regenerate' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Regenerate' }).click();
   await expect.poll(() => generationRequests(requests).length).toBe(1);
+  await page.clock.fastForward(3100);
+  const mainRow = page.locator('.conversation-list button[title=main]');
+  await expect(mainRow).toContainText('· Draft · Running');
   await page.evaluate(() => { location.hash = '#/chat'; });
   await expect(page.locator('#chat-composer')).toHaveValue('keep session draft');
   await expect(page.locator('#new-conversation')).toBeDisabled();
+  const footer = page.locator('.usage-footer-line');
+  const timer = footer.getByRole('timer');
+  await expect(timer).toHaveText(/· [3-9]s/);
+  await expect(page.locator('.messages').getByRole('timer')).toHaveCount(0);
+  await page.locator('.conversation-list button[title=second]').click();
+  await expect(footer.locator('.usage-progress')).toHaveCount(0);
+  await expect(page.locator('.message-fake')).toHaveText('Waiting for another conversation…');
+  await page.clock.fastForward(61000);
+  await mainRow.click();
+  await expect(timer).toHaveText(/· 1m [4-9]s/);
   generation.finish();
   await expect(page.locator('#new-conversation')).toBeEnabled();
+  await expect(timer).toHaveCount(0);
+  await expect(mainRow).not.toContainText('Running');
   await expect(page.locator('.toolbar-context')).toHaveText('Main');
   await expect(page.locator('#chat-composer')).toHaveValue('keep session draft');
   expect(requests.some(r => r.params.scope?.sessionId === 'destination')).toBe(false);
+});
+
+test('on narrow screens Enter inserts a newline in both Graph reply editors', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  const requests = await setup(page);
+  await selectAgent(page, 'assistant');
+  const draft = page.locator('#graph-composer');
+  const send = page.getByRole('button', { name: 'Send reply', exact: true });
+  for (const target of [older.id, 'Main']) {
+    await search(page, target);
+    await draft.fill('First line');
+    await expect(send).toBeEnabled();
+    await draft.press('End');
+    await draft.press('Enter');
+    await expect(draft).toHaveValue('First line\n');
+  }
+  expect(requests.filter(r => ['turn.submit', 'branches.submit'].includes(r.method))).toHaveLength(0);
+  await page.keyboard.insertText('Second line');
+  await send.click();
+  await expect.poll(() => requests.find(r => r.method === 'turn.submit')?.params.task.prompt).toBe('First line\nSecond line');
 });
 
 test('session replies update the session while direct message replies remain unnamed branches', async ({ page }) => {
@@ -800,7 +843,7 @@ test('sending a message resets the manual mobile editor size', async ({ page }) 
   await expect(editor).toHaveAttribute('placeholder', 'Write a message…');
   const compact = (await editor.boundingBox()).height;
   await editor.fill('send this message');
-  await page.locator('.composer-grip').click();
+  await page.locator('.composer-grip').press('ArrowUp');
   expect((await editor.boundingBox()).height).toBeGreaterThan(compact);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(editor).toHaveValue('');

@@ -11,7 +11,8 @@ private[webharness] final case class GraphBranchPending(
     agent: AgentId,
     draft: String,
     selectionRevision: Long,
-    draftRevision: Long
+    draftRevision: Long,
+    startedAtNanos: Long = System.nanoTime()
 )
 private[webharness] final case class GraphBranchState(
     parent: Option[MessageId] = None,

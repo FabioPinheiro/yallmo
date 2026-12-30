@@ -42,6 +42,9 @@ from the conversation sidebar, sorted by `meta.updatedAt` (falling back to `meta
 Unknown dates come last; equal dates use session ID order. These audit dates track metadata changes, not message activity.
 Nonblank session titles appear in the sidebar, Chat heading, graph session markers, graph search results and session inspectors.
 Session IDs remain the fallback and are also shown in graph inspector details and titled search results for disambiguation.
+Use **Filter by title or ID** in the sidebar, or in the **YALLMO** drawer on phones, to narrow the list as you type.
+Matching ignores case and searches titles and IDs, not message content. Use **×** to clear the filter or **Show archived**
+to include archived conversations.
 Sorting and titles update on inventory reloads and live session updates without changing selection or drafts.
 For a saved conversation, use the pencil beside the Chat title or the title in a graph session inspector.
 **Rename conversation** in the command menu edits the selected graph session without leaving Graph, or the current Chat session otherwise.
@@ -513,14 +516,19 @@ These actions never resend the user prompt as a new message. A new agent run can
 
 Saved history contains only real server-issued message IDs and timestamps. A local grey `message message-fake` card
 at the end of the transcript shows waiting/recovery status and conversation notices; it is never saved or counted
-in usage totals. During recovery, this single status card shows the latest connection/recovery notice, including
+in usage totals. The bottom usage line in the running conversation shows which agent is working and the elapsed time
+since submission (not provider compute time), even when token usage is hidden. Switching to another conversation hides
+the timer; returning or reconnecting does not restart it. The timer disappears when the request resolves. The sidebar
+marks the originating conversation **Running** or **Recovering**, beside **New conversation** until its own row is available.
+During recovery, this single status card shows the latest connection/recovery notice, including
 reconnection progress, without duplication. Terminal errors remain inside this card for review after the pending turn
 resolves. No conversation notice is rendered separately near the input.
 The composer has a screen-reader-only Message label and a circular up-arrow Send button to the right of the text area.
-On phones (up to 700 px wide), tap **ⓘ** to show or hide token usage. The choice lasts across conversations until
-reload and does not hide warnings. The message box grows up to six lines before scrolling. Drag the handle above it
-up or down to set the height, tap to expand or collapse, or focus it and use the arrow keys. Sending or switching
-conversations restores automatic sizing. Desktop keeps the visible usage footer and native resize handle.
+The message box grows up to six lines on phones (up to 700 px wide) and ten lines on desktop before scrolling.
+Drag the top grip to resize, including above the phone keyboard, or focus it and use Up/Down. Sending or switching
+conversations restores automatic sizing. On phones, swipe the grip up to show token usage or down to hide it; tap
+or press Enter on the grip to toggle usage without resizing. The choice lasts across conversations until reload.
+Desktop always shows usage; clicking the grip expands or collapses the editor.
 
 Send itself creates no prompt bubble:
 it captures the author, agent, parent and draft once, clears the composer, and leaves the next draft editable.

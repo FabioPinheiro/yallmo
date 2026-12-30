@@ -4,7 +4,7 @@ import { setup } from './settings-fixture.js';
 
 test('dismiss a single notification without interrupting the draft or other timers', async ({ page }) => {
   await page.clock.install();
-  await setup(page, { live: false });
+  await setup(page, { live: false, width: 1200 });
   const composer = page.locator('#chat-composer');
   const notices = page.getByRole('region', { name: 'Notifications' });
   const dismiss = notices.getByRole('button', { name: 'Dismiss notification' });
@@ -33,6 +33,9 @@ test('dismiss a single notification without interrupting the draft or other time
 for (const terminal of ['succeeded', 'failed', 'unknown']) {
   test(`closed RPC reconnects, preserves draft and recovers ${terminal} without resubmitting`, async ({ page }) => {
     const requests = [], logs = [];
+    const mobile = terminal === 'succeeded';
+    const promptText = mobile ? 'synthetic\nrecovery prompt' : 'synthetic recovery prompt';
+    if (mobile) await page.setViewportSize({ width: 390, height: 800 });
     let sockets = 0, submitted, completed = false, checks = 0, polls = 0, closeRpc;
     page.on('console', message => logs.push(message.text()));
     await page.route('**/auth/session', route => {
@@ -41,7 +44,7 @@ for (const terminal of ['succeeded', 'failed', 'unknown']) {
     });
     const prompt = {
       id: `sha256:${'a'.repeat(64)}`, agentId: 'user-test', timestamp: '2026-01-01T00:00:00Z',
-      role: 'user', content: 'synthetic recovery prompt', blobIds: [],
+      role: 'user', content: promptText, blobIds: [],
     };
     const answer = {
       id: `sha256:${'b'.repeat(64)}`, agentId: 'assistant', parentId: prompt.id,
@@ -89,19 +92,44 @@ for (const terminal of ['succeeded', 'failed', 'unknown']) {
     });
     await page.goto('/');
     await selectAgent(page, 'assistant');
-    await page.locator('#chat-composer').fill('synthetic recovery prompt');
-    await page.getByRole('button', { name: 'Send', exact: true }).click();
-    await expect(page.locator('.messages > .message-fake')).toHaveText('Waiting for the terminal result…');
-    expect(await page.locator('.messages').evaluate(element => element.lastElementChild.classList.contains('message-fake'))).toBe(true);
+    const composer = page.locator('#chat-composer');
+    const recoveryStatus = page.locator('.messages > .message-fake');
+    const footer = page.locator('.usage-footer-line');
+    const timer = footer.getByRole('timer', { name: 'Elapsed time since submission' });
+    const running = page.locator('.conversations .session-running');
+    if (mobile) {
+      await composer.fill('synthetic');
+      await composer.press('End');
+      await composer.press('Enter');
+      await expect(composer).toHaveValue('synthetic\n');
+      expect(requests.filter(request => request.method === 'turn.submit')).toHaveLength(0);
+      await page.keyboard.insertText('recovery prompt');
+      await expect(composer).toHaveValue(promptText);
+      await page.getByRole('button', { name: 'Send', exact: true }).click();
+    } else {
+      await composer.fill(promptText);
+      await composer.press('Enter');
+    }
+    await expect(footer.getByRole('status')).toHaveText('assistant is working');
+    await expect(timer).toBeVisible();
+    await expect(recoveryStatus).toHaveCount(0);
+    if (mobile) {
+      await expect(footer.locator('.usage-metric').first()).toBeHidden();
+      await expect(page.getByRole('button', { name: 'Token usage' })).toHaveAttribute('aria-expanded', 'false');
+    }
+    await expect(running).toHaveText('· Running');
+    if (mobile) await expect(timer).toHaveText(/· [1-9]\d*s/);
     await page.locator('#chat-composer').fill('synthetic next draft');
+    await expect.poll(() => submitted?.task.prompt).toBe(promptText);
     expect(submitted.recoveryId).toMatch(/^[a-f0-9-]{36}$/);
     closeRpc();
-    const recoveryStatus = page.locator('.messages > .message-fake');
     await expect(recoveryStatus).toHaveCount(1);
-    await expect(recoveryStatus).toHaveText(
+    await expect(recoveryStatus.getByRole('status')).toHaveText(
       'Reconnected. The original turn is still running; following saved progress. No prompt was resent.',
     );
-    await expect(recoveryStatus).toHaveAttribute('role', 'status');
+    await expect(running).toHaveText('· Recovering');
+    await expect(footer.getByRole('status')).toHaveText('Recovering turn');
+    if (mobile) await expect(timer).toHaveText(/· [1-9]\d*s/);
     await expect(page.locator('.chat-notice')).toBeHidden();
     expect(await page.locator('.messages').evaluate(element => element.lastElementChild.classList.contains('message-fake'))).toBe(true);
     expect(sockets).toBe(2);
@@ -121,6 +149,9 @@ for (const terminal of ['succeeded', 'failed', 'unknown']) {
       await expect(page.locator('.composer .chat-notice')).toHaveCount(0);
       expect(await page.locator('.messages').evaluate(element => element.lastElementChild.classList.contains('message-fake'))).toBe(true);
     }
+    await expect(timer).toHaveCount(0);
+    if (mobile) await expect(footer).toBeHidden();
+    await expect(running).toHaveCount(0);
     const assistant = page.locator('.message-assistant');
     const answerBody = assistant.getByText(answer.content, { exact: true });
     await expect(answerBody).toBeVisible();

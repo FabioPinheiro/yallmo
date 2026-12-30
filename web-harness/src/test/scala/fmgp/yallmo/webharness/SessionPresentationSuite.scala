@@ -21,6 +21,19 @@ final class SessionPresentationSuite extends FunSuite {
     assertEquals(SessionPresentation.visible(List(restored), false), List(restored))
   }
 
+  test("sidebar filter matches part of a title or ID, ignoring case and retaining inventory order") {
+    val titled = summary("first").copy(info = Some(SessionInfo(title = Some("Research notes"))))
+    val untitled = summary("research-backup")
+    val archived = summary("old", Some(SessionMetadata(archivedAt = Some(recent))))
+      .copy(info = Some(SessionInfo(title = Some("Research archive"))))
+    val inventory = List(untitled, archived, titled, summary("other"))
+    assertEquals(SessionPresentation.visible(inventory, false, "  rEsEaRcH  "), List(untitled, titled))
+    assertEquals(SessionPresentation.visible(inventory, true, "RESEARCH"), List(untitled, archived, titled))
+    assertEquals(SessionPresentation.visible(inventory, false, "first"), List(titled))
+    assertEquals(SessionPresentation.visible(inventory, false, "no match"), Nil)
+    assertEquals(SessionPresentation.visible(inventory, true, "  "), inventory)
+  }
+
   test("updated date wins over creation date; creation is the fallback and unknown dates come last") {
     val updated = summary("z-updated", Some(SessionMetadata(createdAt = Some(old), updatedAt = Some(recent))))
     val created = summary("a-created", Some(SessionMetadata(createdAt = Some(old))))

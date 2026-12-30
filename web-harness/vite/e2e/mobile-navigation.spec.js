@@ -41,6 +41,43 @@ const bar = page => page.locator('.sidebar-bar');
 const floating = page => page.locator('.sidebar-floating-toggle');
 const isOpen = page => panel(page).evaluate(element => element.matches(':popover-open'));
 
+for (const width of [320, 1280]) {
+  test(`filter and open a conversation by title or ID at ${width}px`, async ({ page }) => {
+    const mobile = width === 320;
+    await setup(page, { width, height: 640 });
+    if (mobile) await bar(page).tap();
+    const filter = panel(page).getByRole('searchbox', { name: 'Filter conversations by title or ID' });
+    const rows = panel(page).locator('.conversation-list .session');
+    const clear = panel(page).getByRole('button', { name: 'Clear conversation filter', exact: true });
+    const empty = panel(page).getByRole('status').filter({ hasText: 'No matching conversations.' });
+    await expect(filter).toBeVisible();
+    await expect(clear).toBeHidden();
+    await filter.fill('  CONVERSATION 19  ');
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first()).toHaveAttribute('title', 'session-19');
+    await filter.fill('not a conversation');
+    await expect(rows).toHaveCount(0);
+    await expect(empty).toBeVisible();
+    if (mobile) await clear.tap();
+    else await clear.press('Enter');
+    await expect(filter).toHaveValue('');
+    await expect(filter).toBeFocused();
+    await expect(rows).toHaveCount(24);
+    await expect(empty).toBeHidden();
+    await expect(clear).toBeHidden();
+    await filter.fill('SESSION-7');
+    await expect(rows).toHaveCount(1);
+    if (mobile) {
+      await rows.first().tap();
+      await expect(panel(page)).toBeHidden();
+      await bar(page).tap();
+      await expect(filter).toHaveValue('SESSION-7');
+    } else await rows.first().press('Enter');
+    await expect(rows.first()).toHaveAttribute('aria-current', 'true');
+    await expect(page.locator('.toolbar-context')).toHaveText('Phone conversation 7');
+  });
+}
+
 for (const viewport of [{ width: 390, height: 640 }, { width: 320, height: 480 }, { width: 640, height: 320 }]) {
   test(`whole bar opens a scrollable drawer and outside tap closes it at ${viewport.width}x${viewport.height}`, async ({ page }) => {
     await setup(page, viewport);

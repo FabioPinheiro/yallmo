@@ -66,19 +66,39 @@ private[webharness] object UsageFooter {
     )
   }
 
-  def apply(messages: Signal[List[MessageSnapshot]], freshness: Signal[String]): HtmlElement = {
+  def apply(
+      messages: Signal[List[MessageSnapshot]],
+      freshness: Signal[String],
+      hideUsage: Signal[Boolean],
+      progress: Signal[Option[HtmlElement]]
+  ): HtmlElement = {
     // Body hydration/draft edits must not recalculate usage; only IDs and inference metadata matter.
     val data = messages.map(_.flatMap(message => message.inference.map(message.id -> _))).distinct.map(presentRecords)
     footerTag(
       cls := "usage-footer",
-      aria.label := "Recorded transcript usage",
+      cls("usage-footer-progress-only") <-- hideUsage,
+      hidden <-- hideUsage.combineWith(progress).map((hide, turn) => hide && turn.isEmpty),
+      aria.label := "Conversation progress and recorded usage",
       div(
         cls := "usage-footer-line",
-        children <-- data.map(_.fields.map(field => span(cls := "usage-metric", s"${field.label} ${field.compact}"))),
-        span(cls := "usage-model", child.text <-- data.map(_.model.fold("")(value => s"Last model: $value")))
+        children <-- data.map(
+          _.fields.map(field =>
+            span(
+              cls := "usage-metric",
+              hidden <-- hideUsage,
+              s"${field.label} ${field.compact}"
+            )
+          )
+        ),
+        span(
+          cls := "usage-model",
+          hidden <-- hideUsage,
+          child.text <-- data.map(_.model.fold("")(value => s"Last model: $value"))
+        ),
+        child.maybe <-- progress
       ),
       detailsTag(
-        hidden <-- UiSettings.DEBUG.signal.map(!_),
+        hidden <-- hideUsage.combineWith(UiSettings.DEBUG.signal).map((hide, debug) => hide || !debug),
         summaryTag(
           child.text <-- data.combineWith(freshness).map { (value, status) =>
             val conflicts = if value.conflicts > 0 then s" · ${value.conflicts} conflicting records" else ""

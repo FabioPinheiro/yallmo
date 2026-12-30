@@ -22,7 +22,7 @@ import scala.scalajs.js
   * | New conversation       |   Saved message/tool cards         |----------------------------------|
   * |                        |   Server-observed pending messages | Controls & settings              |
   * | Conversations  Reload  |                                    | Agent picker                     |
-  * | Show archived          |                                    | Read aloud / Auto-read / Stop    |
+  * | Filter by title or ID  |                                    | Read aloud / Auto-read / Stop    |
   * | Scrollable session list|------------------------------------| Live dictation / language        |
   * |                        |                                    | Preview / Compact view           |
   * |                        | Editable message composer          | Status / Reconnect               |
@@ -59,6 +59,31 @@ private[webharness] object ChatView {
   ): HtmlElement = {
     val state = model.state.signal
     val includeArchived = Var(false)
+    val query = Var("")
+    val visible = state
+      .map(_.sessions)
+      .distinct
+      .combineWith(includeArchived.signal, query.signal)
+      .map(SessionPresentation.visible)
+      .distinct
+    val noMatches = visible.combineWith(query.signal).map((sessions, q) => q.trim.nonEmpty && sessions.isEmpty).distinct
+    val filter = input(
+      typ := "search",
+      idAttr := "conversation-filter",
+      placeholder := "Filter by title or ID",
+      aria.controls := "conversation-results",
+      autoComplete := "off",
+      new HtmlAttr("autocorrect", StringAsIsCodec) := "off",
+      new HtmlAttr("autocapitalize", StringAsIsCodec) := "none",
+      spellCheck := false,
+      value <-- query.signal,
+      onInput.mapToValue --> query.writer
+    )
+    val pending = state.map(_.pending).distinct
+    def running(turn: Option[ChatPendingTurn]) = turn match {
+      case Some(value) => span(cls := "session-running", if value.recovering then " · Recovering" else " · Running")
+      case None        => emptyNode
+    }
     def draftIndicator(id: String): HtmlElement =
       span(
         cls := "muted",
@@ -72,6 +97,16 @@ private[webharness] object ChatView {
         typ := "button",
         "New conversation",
         draftIndicator(""),
+        child <-- state
+          .map { s =>
+            // A first turn already has a stable key but may not yet have a published sidebar row.
+            s.pending.filter(turn =>
+              s.conversations.get(turn.conversation).exists(_.newSubmitted) &&
+                !s.sessions.exists(_.id.value == turn.conversation)
+            )
+          }
+          .distinct
+          .map(running),
         idAttr := "new-conversation",
         disabled <-- state.map(s => !s.enabled || s.pending.nonEmpty || s.voiceBusy),
         onClick --> (_ => { model.resume(""); openChat() })
@@ -87,43 +122,61 @@ private[webharness] object ChatView {
         hidden <-- state.map(_.listError.isEmpty),
         child.text <-- state.map(_.listError)
       ),
+      div(
+        cls := "conversation-filter",
+        role := "search",
+        aria.label := "Conversations",
+        label(cls := "sr-only", forId := "conversation-filter", "Filter conversations by title or ID"),
+        filter,
+        button(
+          typ := "button",
+          aria.label := "Clear conversation filter",
+          title := "Clear conversation filter",
+          span(aria.hidden := true, "×"),
+          hidden <-- query.signal.map(_.isEmpty),
+          onClick --> (_ => { query.set(""); filter.ref.focus() })
+        )
+      ),
       label(
         cls := "conversation-archive-filter",
         input(typ := "checkbox", checked <-- includeArchived.signal, onChange.mapToChecked --> includeArchived.writer),
         " Show archived"
       ),
+      p(
+        cls := "muted conversation-filter-status",
+        cls("sr-only") <-- noMatches.map(!_),
+        role := "status",
+        child.text <-- noMatches.map(if _ then "No matching conversations." else "")
+      ),
       ul(
+        idAttr := "conversation-results",
         cls := "session-list conversation-list",
-        children <-- state
-          .map(_.sessions)
-          .distinct
-          .combineWith(includeArchived.signal)
-          .map((sessions, include) => SessionPresentation.visible(sessions, include))
-          .split(_.id.value) { (id, _, summary) =>
-            li(
-              button(
-                typ := "button",
-                cls <-- selectedSession
-                  .map(selected => if selected.contains(id) then "session selected" else "session"),
+        children <-- visible.split(_.id.value) { (id, _, summary) =>
+          li(
+            button(
+              typ := "button",
+              cls <-- selectedSession
+                .map(selected => if selected.contains(id) then "session selected" else "session"),
 
-                aria.current <-- selectedSession.map(selected => if selected.contains(id) then "true" else "false"),
-                title := id,
-                span(
-                  cls := "session-name",
-                  child.text <-- summary.map(s => SessionPresentation.displayName(id, s.info))
+              aria.current <-- selectedSession.map(selected => if selected.contains(id) then "true" else "false"),
+              title := id,
+              span(
+                cls := "session-name",
+                child.text <-- summary.map(s => SessionPresentation.displayName(id, s.info))
+              ),
+              span(
+                cls := "muted",
+                child.text <-- summary.map(s =>
+                  s"${s.messageCount} messages" + (if s.meta.flatMap(_.archivedAt).nonEmpty then " · Archived"
+                                                   else "")
                 ),
-                span(
-                  cls := "muted",
-                  child.text <-- summary.map(s =>
-                    s"${s.messageCount} messages" + (if s.meta.flatMap(_.archivedAt).nonEmpty then " · Archived"
-                                                     else "")
-                  ),
-                  draftIndicator(id)
-                ),
-                onClick --> (_ => selectSession(id))
-              )
+                draftIndicator(id),
+                child <-- pending.map(_.filter(_.conversation == id)).distinct.map(running)
+              ),
+              onClick --> (_ => selectSession(id))
             )
-          }
+          )
+        }
       )
     )
   }
@@ -210,15 +263,15 @@ private[webharness] object ChatView {
     )
   }
 
-  private[webharness] def shouldSend(
-      key: String,
-      shift: Boolean,
-      ctrl: Boolean,
-      meta: Boolean,
-      alt: Boolean,
-      composing: Boolean
-  ): Boolean =
-    KeyboardControls.shouldSubmit(KeyInput(key, shift, ctrl, meta, alt, composing))
+  def shouldSend(input: KeyInput, mobile: Boolean): Boolean = !mobile && KeyboardControls.shouldSubmit(input)
+
+  /** Leave Enter to the native textarea on phones, including when composing with an IME. */
+  def sendOnEnter(send: () => Unit): Modifier[HtmlElement] = onKeyDown --> { event =>
+    if shouldSend(WebKeyboard.input(event), ChatComposer.media.matches) then {
+      event.preventDefault()
+      if !event.repeat then send()
+    }
+  }
 
   /** Debug-only batch dictation; the mounted Chat view captures the draft cursor when starting. */
   def voiceControls(model: ChatModel, voice: VoiceModel, start: () => Unit): HtmlElement = {
@@ -382,7 +435,17 @@ private[webharness] object ChatView {
       element.scrollTop = element.scrollHeight
       followTarget = Some(element.scrollTop)
     }
-    // Presentation only: never add this placeholder to saved history or usage calculations.
+    val progress = state
+      .map(_.currentPending)
+      .distinct
+      .map(_.map { turn =>
+        span(
+          cls := "usage-progress",
+          span(role := "status", if turn.recovering then "Recovering turn" else TurnProgress.working(turn.agent)),
+          TurnProgress.timer(turn.startedAtNanos)
+        )
+      })
+    // Keep recovery and failure guidance in the transcript, not the live timer.
     val status = state.map { s =>
       val recovering = s.currentPending.exists(_.recovering)
       val waiting =
@@ -390,8 +453,7 @@ private[webharness] object ChatView {
           Option
             .when(s.current.notice.nonEmpty)(s.current.notice)
             .getOrElse("Recovering the original turn; no prompt will be resent…")
-        else if s.currentPending.nonEmpty then "Waiting for the terminal result…"
-        else if s.pending.nonEmpty then "Waiting for another conversation…"
+        else if s.currentPending.isEmpty && s.pending.nonEmpty then "Waiting for another conversation…"
         else ""
       (waiting, if recovering then "" else s.current.notice)
     }.distinct
@@ -451,18 +513,16 @@ private[webharness] object ChatView {
         )
       )
     val inputRow = form()
-    val mobile = new MobileComposer(inputRow.ref, editor.ref)
+    val composer = new ChatComposer(inputRow.ref, editor.ref)
     val chat = sectionTag()
     // Growing the editor shrinks the log without a new message or scroll event.
     val resize = new dom.ResizeObserver((_, _) => {
-      if mobile.active then {
-        if follow.now() then scrollToLatest() else updateFollow()
-      }
+      if follow.now() then scrollToLatest() else updateFollow()
     })
     chat.amend(
       cls := "conversation-layout chat-main",
       MobileViewport.watch(chat, List(chat))(_ => ()),
-      state.map(_.currentPending.nonEmpty).distinct.changes.filter(identity) --> (_ => mobile.reset()),
+      state.map(_.currentPending.nonEmpty).distinct.changes.filter(identity) --> (_ => composer.reset()),
       liveStarts --> (_ => liveVoice.start(target())),
       dictationStarts --> (_ => voice.start(target())),
       onMountCallback { _ =>
@@ -479,7 +539,7 @@ private[webharness] object ChatView {
         liveVoice.cancel()
       },
       state.map(_.active).distinct.changes --> (_ => {
-        mobile.reset(); speech.reset(); voice.cancel(false); liveVoice.cancel()
+        composer.reset(); speech.reset(); voice.cancel(false); liveVoice.cancel()
       }),
       model.completedReplies.events --> { reply =>
         if model.state.now().active == reply.conversation && model.state.now().enabled &&
@@ -547,16 +607,16 @@ private[webharness] object ChatView {
             case (waiting, notice) =>
               div(
                 cls := "message message-fake",
-                role := "status",
-                waiting,
-                Option.when(notice.nonEmpty)(p(cls := "chat-notice", notice))
+                Option.when(waiting.nonEmpty)(span(role := "status", waiting)),
+                Option.when(notice.nonEmpty)(p(cls := "chat-notice", role := "status", notice))
               )
           }
         )
       ),
       div(
-        cls := "chat-jump",
+        cls := "composer-edge",
         button(
+          cls := "chat-jump",
           typ := "button",
           hidden <-- follow.signal.distinct,
           span(aria.hidden := true, "↓ "),
@@ -566,7 +626,8 @@ private[webharness] object ChatView {
             follow.set(true)
             scrollToLatest()
           }
-        )
+        ),
+        composer.grip
       ),
       child <-- requested.signal.map {
         case None               => emptyNode
@@ -576,17 +637,17 @@ private[webharness] object ChatView {
       },
       div(
         cls := "composer",
-        mobile.controls,
+        cls("composer-expanded") <-- composer.isExpanded,
         inputRow.amend(
           cls := "composer-input",
           onSubmit.preventDefault --> (_ => model.send()),
           label(cls := "sr-only", forId := "chat-composer", "Message"),
           editor.amend(
             idAttr := "chat-composer",
-            rows <-- mobile.initialRows,
+            rows <-- composer.initialRows,
             value <-- current.map(_.draft),
-            placeholder <-- mobile.hint,
-            mobile.autoFit(current.map(_.draft).distinct),
+            placeholder <-- composer.hint,
+            composer.autoFit(current.map(_.draft).distinct),
             onInput --> { event =>
               val element = event.target.asInstanceOf[dom.HTMLTextAreaElement]
               model.draft(element.value)
@@ -596,20 +657,7 @@ private[webharness] object ChatView {
             onBlur --> (event => remember(event.target.asInstanceOf[dom.HTMLTextAreaElement])),
             onKeyUp --> (event => remember(event.target.asInstanceOf[dom.HTMLTextAreaElement])),
             onClick --> (event => remember(event.target.asInstanceOf[dom.HTMLTextAreaElement])),
-            onKeyDown --> { event =>
-              if shouldSend(
-                  event.key,
-                  event.shiftKey,
-                  event.ctrlKey,
-                  event.metaKey,
-                  event.altKey,
-                  event.isComposing || event.keyCode == 229
-                )
-              then {
-                event.preventDefault()
-                model.send()
-              }
-            }
+            sendOnEnter(() => model.send())
           ),
           button(
             typ := "submit",
@@ -634,8 +682,10 @@ private[webharness] object ChatView {
               else if c.reloadRequired || c.reviewRequired || !c.feedReady then " · not live"
               else ""
             )
-            .distinct
-        ).amend(idAttr := "chat-usage", hidden <-- mobile.hideUsage)
+            .distinct,
+          composer.hideUsage,
+          progress
+        ).amend(idAttr := "chat-usage")
       )
     )
   }

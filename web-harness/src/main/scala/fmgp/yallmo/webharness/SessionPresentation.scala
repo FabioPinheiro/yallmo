@@ -8,8 +8,14 @@ private[webharness] object SessionPresentation {
     info.flatMap(_.title).map(_.trim).filter(_.nonEmpty).getOrElse(id)
 
   /** Sidebar-only filtering; retain the complete inventory for graph navigation and unarchiving. */
-  def visible(sessions: List[SessionSummary], includeArchived: Boolean): List[SessionSummary] =
-    sessions.filter(s => includeArchived || s.meta.flatMap(_.archivedAt).isEmpty)
+  def visible(sessions: List[SessionSummary], includeArchived: Boolean, query: String = ""): List[SessionSummary] = {
+    val needle = query.trim.toLowerCase
+    sessions.filter { session =>
+      (includeArchived || session.meta.flatMap(_.archivedAt).isEmpty) &&
+      (needle.isEmpty || session.id.value.toLowerCase.contains(needle) ||
+        displayName(session.id.value, session.info).toLowerCase.contains(needle))
+    }
+  }
 
   /** Most recently updated first, then creation date; unknown dates last, with IDs breaking ties consistently. */
   def sorted(sessions: List[SessionSummary]): List[SessionSummary] =

@@ -59,7 +59,8 @@ The global command shortcut and native navigation/activation controls also work 
 | `Tab` / `Shift+Tab` | Next / previous control | Native navigation works throughout the website. |
 | `Enter` / `Space` on a button | Activate that control | While recording, Space stops dictation rather than activating another button. |
 
-**While composing a message:** plain `Enter` sends, `Shift+Enter` inserts a newline. IME composition and
+**While composing a message:** on desktop, plain `Enter` sends and `Shift+Enter` inserts a newline. At up to 700 px
+wide, `Enter` inserts a newline in Chat and Graph replies; use **Send** or **Send reply** to submit. IME composition and
 Ctrl/Cmd/Alt-modified Enter do not send. Capability, selected-agent, history and pending-work checks still apply.
 
 The command menu also offers **Rename conversation**, **Reload conversations**, **Reconnect**, **Stop reading aloud** and **Focus page

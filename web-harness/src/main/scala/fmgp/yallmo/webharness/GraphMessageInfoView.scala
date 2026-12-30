@@ -5,7 +5,7 @@ import com.raquo.laminar.codecs.StringAsIsCodec
 import com.raquo.laminar.keys.HtmlAttr
 import fmgp.yallmo.model.{AgentId, MessageId}
 import fmgp.yallmo.orchestration.SessionId
-import fmgp.yallmo.server.protocol.YallmoProtocol.MessageSnapshot
+import fmgp.yallmo.server.protocol.YallmoProtocol.{MessageSnapshot, TurnGenerate}
 
 private[webharness] object GraphMessageInfoView {
 
@@ -157,16 +157,29 @@ private[webharness] object GraphMessageInfoView {
       child <-- selected
         .combineWith(chat.state.signal)
         .map { (choice, state) =>
-          state.pending
-            .filter(_.graphDestination.nonEmpty)
-            .map { pending =>
-              if pending.recovering then "Checking the original turn’s status; no request will be replayed."
-              else s"Generating from session ${pending.conversation}…"
+          val pending = state.pending.filter(turn =>
+            turn.graphDestination.nonEmpty && (turn.request match {
+              case request: TurnGenerate.Params =>
+                choice.forall(_.source == request.source) && (request.mode match {
+                  case TurnGenerate.Mode.Continue             => request.expectedHead == message.id
+                  case TurnGenerate.Mode.Regenerate(answerId) => answerId == message.id
+                })
+              case _ => false
+            })
+          )
+          val notice = pending
+            .map { turn =>
+              if turn.recovering then "Checking the original turn’s status; no request will be replayed."
+              else s"${TurnProgress.working(turn.agent)} from session ${turn.conversation}"
             }
             .orElse(choice.flatMap(a => state.conversations.get(a.source.value)).filter(_.reviewRequired).map(_.notice))
+          (notice, pending.map(_.startedAtNanos))
         }
         .distinct
-        .map(_.fold[HtmlElement](span())(notice => p(role := "status", notice))),
+        .map {
+          case (Some(notice), started) => p(span(role := "status", notice), TurnProgress.optionalTimer(started))
+          case (None, _)               => emptyNode
+        },
       child <-- messages.map { inventory =>
         val descendants = children(message.id, inventory)
         if descendants.isEmpty then emptyNode

@@ -18,20 +18,7 @@ private[webharness] object GraphBranchView {
         rows := 3,
         value <-- model.state.signal.map(_.draft),
         onInput.mapToValue --> model.draft,
-        onKeyDown --> { event =>
-          if !event.repeat && ChatView.shouldSend(
-              event.key,
-              event.shiftKey,
-              event.ctrlKey,
-              event.metaKey,
-              event.altKey,
-              event.isComposing || event.keyCode == 229
-            )
-          then {
-            event.preventDefault()
-            model.send()
-          }
-        }
+        ChatView.sendOnEnter(() => model.send())
       ),
       div(
         cls := "composer-actions",
@@ -48,9 +35,17 @@ private[webharness] object GraphBranchView {
       ),
       p(
         cls := "muted",
-        role := "status",
         hidden <-- model.state.signal.map(s => s.pending.isEmpty && s.notice.isEmpty),
-        child.text <-- model.state.signal.map(s => if s.pending.nonEmpty then "Generating…" else s.notice)
+        span(
+          role := "status",
+          child.text <-- model.state.signal
+            .map(s => s.pending.fold(s.notice)(turn => TurnProgress.working(turn.agent)))
+            .distinct
+        ),
+        child <-- model.state.signal
+          .map(s => s.pending.filter(turn => s.parent.contains(turn.parent)).map(_.startedAtNanos))
+          .distinct
+          .map(TurnProgress.optionalTimer)
       ),
       button(
         typ := "button",

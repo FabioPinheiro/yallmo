@@ -33,54 +33,124 @@ test('mobile composer grows to six lines, keeps warnings visible and remembers t
   await editor.clear();
   expect(await height()).toBe(compact);
   await usage.tap();
+  await expect(editor).toBeFocused();
+  expect(await height()).toBe(compact);
   await expect(usage).toHaveAttribute('aria-expanded', 'true');
   await expect(footer).toBeVisible();
   await page.evaluate(() => { location.hash = '#/scalamode'; });
   await expect(editor).toHaveCount(0);
   await page.evaluate(() => { location.hash = '#/chat'; });
   await expect(footer).toBeVisible();
-  await usage.tap();
+  await usage.press('Enter');
   await expect(footer).toBeHidden();
+  expect(await height()).toBe(compact);
   await page.setViewportSize({ width: 1200, height: 800 });
   await expect(footer).toBeVisible();
   await expect(editor).toHaveAttribute('placeholder', /Enter to send/);
-  await expect(editor).toHaveCSS('resize', 'vertical');
-  await expect(page.locator('.composer-tools')).toBeHidden();
+  await expect(page.locator('.composer-grip')).toBeVisible();
+  await expect(usage).toBeHidden();
 });
 
-test('drag upwards or tap to resize the mobile composer above the keyboard', async ({ page }) => {
+test('the mobile grip shares the composer edge without reserving a toolbar row', async ({ page }) => {
+  await setup(page, { width: 320, live: false });
+  const editor = await page.locator('#chat-composer').boundingBox();
+  const grip = page.locator('.composer-grip');
+  const gripBox = await grip.boundingBox();
+  const row = await page.locator('.composer-input').boundingBox();
+  const composer = await page.locator('.composer').boundingBox();
+  const send = await page.getByRole('button', { name: 'Send', exact: true }).boundingBox();
+  expect(composer.height - row.height).toBeLessThanOrEqual(20);
+  expect(gripBox.height).toBeGreaterThanOrEqual(24);
+  expect(gripBox.y).toBeLessThan(composer.y);
+  expect(gripBox.y + gripBox.height).toBeLessThan(editor.y + 10);
+  expect(await grip.evaluate(el => getComputedStyle(el, '::before').height)).toBe('3px');
+  expect(editor.width).toBeGreaterThan(225);
+  expect(send.x - (editor.x + editor.width)).toBeLessThan(8);
+  await expect(page.locator('.composer-input button')).toHaveCount(1);
+  expect(send.x + send.width).toBeLessThan(320);
+});
+
+test('desktop drafts grow and the edge grip resizes past the old 200px cap', async ({ page }) => {
+  await setup(page, { width: 1200, height: 900, live: false });
+  await selectAgent(page, 'assistant');
+  const editor = page.locator('#chat-composer');
+  const grip = page.locator('.composer-grip');
+  const height = async () => (await editor.boundingBox()).height;
+  const compact = await height();
+  await editor.fill(Array(10).fill('line').join('\n'));
+  const ten = await height();
+  expect(ten).toBeGreaterThan(compact + 100);
+  await editor.fill(Array(50).fill('line').join('\n'));
+  expect(await height()).toBeCloseTo(ten, 0);
+  expect(await editor.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  await editor.fill('keep this draft');
+  const { x, y, width, height: targetHeight } = await grip.boundingBox();
+  await page.mouse.move(x + width / 2, y + targetHeight / 2);
+  await page.mouse.down();
+  await page.mouse.move(x + width / 2, y + targetHeight / 2 - 190, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(height).toBeCloseTo(compact + 190, 0);
+  expect(await height()).toBeGreaterThan(200);
+  await expect(editor).toBeFocused();
+  await grip.press('ArrowDown');
+  await expect.poll(height).toBeCloseTo(compact + 166, 0);
+  await expect(editor).toHaveValue('keep this draft');
+  await grip.click();
+  await grip.click();
+  await expect.poll(height).toBeGreaterThan(540); // More than 60% of the 900px viewport.
+  await page.setViewportSize({ width: 390, height: 800 });
+  await expect(editor).toHaveAttribute('placeholder', 'Write a message…');
+  await expect.poll(height).toBe(48);
+  await expect(editor).toHaveValue('keep this draft');
+});
+
+test('swiping the mobile grip resizes the editor and reveals or hides usage', async ({ page }) => {
   await setup(page, { live: false });
   await selectAgent(page, 'assistant');
   const editor = page.locator('#chat-composer');
   const grip = page.locator('.composer-grip');
+  const footer = page.locator('.usage-footer');
+  const client = await page.context().newCDPSession(page);
+  async function swipe(target, dx, dy) {
+    const { x, y, width, height } = await target.boundingBox();
+    const point = { x: x + width / 2, y: y + height / 2 };
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+    await client.send('Input.dispatchTouchEvent', {
+      type: 'touchMove', touchPoints: [{ x: point.x + dx, y: point.y + dy }],
+    });
+    await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  }
   await editor.fill('keep this draft');
   const initial = await editor.boundingBox();
-  const { x, y, width, height } = await grip.boundingBox();
-  const client = await page.context().newCDPSession(page);
-  const touch = (type, dy) => client.send('Input.dispatchTouchEvent', {
-    type, touchPoints: type === 'touchEnd' ? [] : [{ x: x + width / 2, y: y + height / 2 + dy }],
-  });
-  await touch('touchStart', 0);
-  await touch('touchMove', -90);
-  await touch('touchEnd');
+  await expect(footer).toBeHidden();
+  await swipe(grip, 80, 5);
+  await expect(footer).toBeHidden();
+  expect((await editor.boundingBox()).height).toBe(initial.height);
+  await swipe(grip, 0, -90);
+  await expect(footer).toBeVisible();
+  await expect(grip).toHaveAttribute('aria-expanded', 'true');
   await expect.poll(async () => (await editor.boundingBox()).height).toBeCloseTo(initial.height + 90, 0);
   const resized = await editor.boundingBox();
-  expect(resized.y + resized.height).toBeCloseTo(initial.y + initial.height, 0);
   await expect(editor).toBeFocused();
   await editor.fill('next draft');
   expect((await editor.boundingBox()).height).toBe(resized.height);
-  await grip.tap();
+  await swipe(grip, 0, 100);
+  await expect(footer).toBeHidden();
+  await expect(grip).toHaveAttribute('aria-expanded', 'false');
   await expect(editor).toBeFocused();
   await expect.poll(async () => (await editor.boundingBox()).height).toBe(initial.height);
-  await grip.tap();
+  await swipe(grip, 0, -300);
+  await expect(footer).toBeVisible();
   await expect.poll(async () => (await editor.boundingBox()).height).toBeGreaterThan(resized.height);
   await keyboard(page);
   const panel = await page.locator('.composer').boundingBox();
-  expect(panel.height).toBeLessThanOrEqual(180);
+  expect(panel.height).toBeGreaterThan(180); // Explicit expansion is no longer capped at 60%.
+  expect(panel.height).toBeLessThanOrEqual(300 - 48);
   expect(panel.y + panel.height).toBeCloseTo(550, 0);
   const send = await page.locator('.composer-send').boundingBox();
   const input = await editor.boundingBox();
   expect(input.y + input.height).toBeCloseTo(send.y + send.height, 0);
+  expect(send.y + send.height).toBeLessThanOrEqual(550);
   await grip.press('ArrowDown');
   expect((await editor.boundingBox()).height).toBeLessThan(input.height);
   await expect(editor).toHaveValue('next draft');

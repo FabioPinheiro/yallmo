@@ -30,6 +30,47 @@ private[webharness] object UsageFooter {
     }
   }
 
+  // Exact model IDs from docker/yallmo-sandbox/kit-pi/templates/models.json. Inference headers don't carry limits.
+  private val contextWindows: Map[String, BigInt] = Map(
+    "gpt-6.3-astra" -> 272000,
+    "gpt-6.1-sol" -> 500000,
+    "gpt-6.2-sol" -> 1050000,
+    "gpt-6-luna" -> 1050000
+  )
+
+  private def percentage(used: BigInt, total: BigInt): String = {
+    val tenths = (used * 1000 + total / 2) / total
+    s"${tenths / 10}.${tenths % 10}%"
+  }
+
+  private def cacheHit(label: String, totals: UsageTotals): Field = totals.hitRatio match {
+    case None        => Field(label, "N/A", "Unknown: no paired cache reads and positive input")
+    case Some(ratio) =>
+      val percent = percentage(ratio.cacheRead, ratio.input)
+      val partial = if ratio.partial then " (partial)" else ""
+      val coverage = s"${ratio.coveredRequests}/${ratio.eligibleRequests} recorded requests"
+      Field(label, percent + partial, s"$percent (${ratio.cacheRead}/${ratio.input} input tokens); $coverage")
+  }
+
+  private def context(last: UsageTotals, window: Option[BigInt]): Field = {
+    // Like Pi, prefer the provider total; normalized input already includes cache reads and writes.
+    val reported = last.metric(UsageMetric.ReportedTotal)
+    val calculated = last.metric(UsageMetric.CalculatedTotal)
+    val (total, source) =
+      if reported.knownSum > 0 || calculated.reportedRequests == 0 then (reported, "reported total")
+      else (calculated, "input + output")
+    val tokens = Option.when(total.reportedRequests > 0)(total.knownSum)
+    val compact = window match {
+      case Some(size) =>
+        val percent = tokens.fold("?")(percentage(_, size))
+        s"$percent/${size / 1000}k"
+      case None => tokens.fold("N/A")(used => s"${compactCount(used)} tokens")
+    }
+    val used = tokens.fold("Unknown usage")(n => s"$n tokens ($source)")
+    val limit = window.fold("unknown window")(n => s"$n token window")
+    Field("Context", compact, s"$used; $limit")
+  }
+
   /** Last means the final inference-bearing message in caller-supplied transcript order, not latest dispatch time. An
     * unmeasured last inference deliberately clears a previous hit percentage.
     */
@@ -47,19 +88,14 @@ private[webharness] object UsageFooter {
     val writes = Option.when(totals.metric(UsageMetric.CacheWrite).reportedRequests > 0)(
       metric(totals, UsageMetric.CacheWrite, "W Writes")
     )
-    val hit = last
-      .flatMap(value => UsageSummary.measure(value.usage).hitRatio)
-      .fold(
-        Field("Last CH", "N/A", "Unknown: the last recorded inference has no usable input/cache pair")
-      ) { ratio =>
-        // Presentation rounding only. The model supplies exact, validated ratio operands.
-        val tenths = (ratio.cacheRead * 1000 + ratio.input / 2) / ratio.input
-        val percent = s"${tenths / 10}.${tenths % 10}%"
-        Field("Last CH", percent, s"$percent (${ratio.cacheRead}/${ratio.input} input tokens)")
-      }
+    val lastUsage = UsageSummary.measure(last.flatMap(_.usage))
     Presentation(
       List(input, metric(totals, UsageMetric.Output, "↓ Output"), metric(totals, UsageMetric.CacheRead, "R Read")) ++
-        writes.toList :+ hit,
+        writes.toList ++ List(
+          cacheHit("Last CH", lastUsage),
+          cacheHit("Avg CH", totals),
+          context(lastUsage, last.flatMap(value => contextWindows.get(value.model)))
+        ),
       totals.recordedRequests,
       totals.conflictingRequests,
       last.map(_.model)
@@ -109,7 +145,10 @@ private[webharness] object UsageFooter {
           "Loaded transcript plus server-pending messages, including inherited history. Not session-lifetime spending or a complete bill."
         ),
         p(
-          "Last CH is the cache-hit percentage of the last recorded inference in transcript order, not dispatch order. Missing counters are unknown, not zero."
+          "Last CH is the cache-hit percentage of the last recorded inference in transcript order. Avg CH divides total cache reads by total input across requests reporting both counters."
+        ),
+        p(
+          "Context shows the last inference’s token count relative to its model’s window, not cumulative usage. Later messages are not estimated. Missing counters are unknown, not zero."
         ),
         p(
           "When uncached input includes writes, W is a reported subset, not extra input to add. Partial values sum only requests that reported the required counters."

@@ -83,6 +83,8 @@ test('compact footer stays visible while DEBUG gates the detailed legend without
   await expect(metric(footer, '↓ Output')).toHaveText('↓ Output 500');
   await expect(metric(footer, 'R Read')).toHaveText('R Read 12.3k');
   await expect(metric(footer, 'Last CH')).toHaveText('Last CH 50.0%');
+  await expect(metric(footer, 'Avg CH')).toHaveText('Avg CH 50.0%');
+  await expect(metric(footer, 'Context')).toHaveText('Context 25.1k tokens');
   await expect(footer).toContainText('Last model: fixture-model');
   await expect(page.locator('.message-debug-inference')).toHaveCount(0);
   expect(requests.filter(request => request.method === 'messages.read' && request.params.id === owner.id)).toHaveLength(0);
@@ -109,6 +111,20 @@ test('compact footer stays visible while DEBUG gates the detailed legend without
   expect(requests.every(request => ['initialize', 'events.subscribe', 'events.unsubscribe', 'sessions.list', 'messages.read'].includes(request.method))).toBe(true);
 });
 
+test('context follows the last model while Avg CH weights input across turns', async ({ page }) => {
+  const { footer, publish } = await setup(page, 'gpt-6.1-sol');
+  await expect(metric(footer, 'Context')).toHaveText('Context 5.0%/500k');
+  publish({ ...root, id: id('d'), parentId: sibling.id, role: 'assistant', timestamp: '2026-01-01T00:00:01Z',
+    inference: { ...inference, turnId: 'astra', model: 'gpt-6.3-astra',
+      usage: { inputTokens: 15000, cachedInputTokens: 0, outputTokens: 776 } } });
+  await expect(metric(footer, 'Context')).toHaveText('Context 5.8%/272k');
+  await expect(metric(footer, 'Last CH')).toHaveText('Last CH 0.0%');
+  await expect(metric(footer, 'Avg CH')).toHaveText('Avg CH 31.0%');
+  await page.locator('.debug-toggle').click();
+  await footer.locator('summary').click();
+  await expect(footer.locator('dl')).toContainText('15776 tokens (input + output); 272000 token window');
+});
+
 test('pending, confirmation and replay do not double count; unreported latest usage clears CH', async ({ page }) => {
   const { footer, publish } = await setup(page);
   const unknown = { ...root, id: id('d'), parentId: sibling.id, role: 'reasoning',
@@ -116,6 +132,8 @@ test('pending, confirmation and replay do not double count; unreported latest us
   publish(unknown);
   await expect(footer).toContainText('2 recorded requests');
   await expect(metric(footer, 'Last CH')).toHaveText('Last CH N/A');
+  await expect(metric(footer, 'Avg CH')).toHaveText('Avg CH 50.0% (partial)');
+  await expect(metric(footer, 'Context')).toHaveText('Context N/A');
   await expect(metric(footer, '↓ Output')).toHaveText('↓ Output 500 (partial)');
   publish(unknown, true);
   await expect(page.locator('.chat-main .message')).toHaveCount(4);
@@ -130,6 +148,8 @@ test('pending, confirmation and replay do not double count; unreported latest us
   await page.locator('.conversation-list button').filter({ hasText: 'Empty' }).click();
   await expect(footer).toContainText('0 recorded requests');
   await expect(metric(footer, 'Last CH')).toHaveText('Last CH N/A');
+  await expect(metric(footer, 'Avg CH')).toHaveText('Avg CH N/A');
+  await expect(metric(footer, 'Context')).toHaveText('Context N/A');
   await expect(metric(footer, '↓ Output')).toHaveText('↓ Output N/A');
   await expect(footer.locator('.usage-model')).toBeEmpty();
   await page.locator('.conversation-list button').filter({ hasText: 'Main' }).click();

@@ -17,7 +17,40 @@ final class UsageFooterSuite extends FunSuite {
     assertEquals(field(value, "R Read").compact, "12.3k")
     assertEquals(field(value, "W Writes").compact, "100")
     assertEquals(field(value, "Last CH").compact, "50.0%")
+    assertEquals(field(value, "Avg CH").compact, "50.0%")
+    assertEquals(field(value, "Context").compact, "25.1k tokens")
     assertEquals(value.model, Some(MessageUsageFixtures.inference.model))
+  }
+  test("average weights paired input tokens, not request percentages or replayed turns") {
+    val next = owner.copy(inference =
+      owner.inference.map(
+        _.copy(
+          turnId = TurnId.fresh,
+          usage = Some(ModelUsage(inputTokens = Some(8192), cachedInputTokens = Some(0)))
+        )
+      )
+    )
+    val value = UsageFooter.present(List(owner, owner, next))
+    assertEquals(field(value, "Last CH").compact, "0.0%")
+    assertEquals(field(value, "Avg CH").compact, "37.5%")
+    assert(field(value, "Avg CH").exact.contains("12288/32768 input tokens"))
+  }
+  test("context uses only the last model and response, preferring reported total to inclusive input plus output") {
+    def context(model: String, usage: Option[ModelUsage]) = {
+      val next =
+        owner.copy(inference = owner.inference.map(_.copy(turnId = TurnId.fresh, model = model, usage = usage)))
+      field(UsageFooter.present(List(owner, next, MessageUsageFixtures.headers(2))), "Context")
+    }
+    val usage = ModelUsage(Some(15000), Some(14000), Some(776), Some(200))
+    val astra = context("gpt-6.3-astra", Some(usage))
+    assertEquals(astra.compact, "5.8%/272k")
+    assertEquals(astra.exact, "15776 tokens (input + output); 272000 token window")
+    val sol = context("gpt-6.1-sol", Some(usage.copy(reportedTotalTokens = Some(25000))))
+    assertEquals(sol.compact, "5.0%/500k")
+    assert(sol.exact.contains("25000 tokens (reported total)"))
+    assertEquals(context("gpt-6.2-sol", None).compact, "?/1050k")
+    assertEquals(context("gpt-6-luna", Some(ModelUsage(inputTokens = Some(12)))).compact, "?/1050k")
+    assertEquals(context("unknown", None).compact, "N/A")
   }
   test("unreported writes use inclusive uncached wording, not invented ordinary input or writes") {
     val metadata = owner.inference.get
@@ -35,6 +68,8 @@ final class UsageFooterSuite extends FunSuite {
     val partial = UsageFooter.present(MessageUsageFixtures.headers)
     assertEquals(partial.requests, BigInt(3))
     assertEquals(field(partial, "Last CH").compact, "N/A")
+    assertEquals(field(partial, "Avg CH").compact, "50.0% (partial)")
+    assert(field(partial, "Avg CH").exact.contains("1/3 recorded requests"))
     assertEquals(field(partial, "R Read").compact, "12.3k (partial)")
     assert(field(partial, "R Read").exact.contains("2/3 recorded requests"))
   }
@@ -53,6 +88,8 @@ final class UsageFooterSuite extends FunSuite {
     )
     assertEquals(field(value(100), "Last CH").compact, "0.0%")
     assertEquals(field(value(0), "Last CH").compact, "N/A")
+    assertEquals(field(value(100), "Avg CH").compact, "0.0%")
+    assertEquals(field(value(0), "Avg CH").compact, "N/A")
     assertEquals(field(value(0), "↓ Output").compact, "0")
     val empty = UsageFooter.present(Nil)
     assertEquals(empty.requests, BigInt(0))

@@ -13,6 +13,7 @@ Read [Workshop machines](machines.md) for the owner's equipment and defaults. Us
 - [Embroidery](embroidery/README.md): line, column and fill styles, ordered multi-colour designs, garment and hoop fit, stitch diagnostics, SVG and PNG previews, experimental JEF+, JEF and DST. Include the required PDF sewing guide with design, part and thread-colour statistics for every finished design.
 - [Stitch generation techniques](embroidery/stitch-technique.md): illustrated reference, exporter support and the difference between design geometry and machine stitches.
 - [Embroidery evolution plan](embroidery/evolution-plan.md): current capabilities, next development steps and physical validation still needed.
+- [Elna direct USB connection plan](embroidery/elna-direct-connect-plan.md): research and staged validation for Linux/Raspberry Pi Direct PC-Link, including official JSMC864 driver evidence. Not an implemented transfer capability.
 
 Each workflow owns its guide, exporters and dedicated examples. Keep shared resources at the skill root: `machines.md`, `scripts/` for the combined print/cut CLI and Blender geometry, and `tests/` for the combined tag example and suite runner. `skill` always points to this root.
 

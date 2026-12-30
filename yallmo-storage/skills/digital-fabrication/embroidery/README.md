@@ -6,6 +6,8 @@ See [Stitch generation techniques](stitch-technique.md) for illustrated sewing s
 
 For development priorities and machine checks, follow the [embroidery evolution plan](evolution-plan.md). The next milestone is sewing simulation.
 
+For Linux/Raspberry Pi transfer through the machine's computer USB port, follow the [Elna direct USB connection plan](elna-direct-connect-plan.md). This is a separate research track, not implemented support or USB flash-drive emulation. Hardware sessions require explicit approval; design export must not send files to the machine automatically.
+
 ## Hoops Sizer
 
 - 140 x 140 mm

@@ -168,10 +168,16 @@ sbx env exec . -- bash -c 'systemctl --user status yallmo-dev.service'
 ```
 
 Absolute paths and Python `-I` protect root startup from user-provided launchers
-and Python site-packages. Only allowlisted proxy/trust settings and public OAuth
-sentinels are inherited through the environment. The existing YAML is read without
-rewriting its configured credentials. The entire checkout is still visible, including private
-files/profiles stored within it; use this workspace only with trusted operators.
+and Python site-packages. The root hook consumes only its declared inputs for
+proxy/trust and namespace setup. When the workload entrypoint opens a shell, it
+snapshots every `YALLMO_` variable supplied to the workload in a private runtime
+file read by `yallmo-dev.service`. No provider-specific allowlist is needed. A bare
+`sbx env exec` does not refresh the snapshot; after changing the SBX environment,
+launch through the workload entrypoint and then start or restart the service.
+Use only public SBX placeholders for provider credentials in this environment.
+The existing YAML is read without rewriting its configured credentials. The
+entire checkout is still visible, including private files and profiles stored
+within it; use this workspace only with trusted operators.
 
 If the manager is unavailable, inspect its log and restart SBX from the Mac to
 rerun the root hook. Do not repair this with recursive ownership changes.
@@ -181,14 +187,15 @@ rerun the root hook. Do not repair this with recursive ownership changes.
 - `service/boot.py`, `yallmo_service/runtime.py`: root startup, private state and shutdown.
 - `yallmo_service/namespace.py`, `assets/namespace.sh`, `assets/system/`: pinned handles, mounts and scoped cleanup.
 - `service/bash-env.sh`, `service/user-bus.sh`: workload-only shell composition and bus settings, not app-control wrappers.
-- `environment.py`, `assets/prepare-agent.sh`: explicit allowlist and agent-side directory checks.
+- `environment.py`, `assets/prepare-agent.sh`: trusted runtime defaults, `YALLMO_` prefix forwarding, and agent-side directory checks.
 - `assets/user/`, `assets/start.sh`, `assets/launch.sh`, `ready.py`, `output.py`: bounded startup, owned-listener readiness and bounded logs.
 
 Unit templates substitute escaped `@WORKSPACE@` and `@SERVICE@` paths. Scripts
 execute directly from the installed package; private units/environment use
 `/etc/systemd/user`, and home isolation uses private temporary backing state.
-`/run/yallmo-service` holds only manager sockets/diagnostics, never app config or
-data. There are no shipped smoke/integration runners or chains of script rewrites.
+`/run/yallmo-service` exposes manager sockets, diagnostics, and the per-boot
+workload environment snapshot, not persistent application config or data.
+There are no shipped smoke/integration runners or chains of script rewrites.
 
 Live source testing confirmed namespace startup, agent-side access checks,
 persistent-mount startup, the public user-bus transport, real Yallmo and browser

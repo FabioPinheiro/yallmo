@@ -6,6 +6,7 @@ Type=notify
 NotifyAccess=all
 WorkingDirectory=@WORKSPACE@
 EnvironmentFile=/etc/systemd/user/yallmo-dev.env
+EnvironmentFile=-%t/yallmo-workload.env
 ExecStart=/bin/bash "@SERVICE@/assets/start.sh"
 SuccessExitStatus=130 143
 Restart=no

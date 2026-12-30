@@ -26,9 +26,6 @@ capabilities:
             - PATH
             - IS_SANDBOX
             - WORKSPACE_DIR
-            - YALLMO_SBX_OPENAI_ACCESS_TOKEN
-            - YALLMO_SBX_OPENAI_REFRESH_TOKEN
-            - YALLMO_SBX_DEEPSEEK_TOKEN
             - HTTP_PROXY
             - HTTPS_PROXY
             - http_proxy

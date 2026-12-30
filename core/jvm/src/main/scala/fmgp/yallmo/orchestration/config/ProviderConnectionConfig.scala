@@ -39,19 +39,13 @@ private[yallmo] object ProviderConnectionConfig {
       case settings: ProviderConfig.OAI =>
         for {
           config <- OAIConfig.fromEndpoint(settings.endpoint)
-          result <- settings.authTokenEnv match {
-            case None       => Right(config)
-            case Some(name) =>
-              for {
-                _ <- Either.cond(
-                  config.baseUrl.startsWith("https://"),
-                  (),
-                  YallmoError.InvalidConfig("OAI bearer authentication requires an HTTPS endpoint")
-                )
-                bearer <- BearerTokenEnvironment.resolve(name, environment)
-              } yield config.copy(bearerToken = Some(bearer))
+          bearer <- settings.authToken match {
+            case None                                              => Right(None)
+            case Some(_) if !config.baseUrl.startsWith("https://") =>
+              Left(YallmoError.InvalidConfig("OAI bearer authentication requires an HTTPS endpoint"))
+            case Some(token) => BearerTokenEnvironment.validate(token).map(Some(_))
           }
-        } yield OAI(result)
+        } yield OAI(config.copy(bearerToken = bearer))
       case settings: ProviderConfig.ChatGPT    => ChatGPTConnectionConfig.resolve(settings, environment).map(ChatGPT(_))
       case settings: ProviderConfig.SherpaOnnx => Right(SherpaOnnx(settings))
     }

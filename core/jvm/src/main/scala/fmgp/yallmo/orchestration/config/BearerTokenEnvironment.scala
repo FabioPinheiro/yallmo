@@ -11,11 +11,14 @@ private[yallmo] object BearerTokenEnvironment {
         InvalidConfig("Invalid bearer token environment name")
       )
       token <- environment.get(name).toRight(InvalidConfig(s"Missing bearer environment variable $name"))
-      _ <- Either.cond(
-        token.matches("[A-Za-z0-9._~+/-]+=*") &&
-          token != ChatGPTConnectionConfig.ProxyAccessToken && token != ChatGPTConnectionConfig.ProxyRefreshToken,
-        (),
-        InvalidConfig("Invalid bearer token for a non-subscription provider")
-      )
-    } yield token
+      validated <- validate(token)
+    } yield validated
+
+  def validate(token: String): Either[InvalidConfig, String] =
+    Either.cond(
+      token.matches("[A-Za-z0-9._~+/-]+=*") &&
+        token != ChatGPTConnectionConfig.ProxyAccessToken && token != ChatGPTConnectionConfig.ProxyRefreshToken,
+      token,
+      InvalidConfig("Invalid bearer token for a non-subscription provider")
+    )
 }

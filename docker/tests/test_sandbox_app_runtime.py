@@ -13,25 +13,64 @@ ROOT = Path(__file__).resolve().parents[2]
 SERVICE = ROOT / "docker/yallmo-sandbox/kit-yallmo/service"
 sys.path.insert(0, str(SERVICE))
 from yallmo_service import ready, runtime
-from yallmo_service.environment import environment
+from yallmo_service.environment import environment, write_workload_environment
 
 PROXIES = {"HTTP_PROXY": "http://proxy.example:3128", "HTTPS_PROXY": "http://proxy.example:3128"}
 
 
 class AppRuntimeTests(unittest.TestCase):
-    def test_environment_is_allowlisted_with_public_sentinels_only(self):
+    def test_bootstrap_environment_is_separate_from_workload_settings(self):
         values = environment({**PROXIES, "OPENAI_API_KEY": "synthetic-private", "GH_TOKEN": "synthetic-private",
-                              "JAVA_TOOL_OPTIONS": "synthetic-private", "SSH_AUTH_SOCK": "synthetic-private"})
+                              "JAVA_TOOL_OPTIONS": "synthetic-private", "SSH_AUTH_SOCK": "synthetic-private",
+                              "YALLMO_NEW_SETTING": "synthetic-private"})
         self.assertNotIn("synthetic-private", " ".join(values.values()))
         self.assertEqual(values["HOME"], "/home/agent")
         self.assertEqual(values["BASH_ENV"], "/usr/local/libexec/coursier-env.sh")
-        self.assertEqual(values["YALLMO_SBX_OPENAI_ACCESS_TOKEN"], "oai-oat01-proxy-managed")
+        self.assertNotIn("YALLMO_NEW_SETTING", values)
+        self.assertEqual(values["YALLMO_SBX_HTTP_PROXY"], "true")
         self.assertIn("/opt/java/openjdk/lib/security/cacerts", values["JAVA_TOOL_OPTIONS"])
         self.assertEqual(values["XDG_RUNTIME_DIR"], "/run/user/1000")
 
-    def test_credentials_and_proxy_userinfo_are_rejected_without_printing_them(self):
-        for changes in ({"YALLMO_SBX_OPENAI_ACCESS_TOKEN": "synthetic-private"},
-                        {"HTTPS_PROXY": "http://user:synthetic-private@proxy.example:3128"},
+    def test_workload_environment_is_a_private_prefix_filtered_snapshot(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / "yallmo-workload.env"
+            source = {"YALLMO_SBX_OPENAI_ACCESS_TOKEN": "not-a-fixed-placeholder",
+                      "YALLMO_FUTURE": 'line one\nOTHER="quoted"\\$HOME',
+                      "YALLMO_EMPTY": "", "GH_TOKEN": "must-not-pass", "OTHER_YALLMO_SETTING": "ignored"}
+            write_workload_environment(source, target)
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(target.read_text(),
+                             'YALLMO_SBX_OPENAI_ACCESS_TOKEN="not-a-fixed-placeholder"\n'
+                             'YALLMO_FUTURE="line one\nOTHER=\\"quoted\\"\\\\$HOME"\n'
+                             'YALLMO_EMPTY=""\n')
+            write_workload_environment({"YALLMO_NEW": "value"}, target)
+            self.assertEqual(target.read_text(), 'YALLMO_NEW="value"\n')
+            self.assertEqual(list(target.parent.iterdir()), [target])
+
+    def test_workload_entrypoint_publishes_received_environment_before_opening_shell(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            target = workspace / "yallmo-workload.env"
+            entrypoint = (SERVICE.parent / "start.sh").read_text().replace(
+                "/usr/local/libexec/yallmo-user-bus.sh", "/dev/null"
+            ).replace("timeout 180", "fake-timeout 180").replace(
+                "/usr/bin/python3 -I /opt/yallmo-service/yallmo_service/environment.py",
+                f"{shlex.quote(sys.executable)} -I {shlex.quote(str(SERVICE / 'yallmo_service/environment.py'))}"
+            ).replace("/run/yallmo-service/user/yallmo-workload.env", shlex.quote(str(target)))
+            script = workspace / "start.sh"
+            script.write_text(entrypoint)
+            timeout = workspace / "fake-timeout"
+            timeout.write_text("#!/bin/sh\nexit 0\n")
+            timeout.chmod(0o755)
+            env = {"PATH": str(workspace) + os.pathsep + os.defpath, "WORKSPACE_DIR": str(workspace),
+                   "YALLMO_FUTURE_PROVIDER": "public-placeholder", "GH_TOKEN": "do-not-forward"}
+            result = subprocess.run(["/bin/bash", str(script), "-c", 'test -f "$1"', "bash", str(target)],
+                                    env=env, capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(target.read_text(), 'YALLMO_FUTURE_PROVIDER="public-placeholder"\n')
+
+    def test_proxy_userinfo_is_rejected_without_printing_it(self):
+        for changes in ({"HTTPS_PROXY": "http://user:synthetic-private@proxy.example:3128"},
                         {"HTTP_PROXY": "http://proxy.example:3128\nEXTRA=value"}):
             with self.subTest(keys=list(changes)), self.assertRaises(ValueError) as failure:
                 environment({**PROXIES, **changes})
@@ -68,6 +107,7 @@ class AppRuntimeTests(unittest.TestCase):
             unit = (units / "yallmo-dev.service").read_text()
             self.assertIn("WorkingDirectory=/checkout with spaces", unit)
             self.assertIn("EnvironmentFile=/etc/systemd/user/yallmo-dev.env", unit)
+            self.assertIn("EnvironmentFile=-%t/yallmo-workload.env", unit)
             launch = runtime.ASSETS / "launch.sh"
             self.assertNotIn("--dev-restart", launch.read_text())
             self.assertIn("--port 8080", launch.read_text())
@@ -177,9 +217,7 @@ class AppRuntimeTests(unittest.TestCase):
             (root / "id").chmod(0o755)
             launch = root / "launch.sh"
             launch.write_text((runtime.ASSETS / "launch.sh").read_text().replace("/usr/local/bin/sbt", shlex.quote(str(binary))))
-            env = {"PATH": str(root) + os.pathsep + os.defpath,
-                   "YALLMO_SBX_OPENAI_ACCESS_TOKEN": "oai-oat01-proxy-managed",
-                   "YALLMO_SBX_OPENAI_REFRESH_TOKEN": "oai-ort01-proxy-managed"}
+            env = {"PATH": str(root) + os.pathsep + os.defpath}
             run = subprocess.run(["/bin/bash", "--noprofile", "--norc", str(launch), "run"],
                                  cwd=workspace, env=env, capture_output=True, text=True, timeout=5)
             self.assertEqual(run.returncode, 0, run.stderr)

@@ -122,8 +122,8 @@ object ConfigFile {
         result.flatMap { _ =>
           definition match {
             // Preserve lazy endpoint errors for existing unauthenticated OAI connections.
-            case settings: ProviderConfig.OAI if settings.authTokenEnv.isEmpty => Right(())
-            case _                                                             => connections(id).map(_ => ())
+            case settings: ProviderConfig.OAI if settings.authToken.isEmpty => Right(())
+            case _                                                          => connections(id).map(_ => ())
           }
         }
       }

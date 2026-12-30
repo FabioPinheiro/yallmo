@@ -55,25 +55,32 @@ agents:
     )
   }
 
-  test("OAI bearer references are validated at load and never rendered as tokens") {
+  test("OAI authToken interpolation supplies the runtime bearer while preserving the raw reference") {
     val input = """providers:
   model:
     providerType: OAI
     endpoint: https://gateway.example/v1
-    authTokenEnv: OAI_TOKEN
+    authToken: ${YALLMO_OAI_TOKEN}
 """
     val token = "synthetic-oai-bearer"
-    val document = parse(input, Map("OAI_TOKEN" -> token)).toOption.get
+    val env = Map("YALLMO_OAI_TOKEN" -> token)
+    val document = parse(input, env).toOption.get
+    val provider = document.config.providers(ProviderId.unsafe("model"))
+    val connection = ProviderConnectionConfig.resolve(provider, env).toOption.get
+    connection match {
+      case ProviderConnectionConfig.OAI(settings) => assertEquals(settings, settings.copy(bearerToken = Some(token)))
+      case _                                      => fail("Expected a resolved OAI provider")
+    }
+    assert(!provider.toString.contains(token))
     val rendered = document.render(document.json).toOption.get
-    assert(rendered.contains("OAI_TOKEN"))
+    assert(rendered.contains("${YALLMO_OAI_TOKEN}"))
     assert(!rendered.contains(token))
-    assert(!document.config.toJson.contains(token))
-    assert(parse(input, Map.empty).swap.toOption.get.getMessage.contains("OAI_TOKEN"))
+    assert(parse(input, Map.empty).swap.toOption.get.getMessage.contains("YALLMO_OAI_TOKEN"))
+    assert(parse(input.replace("https://", "http://"), env).isLeft)
     val invalid = "invalid token"
-    val error = parse(input, Map("OAI_TOKEN" -> invalid)).swap.toOption.get.getMessage
+    val error = parse(input, Map("YALLMO_OAI_TOKEN" -> invalid)).swap.toOption.get.getMessage
     assert(error.contains("Invalid bearer token"))
     assert(!error.contains(invalid))
-    assert(parse(input.replace("https://", "http://"), Map("OAI_TOKEN" -> token)).isLeft)
   }
 
   test("YAML credential references resolve into the typed model, not the raw document") {

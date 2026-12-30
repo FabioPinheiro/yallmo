@@ -280,5 +280,5 @@ providers:
   sbx-deepseek:
     providerType: OAI
     endpoint: https://api.deepseek.com
-    authTokenEnv: YALLMO_SBX_DEEPSEEK_TOKEN
+    authToken: ${YALLMO_SBX_DEEPSEEK_TOKEN}
 

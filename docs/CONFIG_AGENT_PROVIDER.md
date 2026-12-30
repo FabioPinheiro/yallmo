@@ -89,11 +89,13 @@ agents:
   they do not serialize resolved environment values. Explicit login still replaces the selected profile's credentials.
 - References are resolved at startup/catalog reads, not continuously in an already-created runtime snapshot.
 
-For Docker Sandbox, reference the exact variable your **kit supplies**. A host-side `sbx secret set` does not by itself
-export arbitrary OAuth variables into the workload. Do not expose real OAuth tokens inside the sandbox to make this
-example work. Environment substitution does **not** solve ChatGPT JWT-account parsing or establish proxy-managed
-authentication; that integration remains separate. Resolved `Config` values still contain credentials: never log or
-serialize them as a substitute for raw-document edits.
+For an authenticated `OAI` provider, use an HTTPS endpoint and `authToken: ${YALLMO_API_TOKEN}`. The raw
+configuration keeps references intact. The decoded `Config` can contain resolved credentials: do not log it or
+serialize it as a substitute for raw-document edits.
+
+The Yallmo Docker Sandbox entrypoint forwards all workload `YALLMO_` variables to the user service. Use public SBX
+placeholders for provider credentials, never real provider tokens in the workload. Interpolation does not register
+an SBX secret or change which ChatGPT subscription the proxy uses.
 
 ### Explicit JSON → YAML migration
 

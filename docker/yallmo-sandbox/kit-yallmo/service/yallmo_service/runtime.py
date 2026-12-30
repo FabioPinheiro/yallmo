@@ -108,7 +108,7 @@ def prepare(state, workspace, values, *, ssh_commit_signing=False):
             if any(character in value for character in '\n\r\x00"\\'):
                 raise ValueError("Unsafe character in service environment")
             stream.write(f'{key}="{value}"\n')
-    (state / "user-units/yallmo-dev.env").chmod(0o644)  # Proxy/trust settings and public sentinels only.
+    (state / "user-units/yallmo-dev.env").chmod(0o644)  # Trusted runtime defaults, separate from workload values.
 
 
 def publish(shared):

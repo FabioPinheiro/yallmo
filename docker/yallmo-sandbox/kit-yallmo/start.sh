@@ -31,6 +31,9 @@ if ! BASH_ENV=/usr/local/libexec/yallmo-user-bus.sh timeout 180 /bin/bash --nopr
   done
 '; then
   printf 'Private systemd manager unavailable. Inspect /run/yallmo-service/manager.log.\n' >&2
+else
+  /usr/bin/python3 -I /opt/yallmo-service/yallmo_service/environment.py \
+    /run/yallmo-service/user/yallmo-workload.env
 fi
 printf 'Start Yallmo: systemctl --user start yallmo-dev.service (not started at SBX boot).\n' >&2
 printf 'Logs: tail -F %s/logs/yallmo.log\n' "$WORKSPACE_DIR/yallmo-storage" >&2

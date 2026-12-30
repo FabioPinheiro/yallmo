@@ -43,14 +43,17 @@ object ProviderConfig {
     override def toString: String = "SherpaOnnx(<redacted>)"
   }
 
-  /** Compatible Chat Completions connection; endpoint is the base URL, not the final completion route. `authTokenEnv`,
-    * when set, names the environment variable holding the bearer token for an HTTPS endpoint.
+  /** Compatible Chat Completions connection; endpoint is the base URL, not the final completion route. Use `authToken`
+    * with a configuration reference (`${NAME}`) for HTTPS bearer authentication. The decoded token is sensitive; use
+    * the raw document to preserve references on disk.
     */
   @jsonHint("OAI")
   final case class OAI(
       endpoint: String,
-      authTokenEnv: Option[String] = None
-  ) extends ProviderConfig derives JsonCodec
+      authToken: Option[String] = None
+  ) extends ProviderConfig derives JsonCodec {
+    override def toString: String = "OAI(<redacted>)"
+  }
 
   /** Authentication for a custom Codex Responses endpoint, independent of subscription OAuth. */
   @jsonDiscriminator("type")

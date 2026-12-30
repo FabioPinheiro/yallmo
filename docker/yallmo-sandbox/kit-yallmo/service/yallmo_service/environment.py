@@ -1,20 +1,14 @@
-"""Allowlisted app environment: public proxy credentials and trust settings only."""
+"""Build trusted runtime defaults and forward the agent's Yallmo settings separately."""
+import os
+from pathlib import Path
 import re
+import sys
+import tempfile
 import urllib.parse
 
 
 def environment(source):
     values = {}
-    for key, sentinel in (("YALLMO_SBX_OPENAI_ACCESS_TOKEN", "oai-oat01-proxy-managed"),
-                          ("YALLMO_SBX_OPENAI_REFRESH_TOKEN", "oai-ort01-proxy-managed")):
-        if source.get(key, sentinel) != sentinel:
-            raise ValueError("Refusing non-sentinel sandbox credentials; no credentials copied")
-        values[key] = sentinel
-    deepseek_key = "YALLMO_SBX_DEEPSEEK_TOKEN"
-    if deepseek_key in source:
-        if source[deepseek_key] != "sbx-cs-deepseek-proxy-managed":
-            raise ValueError("Refusing non-sentinel sandbox credentials; no credentials copied")
-        values[deepseek_key] = source[deepseek_key]
     proxies = {}
     for key in ("HTTP_PROXY", "HTTPS_PROXY"):
         value = source.get(key) or source.get(key.lower()) or ""
@@ -46,3 +40,28 @@ def environment(source):
                               "-Djavax.net.ssl.trustStore=/opt/java/openjdk/lib/security/cacerts"),
     })
     return values
+
+
+def write_workload_environment(source, target):
+    """Publish the current workload's YALLMO_* variables to the user unit only."""
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
+                                         prefix=".yallmo-workload-", delete=False) as stream:
+            temporary = Path(stream.name)
+            for key, value in source.items():
+                if re.fullmatch(r"YALLMO_[A-Za-z0-9_]*", key):
+                    # EnvironmentFile uses double-quoted shell-style escapes, without expansion.
+                    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+                    stream.write(f'{key}="{escaped}"\n')
+        temporary.replace(target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    try:
+        write_workload_environment(os.environ, Path(sys.argv[1]))
+    except (OSError, UnicodeError):
+        sys.exit("Could not publish Yallmo workload environment.")

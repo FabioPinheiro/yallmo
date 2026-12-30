@@ -96,7 +96,7 @@ final class ServerCompositionSuite extends FunSuite {
     val json = config
       .copy(providers =
         Map(
-          provider -> ProviderConfig.OAI("https://localhost/v1", Some(environmentName))
+          provider -> ProviderConfig.OAI("https://localhost/v1", authToken = Some(s"$${$environmentName}"))
         )
       )
       .toJson

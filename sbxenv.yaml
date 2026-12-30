@@ -63,6 +63,9 @@ env:
   YALLMO_SHELL: /bin/zsh
 
 ports:
+  - sandbox: 8799 # pi roam
+    host: 8799
+    hostIP: 127.0.0.1
   - sandbox: 8080
     host: 8080
     hostIP: 127.0.0.1

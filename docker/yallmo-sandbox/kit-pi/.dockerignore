@@ -3,6 +3,7 @@
 !kit.yaml
 !kit.dockerfile
 !start.sh
+!roam.sh
 !playwright.sh
 !browser-smoke.mjs
 !test-provider.mjs

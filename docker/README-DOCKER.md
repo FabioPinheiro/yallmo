@@ -128,10 +128,10 @@ The environment composes a workload and optional mixin kits:
   root namespace bootstrap, unprivileged Yallmo user-unit controls, SDK checkout launch,
   shared network/host-credential policy and interactive shell launcher. Requests
   runtime privilege for namespace/cgroup setup; the app itself runs as `agent`.
-- `kit-pi/` — mixin: Pi, extensions, Playwright/MCP, public configuration templates
-  and `prepare.py`. Removing it leaves a working Yallmo development shell; also
-  remove the `/home/agent/.pi` and `/home/agent/.agents/skills` mounts from the
-  environment when omitting this kit.
+- `kit-pi/` — mixin: Pi CLI, Pi Roam, extensions, Playwright/MCP, public configuration
+  templates and `prepare.py`. Removing it leaves a working Yallmo development shell;
+  also remove the `/home/agent/.pi` and `/home/agent/.agents/skills` mounts and the
+  port 8799 mapping when omitting this kit.
 - `kit-zsh/` — optional mixin: Zsh configuration and separate private persistent Bash/Zsh histories.
 - `kit-docker/` — optional mixin: sandbox-local Docker Engine, Buildx and Compose; see below.
 - [`kit-blender/`](yallmo-sandbox/kit-blender/README.md) — opt-in mixin for headless
@@ -293,6 +293,22 @@ for private content. Shared skills in `yallmo-storage/skills/` and project skill
 in `.pi/skills/` are also trackable; other Yallmo storage and Pi state stay ignored.
 Review skills for private content before adding them to Git. Ignoring the other
 files only excludes them from Git; it never prevents editing them through the bind mount.
+
+#### Pi Roam in the Mac browser
+
+Run `pi-roam-sbx` as `agent` inside the sandbox. Open the **one-time owner link**
+printed in the terminal on your Mac (`http://127.0.0.1:8799/…`). Keep the link
+private. It expires after ten minutes; `pi-roam login --link` in a second sandbox
+shell issues a fresh one.
+
+Keep the first terminal open. SBX forwards to the sandbox's `eth0`, but Roam only
+accepts local HTTP sign-in on loopback. The launcher starts Roam on `127.0.0.1:8799`
+and runs the workload's `socat` on `eth0:8799` to relay HTTP and WebSockets.
+Keep `hostIP: 127.0.0.1` in `sbxenv.yaml`: this relay treats forwarded connections
+as local. Ctrl-C stops the relay; run `pi-roam stop` to stop the server too.
+
+Roam uses its own sandbox-local configuration and session storage, not the mounted
+Pi CLI profile. Back up any Roam data you need before recreating SBX (`pi-roam paths`).
 
 #### List and update Pi models
 
@@ -490,8 +506,8 @@ and `yallmo-storage/` in place; this upgrade does not migrate older datasets.
 ### Update Pi and recreate the environment
 
 The Pi kit accepts an optional `pi_version` argument, defaulting to `latest`.
-It maps to Docker's `PI_VERSION` build argument and installs
-`@earendil-works/pi-coding-agent@${PI_VERSION}`. To pin Pi, set an exact version
+It maps to Docker's `PI_VERSION` build argument for both `@earendil-works/pi-coding-agent`
+and `@earendil-works/pi-roam`. To pin Pi, choose a version published for both packages
 under **only the Pi kit's arguments** in `sbxenv.yaml` at the repository root
 **on the host** (the running sandbox mounts this file read-only):
 
@@ -499,7 +515,7 @@ under **only the Pi kit's arguments** in `sbxenv.yaml` at the repository root
   - source: ./docker/yallmo-sandbox/kit-pi
     args:
       image: docker.io/fmgp/yallmo:latest
-      pi_version: "1.6.1"
+      pi_version: "1.12.0"
 ```
 
 Changing `pi_version` invalidates the npm install layer and downstream layers,
@@ -537,6 +553,7 @@ If an exact version was specified, it should match that version.
 
 ```bash
 sbx env exec . -- /usr/local/bin/pi-cli --version
+sbx env exec . -- /usr/local/bin/pi-roam --version
 ```
 
 The `pi/` profile and historical `workspace/` and `yallmo-workspace/` directories

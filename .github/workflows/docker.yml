@@ -88,6 +88,7 @@ jobs:
             docker/yallmo-sandbox/kit-yallmo/service/yallmo_service/assets/namespace.sh \
             docker/yallmo-sandbox/kit-yallmo/service/yallmo_service/assets/prepare-agent.sh \
             docker/yallmo-sandbox/kit-pi/start.sh \
+            docker/yallmo-sandbox/kit-pi/roam.sh \
             docker/yallmo-sandbox/kit-pi/playwright.sh \
             docker/yallmo-sandbox/kit-zsh/bash-history.bash
           do

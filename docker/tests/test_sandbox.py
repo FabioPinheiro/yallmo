@@ -275,13 +275,13 @@ class SandboxToolchainTests(unittest.TestCase):
         self.assertIn("pi-subagents@latest pi-ssh-remote@latest", install_layer)
         self.assertIn("@playwright/mcp@latest", install_layer)
 
-    def test_pi_install_passes_the_selected_version_as_one_package_argument(self):
+    def test_pi_install_passes_the_selected_version_to_cli_and_roam(self):
         dockerfile = (ROOT / "kit-pi/kit.dockerfile").read_text()
         command = next(line.strip().removeprefix("&& ").removesuffix(" \\")
                        for line in dockerfile.splitlines()
                        if "npm install --global --ignore-scripts \"@earendil-works/pi-coding-agent@" in line)
         # Stub npm to verify the actual Dockerfile command without network access.
-        for version in ("latest", "1.6.0", "1.6.0-rc.1"):
+        for version in ("latest", "1.12.0", "1.12.0-rc.1"):
             with self.subTest(version=version):
                 result = subprocess.run(["sh", "-c", 'npm() { printf "%s\\n" "$@"; }; ' + command],
                                         env=dict(os.environ, PI_VERSION=version),
@@ -289,7 +289,8 @@ class SandboxToolchainTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.splitlines(),
                                  ["install", "--global", "--ignore-scripts",
-                                  f"@earendil-works/pi-coding-agent@{version}"])
+                                  f"@earendil-works/pi-coding-agent@{version}",
+                                  f"@earendil-works/pi-roam@{version}"])
 
     def test_tools_and_build_checks_belong_to_their_respective_kits(self):
         base = (ROOT.parent / "Dockerfile").read_text()
@@ -384,6 +385,7 @@ class SandboxConfigurationTests(unittest.TestCase):
         # Loopback-only publication, including optional frontend development ports.
         self.assertTrue(all(port["hostIP"] == "127.0.0.1" for port in environment["ports"]))
         self.assertIn({"sandbox": 8080, "host": 8080, "hostIP": "127.0.0.1"}, environment["ports"])
+        self.assertIn({"sandbox": 8799, "host": 8799, "hostIP": "127.0.0.1"}, environment["ports"])
         sources = [kit["source"] for kit in environment["kits"]]
         optional = {f"./docker/yallmo-sandbox/kit-{name}"
                     for name in ("blender", "docker", "git", "mcpfs", "ssh-agent")}

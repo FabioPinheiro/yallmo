@@ -1,7 +1,7 @@
 # syntax=docker/sandbox-kit:3
 schemaVersion: "3"
 kind: mixin
-displayName: Pi with extensions and Playwright/MCP
+displayName: Pi CLI, Pi Roam, extensions and Playwright/MCP
 dockerfile: ./kit.dockerfile
 args:
   image:
@@ -9,7 +9,7 @@ args:
     default: docker.io/fmgp/yallmo:latest
     buildArg: YALLMO_IMAGE
   pi_version:
-    # npm version or tag; use an exact version to pin Pi.
+    # npm version or tag published for both Pi CLI and Pi Roam.
     default: latest
     buildArg: PI_VERSION
 capabilities:

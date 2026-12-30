@@ -32,12 +32,14 @@ final class GraphSessionHeadModelSuite extends FunSuite {
     val updates = mutable.ArrayBuffer.empty[SessionState]
     var connection = 1L
     var busy = false
+    var running = Set.empty[SessionId]
     val model = new GraphSessionHeadModel(
       params => { val p = Promise[SessionState](); writes += params -> p; p.future },
       session => { val p = Promise[SessionState](); reads += session -> p; p.future },
       () => connection,
       () => busy,
-      updates += _
+      updates += _,
+      sessionBusy = session => running.contains(session)
     )
     model.configure(info)
     def flush(): Unit = while callbacks.nonEmpty do callbacks.dequeue().run()
@@ -87,6 +89,21 @@ final class GraphSessionHeadModelSuite extends FunSuite {
     assert(h.model.drafts.now()(id).needsRefresh)
     h.model.save(id)
     assertEquals(h.writes.size, 1)
+  }
+
+  test("observed server activity blocks only the affected session even for direct save calls") {
+    val h = new Harness
+    h.change()
+    h.running = Set(id)
+    h.model.save(id)
+    assert(h.writes.isEmpty)
+    val other = SessionId.unsafe("independent")
+    h.model.change(other, Some(original), MessageId.value(target))
+    h.model.save(other)
+    assertEquals(h.writes.map(_._1.sessionId).toList, List(other))
+    h.running = Set.empty
+    h.model.save(id)
+    assertEquals(h.writes.map(_._1.sessionId).toList, List(other, id))
   }
 
   test("capabilities, busy work and malformed targets prevent writes; empty sessions use an explicit expected null") {

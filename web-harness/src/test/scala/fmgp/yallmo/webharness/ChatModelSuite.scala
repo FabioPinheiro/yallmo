@@ -7,6 +7,7 @@ import fmgp.yallmo.orchestration.{
   EventOrigin,
   EventSession,
   SessionId,
+  SessionActivitySnapshot,
   SessionInfo,
   SessionMetadata,
   SessionSummary
@@ -41,7 +42,8 @@ final class ChatModelSuite extends FunSuite {
   private class Harness(
       recoverable: Boolean = false,
       defaultAgentId: Option[AgentId] = None,
-      generation: Boolean = false
+      generation: Boolean = false,
+      observeActivity: Boolean = false
   ) {
     private val callbacks = mutable.Queue.empty[Runnable]
     given executionContext: ExecutionContext = new ExecutionContext {
@@ -68,7 +70,7 @@ final class ChatModelSuite extends FunSuite {
     def reconcilePublication(): Unit = { recoveryTimers.last.apply(); flush() }
     val methods = List(TurnSubmit.method) ++ Option.when(recoverable)(TurnRecover.method) ++ Option.when(generation)(
       TurnGenerate.method
-    )
+    ) ++ (if observeActivity then List(SessionsActivity.method, EventsSubscribe.method) else Nil)
     def initialize(): Initialize.Result = {
       val agents = if generation then Chunk(assistant, alternate) else Chunk(assistant)
       val initialization = socket.initialize(methods = methods, configured = Some(agents))
@@ -88,7 +90,10 @@ final class ChatModelSuite extends FunSuite {
       request.params.toJson.fromJson[A].fold(fail(_), identity)
     def inventoryRequest: JsonRpc.Request[Json.Obj] = socket.sent
       .filter(_.method == EventsSubscribe.method)
-      .find(request => params[EventsSubscribe.Params](request).scope == SubscriptionScope.Sessions())
+      .find(request =>
+        params[EventsSubscribe.Params](request).scope == SubscriptionScope.Sessions() &&
+          params[EventsSubscribe.Params](request).activity.isEmpty
+      )
       .get
     def replyInventory(
         request: JsonRpc.Request[Json.Obj],
@@ -119,6 +124,47 @@ final class ChatModelSuite extends FunSuite {
       case _                             => fail("Chat must subscribe to one session")
     }
     private var sequence = 0L
+    private var activitySequence = 0L
+    def activityBaseline(running: Seq[SessionId], revision: Long = 1L): Unit = {
+      val request = socket.sent
+        .filter(_.method == EventsSubscribe.method)
+        .find(r => params[EventsSubscribe.Params](r).activity.contains(true))
+        .get
+      val p = params[EventsSubscribe.Params](request)
+      socket.reply(
+        request,
+        EventsSubscribe.Result(
+          "activity",
+          "stream",
+          p.nonce,
+          0L,
+          Nil,
+          Nil,
+          Chunk.empty,
+          p.scope,
+          activity = Some(SessionActivitySnapshot(revision, running))
+        )
+      )
+      flush()
+    }
+    def activityEvent(ids: Seq[SessionId], running: Boolean, revision: Long): Unit = {
+      activitySequence += 1
+      val request = socket.sent
+        .filter(_.method == EventsSubscribe.method)
+        .find(r => params[EventsSubscribe.Params](r).activity.contains(true))
+        .get
+      val p = params[EventsSubscribe.Params](request)
+      socket.sockets.last.events.message(
+        JsonRpc
+          .Notification(
+            EventsUpdate.method,
+            EventsUpdate
+              .Params("activity", "stream", p.nonce, activitySequence, EventChange.Activity(ids, running, revision))
+          )
+          .toJson
+      )
+      flush()
+    }
     def baseline(messages: List[MessageSnapshot] = Nil, revision: Long = 1L, canContinue: Boolean = false): Unit = {
       flush()
       val request = this.request(EventsSubscribe.method)
@@ -246,6 +292,52 @@ final class ChatModelSuite extends FunSuite {
       assertEquals(h.model.state.now().sendBlockedReason, None)
       h.close()
     }
+
+  test("independent client activity gates only affected sessions without claiming pending/recovery or completion") {
+    val source = SessionId.unsafe("shared")
+    val destination = SessionId.unsafe("regeneration-destination")
+    val h = new Harness(defaultAgentId = Some(assistant), generation = true, observeActivity = true)
+    h.model.resume(source.value)
+    h.baseline(List(first, reply.copy(parentId = Some(first.id))))
+    h.model.draft("retained observer draft")
+    assert(!h.model.state.now().canSend) // Admission status is unknown before its own baseline.
+    h.activityBaseline(Seq(source, destination))
+    val observed = h.model.state.now()
+    assert(observed.currentRunning)
+    assert(observed.pending.isEmpty)
+    assert(!observed.canSend && !observed.canGenerate)
+    val action = ChatGeneration(source, reply.id, TurnGenerate.Mode.Regenerate(reply.id), Some(assistant))
+    assert(!observed.canGenerateFromGraph(action))
+    assert(observed.sessionBusy(destination.value))
+    assert(!observed.sessionBusy("independent"))
+    h.model.send()
+    h.model.generateFromGraph(action, assistant, _ => fail("Observer cannot navigate on external completion"))
+    h.flush()
+    assert(
+      h.socket.sent.forall(r =>
+        r.method != TurnSubmit.method && r.method != TurnGenerate.method && r.method != TurnRecover.method
+      )
+    )
+    h.model.resume("")
+    h.baseline()
+    h.model.draft("new conversation remains usable")
+    assert(h.model.state.now().canSend)
+    // Activity remains application-owned while a view is retired/Graph Live is paused.
+    h.model.leave()
+    h.activityEvent(Seq(source, destination), running = false, revision = 2L)
+    assert(h.model.state.now().running.isEmpty)
+    assert(h.model.state.now().pending.isEmpty)
+    assert(h.replies.isEmpty)
+    h.model.enter()
+    h.model.resume(source.value)
+    h.baseline(List(first, reply.copy(parentId = Some(first.id))))
+    assertEquals(h.model.state.now().current.draft, "retained observer draft")
+    assert(h.model.state.now().canSend)
+    assert(h.model.state.now().canGenerateFromGraph(action))
+    h.model.disable()
+    assert(!h.model.state.now().activityReady)
+    assert(h.model.state.now().running.isEmpty)
+  }
 
   test("a named New composer cannot overwrite a turn already running under that stable session key") {
     val h = new Harness

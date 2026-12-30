@@ -22,6 +22,7 @@ import fmgp.yallmo.orchestration.{
   EventSession,
   GenerationContext,
   Session,
+  SessionActivitySnapshot,
   SessionId,
   SessionInfo,
   SessionMetadata,
@@ -217,6 +218,15 @@ object YallmoProtocol {
     }
   }
 
+  given JsonCodec[SessionActivitySnapshot] = DeriveJsonCodec.gen[SessionActivitySnapshot]
+
+  /** Read-only capability and fresh admission snapshot. Subscribe with activity=true for race-free live observation. */
+  object SessionsActivity {
+    val method = "sessions.activity"
+    final case class Params(scope: SubscriptionScope = SubscriptionScope.Sessions()) derives JsonCodec
+    final case class Result(streamId: String, activity: SessionActivitySnapshot) derives JsonCodec
+  }
+
   given JsonCodec[EventSession] = DeriveJsonCodec.gen[EventSession]
 
   given JsonCodec[EventOrigin] = DeriveJsonCodec.gen[EventOrigin]
@@ -270,6 +280,10 @@ object YallmoProtocol {
         extends EventChange
     @jsonHint("uncertain")
     final case class Uncertain(operationId: String) extends EventChange
+
+    /** Independent of message/head revisions; only sent to explicitly opted-in subscriptions. */
+    @jsonHint("activity")
+    final case class Activity(sessionIds: Seq[SessionId], running: Boolean, revision: Long) extends EventChange
     @jsonHint("referenced")
     final case class Referenced(token: String) extends EventChange
   }
@@ -277,7 +291,11 @@ object YallmoProtocol {
   object EventsSubscribe {
     val method: String = "events.subscribe"
     @jsonNoExtraFields
-    final case class Params(nonce: String, scope: SubscriptionScope = SubscriptionScope.Sessions()) derives JsonCodec
+    final case class Params(
+        nonce: String,
+        scope: SubscriptionScope = SubscriptionScope.Sessions(),
+        activity: Option[Boolean] = None
+    ) derives JsonCodec
     final case class Result(
         subscriptionId: String,
         streamId: String,
@@ -290,14 +308,27 @@ object YallmoProtocol {
         // Retained legacy wire defaults; current fixed-membership pagination uses next.
         historyDeferred: Boolean = false,
         historyHeads: Seq[MessageId] = Seq.empty,
-        next: Option[String] = None
+        next: Option[String] = None,
+        activity: Option[SessionActivitySnapshot] = None
     ) derives JsonCodec
   }
 
   /** Merge pages from exactly one captured baseline, retaining pending as an overlay. */
   def appendEventPage(a: EventsSubscribe.Result, b: EventsSubscribe.Result): Either[String, EventsSubscribe.Result] =
-    if a.copy(messages = Seq.empty, sessions = Seq.empty, pending = Chunk.empty, next = None) !=
-        b.copy(messages = Seq.empty, sessions = Seq.empty, pending = Chunk.empty, next = None)
+    if a.copy(
+        messages = Seq.empty,
+        sessions = Seq.empty,
+        pending = Chunk.empty,
+        next = None,
+        activity = a.activity.map(_.copy(running = Seq.empty))
+      ) !=
+        b.copy(
+          messages = Seq.empty,
+          sessions = Seq.empty,
+          pending = Chunk.empty,
+          next = None,
+          activity = b.activity.map(_.copy(running = Seq.empty))
+        )
     then Left("Event page identity changed")
     else
       Right(
@@ -308,7 +339,9 @@ object YallmoProtocol {
             Chunk.fromIterable((a.pending ++ b.pending).groupBy(p => (p.operationId, p.origin)).values.map { group =>
               group.head.copy(messages = group.flatMap(_.messages))
             }),
-          next = b.next
+          next = b.next,
+          activity =
+            a.activity.map(snapshot => snapshot.copy(running = snapshot.running ++ b.activity.toSeq.flatMap(_.running)))
         )
       )
 

@@ -62,6 +62,44 @@ final class OrchestratorRpcSuite extends ZSuite {
     })
   }
 
+  testZ("session activity is initialized read-only, scoped, payload-free and includes unpublished reservations") {
+    ZIO.scoped(for {
+      configured <- backend
+      master = configured.application.master
+      rpc = new OrchestratorRpc(configured)
+      viewer <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(viewer))
+      request = JsonRpc.Request(Json.Str("activity"), SessionsActivity.method, SessionsActivity.Params()).toJson
+      denied <- rpc.handle(request, viewer)
+      initialized <- init(rpc, viewer, None)
+      id = SessionId.unsafe("unpublished-reservation")
+      unrelated = SessionId.unsafe("unrelated")
+      _ <- ZIO.acquireRelease(master.events.tryAcquireSessions(Set(id)))(_ => master.events.releaseSessions(Set(id)))
+      result <- rpc.handle(request, viewer)
+      filtered <- rpc.handle(
+        JsonRpc
+          .Request(
+            Json.Str("filtered"),
+            SessionsActivity.method,
+            SessionsActivity.Params(SubscriptionScope.Session(unrelated))
+          )
+          .toJson,
+        viewer
+      )
+      sessions <- master.listSessions
+    } yield {
+      assertEquals(error(denied.get).code, ErrorCode.Unauthorized)
+      assert(success[Initialize.Result](initialized).methods.contains(SessionsActivity.method))
+      val observed = success[SessionsActivity.Result](result.get)
+      assertEquals(observed.streamId, master.events.streamId)
+      assertEquals(observed.activity.running, Seq(id))
+      assertEquals(success[SessionsActivity.Result](filtered.get).activity.running, Seq.empty)
+      assert(sessions.isEmpty)
+      assert(!result.get.contains("recoveryId"))
+      assert(!result.get.contains("userId"))
+    })
+  }
+
   testZ("initialize maps defaultTTS to browser, an explicit voice or the first voice for the selected provider") {
     val fabio = UserId("fabio")
     val alice = UserId("alice")
@@ -295,6 +333,7 @@ final class OrchestratorRpcSuite extends ZSuite {
             "sessions.list",
             "sessions.get",
             "sessions.state",
+            "sessions.activity",
             "sessions.rename",
             "sessions.archive",
             "sessions.moveHead",
@@ -330,7 +369,7 @@ final class OrchestratorRpcSuite extends ZSuite {
             "providers.login.cancel"
           )
         )
-        assertEquals(result.methods.size, 37)
+        assertEquals(result.methods.size, 38)
         assertEquals(result.notifications, List(EventsUpdate.method))
         assertEquals(error(changed).code, ErrorCode.Conflict)
         assertEquals(error(removed).code, ErrorCode.Conflict)

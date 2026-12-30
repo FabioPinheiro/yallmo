@@ -18,6 +18,50 @@ final class OrchestrationEventsSuite extends FunSuite {
   )
   private val problem = YallmoError.InvalidConfig("private synthetic storage failure")
 
+  test("admission and activity publication are atomic, scoped, opt-in and independent of storage") {
+    run(for {
+      events <- OrchestrationEvents.make
+      other = SessionId.unsafe("activity-other")
+      future = SessionId.unsafe("not-created-yet")
+      inventory <- events.subscribe(EventScope.Sessions, includeActivity = true)
+      scoped <- events.subscribe(EventScope.Session(id), includeActivity = true)
+      legacy <- events.subscribe(EventScope.Sessions)
+      admitted <- events.tryAcquireSessions(Set(id, future))
+      start <- inventory.take
+      scopedStart <- scoped.take
+      rejected <- events.tryAcquireSessions(Set(id, other))
+      during <- events.activitySnapshot(EventScope.Sessions)
+      filtered <- events.activitySnapshot(EventScope.Session(other))
+      independent <- events.tryAcquireSessions(Set(other))
+      otherStart <- inventory.take
+      _ <- events.releaseSessions(Set(id, future))
+      end <- inventory.take
+      scopedEnd <- scoped.take
+      remaining <- events.runningSessions
+      legacyEvent <- legacy.take.timeout(20.millis)
+      fresh <- OrchestrationEvents.make
+      restarted <- fresh.activitySnapshot(EventScope.Sessions)
+      _ <- ZIO.foreachDiscard(List(inventory, scoped, legacy))(_.close)
+    } yield {
+      assert(admitted && independent && !rejected)
+      val begin = start.change.asInstanceOf[EventUpdate.Activity]
+      assertEquals(begin.sessionIds.toSet, Set(id, future))
+      assert(begin.running)
+      assertEquals(scopedStart.change, EventUpdate.Activity(Seq(id), true, begin.revision))
+      assertEquals(during.running.toSet, Set(id, future))
+      assertEquals(during.revision, begin.revision)
+      assertEquals(filtered.running, Seq.empty)
+      assertEquals(remaining, Set(other))
+      assertEquals(end.sequence, otherStart.sequence + 1)
+      // Unrelated activity consumes no scoped delivery sequence.
+      assertEquals(scopedEnd.sequence, scopedStart.sequence + 1)
+      assert(!end.change.asInstanceOf[EventUpdate.Activity].running)
+      assertEquals(legacyEvent, None)
+      assertEquals(restarted, SessionActivitySnapshot(0L, Seq.empty))
+      assert(events.streamId != fresh.streamId)
+    })
+  }
+
   test("StorageEvents starts storage and live delivery in parallel with one immutable identity") {
     run(for {
       base <- StorageInMemory.make

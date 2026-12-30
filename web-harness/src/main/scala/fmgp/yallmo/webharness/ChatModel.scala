@@ -125,6 +125,11 @@ private[webharness] final case class ChatState(
     moving: Option[SessionId] = None,
     // A captured turn belongs to its stable source, not to the selected composer or mounted view.
     pending: Map[String, ChatPendingTurn] = Map.empty,
+    // Observing a server reservation never creates local submission/recovery ownership.
+    activitySupported: Boolean = false,
+    activityReady: Boolean = false,
+    activityError: String = "",
+    running: Set[String] = Set.empty,
     voiceBusy: Boolean = false,
     listError: String = ""
 ) {
@@ -144,6 +149,12 @@ private[webharness] final case class ChatState(
   def currentPending: Option[ChatPendingTurn] =
     pending.get(active).orElse(current.name.flatMap(id => pending.get(id.value)))
 
+  /** Unknown activity after disconnect/gap is not an idle observation. Local pending ownership stays separate. */
+  def sessionBusy(id: String): Boolean = pending.contains(id) ||
+    (activitySupported && (!activityReady || running.contains(id)))
+
+  def currentRunning: Boolean = running.contains(current.name.fold(active)(_.value))
+
   /** Whether a nonblank draft needs a valid configured agent, used for the inline Send warning. */
   def needsAgent: Boolean = current.draft.trim.nonEmpty && !current.agent.exists(agents.contains)
 
@@ -153,6 +164,9 @@ private[webharness] final case class ChatState(
     else if moving.nonEmpty then Some("Wait for the conversation move to finish.")
     else if voiceBusy then Some("Finish or discard dictation before sending.")
     else if currentPending.nonEmpty then Some("Wait for this conversation's pending turn to finish before sending.")
+    else if activitySupported && !activityReady then
+      Some(if activityError.nonEmpty then activityError else "Wait for server activity to synchronize before sending.")
+    else if currentRunning then Some("This conversation is running. Wait for it to finish before sending.")
     else if current.nameCollision then
       Some("That conversation name already exists. Explicitly resume it or choose another name.")
     else if current.terminalHead.nonEmpty then Some("Wait for canonical history to reconcile the completed turn.")
@@ -187,7 +201,7 @@ private[webharness] final case class ChatState(
     * per-session review and publication guards still apply, even if a different composer is active.
     */
   def canGenerateFromGraph(action: ChatGeneration): Boolean =
-    enabled && generationEnabled && agents.nonEmpty && !pending.contains(
+    enabled && generationEnabled && agents.nonEmpty && !sessionBusy(
       action.source.value
     ) && moving.isEmpty && !voiceBusy &&
       conversations
@@ -246,6 +260,8 @@ private[webharness] final class ChatModel(
   val sessionSnapshots = new EventBus[(SessionSnapshot, Long)]
   private var initializedIdentity = Option.empty[AgentId]
   private var inventory = Option.empty[SessionInventoryFeed]
+  // Application-owned, including Graph with Live paused and while a Chat view is unmounted.
+  private var activityFeed = Option.empty[SessionInventoryFeed]
   private var summaryRevisions = Map.empty[SessionId, Long]
   private var liveSummaries = Map.empty[SessionId, SessionSummary]
   private var mounted = false
@@ -500,6 +516,7 @@ private[webharness] final class ChatModel(
     val wasConnected = connected
     stopRecoveryRead()
     stopInventory()
+    stopActivity()
     summaryRevisions = Map.empty
     liveSummaries = Map.empty
     val firstConnection = connectionInfo.isEmpty
@@ -517,6 +534,8 @@ private[webharness] final class ChatModel(
         enabled = OrchestratorWSClient.canChat(info) && initializedIdentity.nonEmpty,
         generationEnabled = info.identity.role == Role.Operator && info.methods.contains(TurnGenerate.method),
         rewindEnabled = info.identity.role == Role.Operator && info.methods.contains(SessionsMoveHead.method),
+        activitySupported =
+          info.methods.contains(SessionsActivity.method) && info.methods.contains(EventsSubscribe.method),
         agents = agents,
         defaultAgentId = defaultAgent,
         // Reconnecting must preserve explicit selections, including a deliberately cleared selection.
@@ -525,6 +544,7 @@ private[webharness] final class ChatModel(
         else s.conversations
       )
     )
+    startActivity()
     if inventoryEnabled then refreshList()
     if !refreshSessions then retire()
     attach()
@@ -536,6 +556,7 @@ private[webharness] final class ChatModel(
     state.now().moving.foreach(finishMove)
     stopRecoveryRead()
     stopInventory()
+    stopActivity()
     retire()
     // Keep the negotiated capability for a late disconnect callback; enabled gates all actions.
     state.update(_.copy(enabled = false))
@@ -553,6 +574,43 @@ private[webharness] final class ChatModel(
     liveSummaries = Map.empty
     summaryRevisions = Map.empty
     state.update(_.copy(sessions = SessionPresentation.sorted(summaries), listError = ""))
+  }
+
+  private def stopActivity(): Unit = {
+    activityFeed.foreach(_.stop())
+    activityFeed = None
+    state.update(_.copy(activityReady = false, running = Set.empty, activityError = ""))
+  }
+
+  private def startActivity(): Unit = if connected && state.now().activitySupported && activityFeed.isEmpty then {
+    val next = new SessionInventoryFeed(
+      callback => client.subscribeEvents(callback, SubscriptionScope.Sessions(), activity = true),
+      _ => (),
+      _ =>
+        state.update(
+          _.copy(
+            activityReady = false,
+            running = Set.empty,
+            activityError = "Server activity unavailable. Reload history or reconnect before continuing."
+          )
+        ),
+      activity = Some { snapshot =>
+        val previous = state.now()
+        state.update(_.copy(activityReady = true, running = snapshot.running.map(_.value).toSet, activityError = ""))
+        val current = state.now()
+        // A release can occur without a pointer publication (failed tools/head mutation, for example).
+        if previous.currentRunning && !current.currentRunning && mounted && visible && current.current.feedReady &&
+          connectionInfo.exists(_.methods.contains(SessionsState.method))
+        then
+          current.current.snapshot.foreach { session =>
+            stopInspection()
+            edit(current.active)(_.copy(toolCheck = ToolCheck.Checking))
+            inspectTools(session)
+          }
+      }
+    )
+    activityFeed = Some(next)
+    next.start()
   }
 
   private def stopInventory(): Unit = {
@@ -681,7 +739,11 @@ private[webharness] final class ChatModel(
   }
 
   /** Explicit read-only resubscription; successful baseline is required before authoring. */
-  def reload(): Unit = if mounted && connected then { retire(); attach(reviewed = true) }
+  def reload(): Unit = if mounted && connected then {
+    if state.now().activitySupported && !state.now().activityReady then { stopActivity(); startActivity() }
+    retire()
+    attach(reviewed = true)
+  }
 
   /** New conversation is a local draft until its first submission. */
   def newConversation(name: String): Unit = {

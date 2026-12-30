@@ -136,6 +136,7 @@ private[server] final class OrchestratorRpc(
     BlobsList.method,
     BlobsRead.method,
     EventsSubscribe.method,
+    SessionsActivity.method,
     EventsSubscriptions.method,
     EventsUnsubscribe.method
   )
@@ -331,6 +332,12 @@ private[server] final class OrchestratorRpc(
             decode[MessagesRead.Params](params).flatMap(readMessage).flatMap(encode(_))
           case EventsRead.method =>
             decode[EventsRead.Params](params).flatMap(connection.pages.read).flatMap(encode(_))
+          case SessionsActivity.method =>
+            decode[SessionsActivity.Params](params).flatMap(request =>
+              master.events
+                .activitySnapshot(request.scope.domain)
+                .flatMap(activity => encode(SessionsActivity.Result(master.events.streamId, activity)))
+            )
           case EventsSubscribe.method =>
             decode[EventsSubscribe.Params](params).flatMap(subscribeEvents(_, connection))
           case EventsSubscriptions.method =>
@@ -639,7 +646,7 @@ private[server] final class OrchestratorRpc(
               .fail(JsonRpc.Error(ErrorCode.Unauthorized, "Connection closed"))
               .unless(current.isInstanceOf[ConnectionState.Initialized])
             subscription <- master.events
-              .subscribe(request.scope.domain)
+              .subscribe(request.scope.domain, includeActivity = request.activity.contains(true))
               .mapError(_ => JsonRpc.Error(ErrorCode.Busy, "Event capacity exceeded; retry subscription"))
             registration <- connection.active.modify { active =>
               if active.size >= OrchestratorRpc.MaxConnectionSubscriptions || active.values.exists(
@@ -712,6 +719,7 @@ private[server] final class OrchestratorRpc(
               JsonRpc.Error(ErrorCode.Busy, "Event subscription invalidated; resubscribe")
             )
             pending <- subscription.takePendingObservations
+            activity <- master.events.activitySnapshot(request.scope.domain).when(request.activity.contains(true))
             baseline = EventsSubscribe.Result(
               subscription.id,
               master.events.streamId,
@@ -722,7 +730,8 @@ private[server] final class OrchestratorRpc(
               pending.map(p =>
                 EventPending(p.change.operationId, p.change.messages.map(MessageSnapshot.from), p.origin)
               ),
-              request.scope
+              request.scope,
+              activity = activity
             )
             selected <- connection.pages.baseline(baseline)
             result <- encode(selected)
@@ -765,7 +774,8 @@ private[server] final class OrchestratorRpc(
       case EventUpdate.Pending(id, messages)             => EventChange.Pending(id, messages.map(MessageSnapshot.from))
       case EventUpdate.Confirmed(id, messages, sessions) =>
         EventChange.Confirmed(id, messages.map(MessageSnapshot.from), sessions)
-      case EventUpdate.Uncertain(id) => EventChange.Uncertain(id)
+      case EventUpdate.Uncertain(id)                    => EventChange.Uncertain(id)
+      case EventUpdate.Activity(ids, running, revision) => EventChange.Activity(ids, running, revision)
     }
     def notification(selected: EventChange): String = JsonRpc
       .Notification(

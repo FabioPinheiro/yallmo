@@ -25,6 +25,32 @@ Each terminal callback removes only its own pending entry and preserves other dr
 
 Disconnect recovery polls the read-only status endpoint independently for every interrupted turn, with per-source in-flight reads, retry counts and cancellable timers. Finishing one recovery never cancels another. Reconnection invalidates all old callbacks/timers; a changed server instance or unavailable status requires review only for the affected conversations. Authoring requests and recovered completion/speech events are never replayed. The server remains the authority for same-session Busy rejection, including conflicts from other clients and regeneration's destination session.
 
+## Server-observed session activity
+
+`OrchestrationEvents` owns the ephemeral admission set and atomically publishes its changes; `ServerExecutionService`
+uses this same authority for Busy checks, diagnostics and release finalizers. Whole-turn activity is independent of
+canonical transcript revisions, provisional messages and historical tool-recovery hints. Regeneration reserves both
+source and destination, including before the destination is created; conflicting head moves share admission.
+
+The read-only `sessions.activity` method advertises support. `events.subscribe(activity=true)` includes a revisioned
+activity baseline and payload-free activity changes, filtered by the existing authorized scope. Activity revision is
+separate from pointer revision and per-subscription sequence: bootstrap activity fences stale buffered start/release
+updates without discarding independent message events. Legacy subscriptions remain unchanged; no new kinds are sent
+without opt-in. Baseline activity IDs paginate with the same captured revision.
+
+`ChatModel` owns an additional metadata-only activity subscription for its application lifetime, independent of
+Chat/Graph mount, visibility and Graph's Live checkbox. It starts after configuration and stops on disconnect/close.
+This adds one of the connection's eight bounded subscriptions, not a global transcript feed. `ChatState.running` and
+`activityReady` describe observed server ownership; they never create `ChatPendingTurn`, recovery tokens, local timers,
+completion navigation or Auto-read. Sidebar and Chat/Graph authoring gates combine observed activity with local
+pending ownership, checking the affected session only. Unknown activity gates conflicting controls until a fresh
+baseline; a failed feed retries a read-only subscription once and offers explicit reload/reconnect after exhaustion.
+Unrelated idle sessions and New conversation remain usable while a different session runs. Draft editing is retained.
+
+Release can occur with no pointer event, so the selected session's tool-recovery observation is checked again after
+release. Disconnect clears observed activity and readiness, reconnect resubscribes, and restart acquires a new stream
+baseline rather than retaining a stale lock. No authoring request is replayed. The server still rejects race losers Busy.
+
 ## Intended design: a ZIO RPC service
 
 **Proposed, not implemented:** turn the browser RPC client into an application-scoped `YallmoRpcClient` ZIO service, not a wrapper around its current Futures.

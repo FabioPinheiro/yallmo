@@ -227,6 +227,7 @@ private[webharness] final class ConversationGraphModel(
                     sessions += value.id.value -> value
                 }
                 publish()
+              case _: EventChange.Activity   => invalid("Unexpected activity in transcript-only subscription.")
               case _: EventChange.Referenced => invalid("Unresolved graph event reference.")
               case EventChange.Uncertain(_)  => invalid("Graph outcome uncertain. Refresh to recover.")
             }

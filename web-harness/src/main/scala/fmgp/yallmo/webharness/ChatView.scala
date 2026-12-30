@@ -79,7 +79,6 @@ private[webharness] object ChatView {
       value <-- query.signal,
       onInput.mapToValue --> query.writer
     )
-    val pending = state.map(_.pending).distinct
     def running(turn: Option[ChatPendingTurn]) = turn match {
       case Some(value) => span(cls := "session-running", if value.recovering then " · Recovering" else " · Running")
       case None        => emptyNode
@@ -171,7 +170,11 @@ private[webharness] object ChatView {
                                                    else "")
                 ),
                 draftIndicator(id),
-                child <-- pending.map(_.get(id)).distinct.map(running)
+                child <-- state.map(s => (s.pending.get(id), s.running.contains(id))).distinct.map {
+                  case (Some(turn), _) => running(Some(turn))
+                  case (None, true)    => span(cls := "session-running", " · Running")
+                  case _               => emptyNode
+                }
               ),
               onClick --> (_ => selectSession(id))
             )
@@ -437,15 +440,20 @@ private[webharness] object ChatView {
       followTarget = Some(element.scrollTop)
     }
     val progress = state
-      .map(_.currentPending)
+      .map(s => (s.currentPending, s.currentRunning))
       .distinct
-      .map(_.map { turn =>
-        span(
-          cls := "usage-progress",
-          span(role := "status", if turn.recovering then "Recovering turn" else TurnProgress.working(turn.agent)),
-          TurnProgress.timer(turn.startedAtNanos)
-        )
-      })
+      .map {
+        case (Some(turn), _) =>
+          Some(
+            span(
+              cls := "usage-progress",
+              span(role := "status", if turn.recovering then "Recovering turn" else TurnProgress.working(turn.agent)),
+              TurnProgress.timer(turn.startedAtNanos)
+            )
+          )
+        case (None, true) => Some(span(cls := "usage-progress", "Running on server"))
+        case _            => None
+      }
     // Keep recovery and failure guidance in the transcript, not the live timer.
     val status = state.map { s =>
       val recovering = s.currentPending.exists(_.recovering)
@@ -454,6 +462,10 @@ private[webharness] object ChatView {
           Option
             .when(s.current.notice.nonEmpty)(s.current.notice)
             .getOrElse("Recovering the original turn; no prompt will be resent…")
+        else if s.currentRunning && s.currentPending.isEmpty then
+          "This conversation is running on the server. You can use another conversation while it finishes."
+        else if s.activitySupported && !s.activityReady then
+          if s.activityError.nonEmpty then s.activityError else "Synchronizing server activity…"
         else ""
       (waiting, if recovering then "" else s.current.notice)
     }.distinct

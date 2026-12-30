@@ -1691,7 +1691,6 @@ final class AgentsInvokeSuite extends FunSuite {
         )
         .provide(ZLayer.succeed(httpClient.getOrElse(fakeClient(respond))))
       scope <- ZIO.service[Scope]
-      inFlight <- Ref.make(Set.empty[SessionId])
       continuations <- Ref.make(Map.empty[SessionId, (AgentId, Set[fmgp.yallmo.model.llm.ProviderContinuation])])
       captures <- Ref.make(VectorMap.empty[SessionId, Path])
       recovery <- TurnRecoveryRegistry.make()
@@ -1705,7 +1704,6 @@ final class AgentsInvokeSuite extends FunSuite {
         Path.of("."),
         providers,
         scope,
-        inFlight,
         continuations,
         captures,
         recovery

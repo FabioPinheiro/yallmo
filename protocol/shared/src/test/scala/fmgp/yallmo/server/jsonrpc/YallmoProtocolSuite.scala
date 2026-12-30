@@ -8,6 +8,7 @@ import fmgp.yallmo.orchestration.{
   EventMessage,
   EventSession,
   Session,
+  SessionActivitySnapshot,
   SessionId,
   SessionInfo,
   SessionMetadata,
@@ -38,6 +39,21 @@ final class YallmoProtocolSuite extends FunSuite {
   private val agentId = AgentId("agent1")
   private val head = MessageId.unsafe("sha256:" + "a" * 64)
   private val blobId = BlobId.from("00000000-0000-0000-0000-000000000001").fold(fail(_), identity)
+
+  test("session activity is an explicit opt-in with backward-compatible absent wire fields") {
+    val legacy = EventsSubscribe.Params("legacy", SubscriptionScope.Sessions())
+    assert(!legacy.toJson.contains("activity"))
+    val opted = legacy.copy(activity = Some(true))
+    assertEquals(opted.toJson.fromJson[EventsSubscribe.Params], Right(opted))
+    val baseline = EventsSubscribe.Result("sub", "stream", "nonce", 0L, Nil, Nil, Chunk.empty)
+    assert(!baseline.toJson.contains("activity"))
+    val running = baseline.copy(activity = Some(SessionActivitySnapshot(42L, Seq(sessionId))))
+    assertEquals(running.toJson.fromJson[EventsSubscribe.Result], Right(running))
+    val event: EventChange = EventChange.Activity(Seq(sessionId), running = false, revision = 43L)
+    assertEquals(event.toJson.fromJson[EventChange], Right(event))
+    assertEquals(SessionsActivity.Params().toJson.fromJson[SessionsActivity.Params], Right(SessionsActivity.Params()))
+    assertEquals(SessionsActivity.method, "sessions.activity")
+  }
 
   test("session creation keeps legacy requests and carries optional display titles") {
     val legacy = s"""{"name":"s1","head":"${MessageId.value(head)}"}"""

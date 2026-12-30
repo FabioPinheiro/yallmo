@@ -1,7 +1,7 @@
 package fmgp.yallmo.webharness
 
 import fmgp.yallmo.model.AgentId
-import fmgp.yallmo.orchestration.{EventSession, SessionId, SessionInfo}
+import fmgp.yallmo.orchestration.{EventSession, SessionActivitySnapshot, SessionId, SessionInfo}
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import munit.FunSuite
 import scala.collection.mutable
@@ -23,7 +23,10 @@ final class SessionInventoryFeedSuite extends FunSuite {
   private class Source(val callback: EventsUpdate.Params => Unit) {
     val result = Promise[EventsSubscribe.Result]()
     var cancelled = false
-    def baseline(sessions: Seq[EventSession] = List(session(2))): Unit = result.success(
+    def baseline(
+        sessions: Seq[EventSession] = List(session(2)),
+        activity: Option[SessionActivitySnapshot] = None
+    ): Unit = result.success(
       EventsSubscribe.Result(
         "inventory",
         "stream",
@@ -32,13 +35,14 @@ final class SessionInventoryFeedSuite extends FunSuite {
         Nil,
         sessions,
         Chunk.empty,
-        SubscriptionScope.Sessions()
+        SubscriptionScope.Sessions(),
+        activity = activity
       )
     )
     def event(sequence: Long, change: EventChange, stream: String = "stream"): Unit =
       callback(EventsUpdate.Params("inventory", stream, "nonce", sequence, change))
   }
-  private class Harness {
+  private class Harness(observeActivity: Boolean = false) {
     private val callbacks = mutable.Queue.empty[Runnable]
     given ExecutionContext = new ExecutionContext {
       def execute(runnable: Runnable): Unit = callbacks.enqueue(runnable)
@@ -47,6 +51,7 @@ final class SessionInventoryFeedSuite extends FunSuite {
     val sources = mutable.ArrayBuffer.empty[Source]
     val errors = mutable.ArrayBuffer.empty[String]
     val snapshots = mutable.ArrayBuffer.empty[List[EventSession]]
+    val activities = mutable.ArrayBuffer.empty[SessionActivitySnapshot]
     val feed = new SessionInventoryFeed(
       callback => {
         val source = new Source(callback)
@@ -54,7 +59,8 @@ final class SessionInventoryFeedSuite extends FunSuite {
         EventSubscription(source.result.future, () => source.cancelled = true)
       },
       value => { snapshots += value; () },
-      reason => { errors += reason; () }
+      reason => { errors += reason; () },
+      activity = Option.when(observeActivity)(snapshot => { activities += snapshot; () })
     )
     def flush(): Unit = while callbacks.nonEmpty do callbacks.dequeue().run()
     def start(): Source = { feed.start(); sources.last }
@@ -104,6 +110,51 @@ final class SessionInventoryFeedSuite extends FunSuite {
       assertEquals(h.snapshots.last, List(session(2)))
       h.feed.stop()
     }
+  }
+
+  test("activity baseline fences stale early start/stop events independently of pointer revisions") {
+    val h = new Harness(observeActivity = true)
+    val source = h.start()
+    source.event(11, EventChange.Activity(Seq(id), true, 20L))
+    source.event(12, EventChange.Activity(Seq(id), false, 21L))
+    source.baseline(activity = Some(SessionActivitySnapshot(22L, Seq(id))))
+    h.flush()
+    assertEquals(h.activities.toList, List(SessionActivitySnapshot(22L, Seq(id))))
+    source.event(13, EventChange.Confirmed("pointer", Nil, List(session(100))))
+    source.event(14, EventChange.Activity(Seq(id), false, 23L))
+    assertEquals(h.activities.last, SessionActivitySnapshot(23L, Seq.empty))
+    assertEquals(h.snapshots.last, List(session(100)))
+    source.event(15, EventChange.Activity(Seq(id), true, 24L))
+    assertEquals(h.activities.last.running, Seq(id))
+    assert(h.errors.isEmpty)
+    h.feed.stop()
+  }
+
+  test("missing activity baseline fails closed; replacement and stream restart discard old observations") {
+    val h = new Harness(observeActivity = true)
+    val source = h.start()
+    source.baseline()
+    h.flush()
+    assert(h.errors.nonEmpty)
+    assert(h.activities.isEmpty)
+    val replacement = h.sources.last
+    replacement.result.success(
+      EventsSubscribe.Result(
+        "inventory",
+        "new-stream",
+        "nonce",
+        0L,
+        Nil,
+        Nil,
+        Chunk.empty,
+        SubscriptionScope.Sessions(),
+        activity = Some(SessionActivitySnapshot(0L, Nil))
+      )
+    )
+    h.flush()
+    source.event(11, EventChange.Activity(Seq(id), true, 100L))
+    assertEquals(h.activities.last, SessionActivitySnapshot(0L, Nil))
+    h.feed.stop()
   }
 
   test("stop cancels the subscription and ignores a late bootstrap response") {

@@ -91,12 +91,20 @@ private[server] final class EventPages private (state: Ref.Synchronized[EventPag
   }
 
   def baseline(value: EventsSubscribe.Result): IO[JsonRpc.Error, EventsSubscribe.Result] = {
-    val empty = value.copy(messages = Seq.empty, sessions = Seq.empty, pending = Chunk.empty, next = None)
+    val empty = value.copy(
+      messages = Seq.empty,
+      sessions = Seq.empty,
+      pending = Chunk.empty,
+      next = None,
+      activity = value.activity.map(_.copy(running = Seq.empty))
+    )
     val items = value.messages.map(m => empty.copy(messages = Seq(m))) ++
       value.sessions.map(s => empty.copy(sessions = Seq(s))) ++ value.pending.flatMap { p =>
         if p.messages.isEmpty then Seq(empty.copy(pending = Chunk(p)))
         else p.messages.map(m => empty.copy(pending = Chunk(p.copy(messages = Seq(m)))))
-      }
+      } ++ value.activity.toSeq.flatMap(snapshot =>
+        snapshot.running.map(id => empty.copy(activity = Some(snapshot.copy(running = Seq(id)))))
+      )
     val pages = scala.collection.mutable.ArrayBuffer.empty[EventsSubscribe.Result]
     var page = empty
     var count = 0
@@ -171,6 +179,8 @@ private[server] object EventPages {
       pending =
         Chunk.fromIterable((a.pending ++ b.pending).groupBy(p => (p.operationId, p.origin)).values.map { group =>
           group.head.copy(messages = group.flatMap(_.messages))
-        })
+        }),
+      activity =
+        a.activity.map(snapshot => snapshot.copy(running = snapshot.running ++ b.activity.toSeq.flatMap(_.running)))
     )
 }

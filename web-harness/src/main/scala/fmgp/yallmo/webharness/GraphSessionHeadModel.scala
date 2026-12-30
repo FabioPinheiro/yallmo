@@ -22,7 +22,8 @@ private[webharness] final class GraphSessionHeadModel(
     read: SessionId => Future[SessionState],
     connectionVersion: () => Long,
     otherBusy: () => Boolean,
-    updated: SessionState => Unit
+    updated: SessionState => Unit,
+    sessionBusy: SessionId => Boolean = _ => false
 )(using ExecutionContext) {
   val enabled = Var(false)
   val drafts = Var(Map.empty[SessionId, GraphSessionHeadDraft])
@@ -57,32 +58,37 @@ private[webharness] final class GraphSessionHeadModel(
   }
 
   def save(id: SessionId): Unit =
-    drafts.now().get(id).filter(d => enabled.now() && !otherBusy() && !d.saving && !d.needsRefresh).foreach { draft =>
-      MessageId.from(draft.head).toOption.filterNot(head => draft.expectedHead.contains(head)).foreach { head =>
-        val current = epoch
-        val connection = connectionVersion()
-        edit(id)(_.copy(saving = true, notice = ""))
-        move(SessionsMoveHead.Params(id, draft.expectedHead, head)).onComplete { result =>
-          if current == epoch then {
-            if connection != connectionVersion() then disable()
-            else
-              result match {
-                case Success(snapshot) if snapshot.id == id && snapshot.head.contains(head) =>
-                  updated(snapshot)
-                  edit(id)(_.copy(saving = false, expectedHead = snapshot.head, notice = "Session head updated."))
-                case _ =>
-                  edit(id)(
-                    _.copy(
-                      saving = false,
-                      needsRefresh = true,
-                      notice = "The head changed or the outcome is unknown. Reload the current head, then review your target before updating again."
+    drafts
+      .now()
+      .get(id)
+      .filter(d => enabled.now() && !otherBusy() && !sessionBusy(id) && !d.saving && !d.needsRefresh)
+      .foreach { draft =>
+        MessageId.from(draft.head).toOption.filterNot(head => draft.expectedHead.contains(head)).foreach { head =>
+          val current = epoch
+          val connection = connectionVersion()
+          edit(id)(_.copy(saving = true, notice = ""))
+          move(SessionsMoveHead.Params(id, draft.expectedHead, head)).onComplete { result =>
+            if current == epoch then {
+              if connection != connectionVersion() then disable()
+              else
+                result match {
+                  case Success(snapshot) if snapshot.id == id && snapshot.head.contains(head) =>
+                    updated(snapshot)
+                    edit(id)(_.copy(saving = false, expectedHead = snapshot.head, notice = "Session head updated."))
+                  case _ =>
+                    edit(id)(
+                      _.copy(
+                        saving = false,
+                        needsRefresh = true,
+                        notice =
+                          "The head changed or the outcome is unknown. Reload the current head, then review your target before updating again."
+                      )
                     )
-                  )
-              }
+                }
+            }
           }
         }
       }
-    }
 
   def refresh(id: SessionId): Unit =
     drafts.now().get(id).filter(d => enabled.now() && !d.saving).foreach { _ =>

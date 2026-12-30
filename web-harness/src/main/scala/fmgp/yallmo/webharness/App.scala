@@ -116,7 +116,8 @@ object App {
         chat.state.now().voiceBusy || scalamode.state
           .now()
           .pending || branch.state.now().pending.nonEmpty,
-      headUpdates.emit
+      headUpdates.emit,
+      sessionBusy = id => chat.state.now().sessionBusy(id.value)
     )
     val sessionCreations = new GraphSessionCreateModel(
       client.createSession,

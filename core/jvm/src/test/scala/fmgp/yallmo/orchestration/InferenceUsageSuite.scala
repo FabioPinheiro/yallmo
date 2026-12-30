@@ -466,9 +466,9 @@ final class InferenceUsageSuite extends FunSuite {
             assertEquals(replayed.inference.flatMap(_.usage), Some(expected))
             assert(replayed.inference.map(_.turnId) != original.inference.map(_.turnId))
             val observedOriginal = observations.flatMap(_.change match {
-              case EventUpdate.Pending(_, messages)      => messages.filter(_.id == original.id)
-              case EventUpdate.Confirmed(_, messages, _) => messages.filter(_.id == original.id)
-              case _: EventUpdate.Uncertain              => Seq.empty
+              case EventUpdate.Pending(_, messages)                   => messages.filter(_.id == original.id)
+              case EventUpdate.Confirmed(_, messages, _)              => messages.filter(_.id == original.id)
+              case _: EventUpdate.Uncertain | _: EventUpdate.Activity => Seq.empty
             })
             assertEquals(observedOriginal, List.fill(2)(EventMessage.from(original)))
           }

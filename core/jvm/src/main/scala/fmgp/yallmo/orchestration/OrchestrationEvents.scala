@@ -6,7 +6,9 @@ import java.util.UUID
 import zio.*
 import zio.json.*
 
-/** One storage owner's ephemeral fan-out. No history, authoring replay, or cross-process filesystem watch. */
+/** One storage owner's ephemeral fan-out and session-admission authority. No history, authoring replay, or
+  * cross-process filesystem watch. Admission changes publish atomically without holding a turn-length lock.
+  */
 final class OrchestrationEvents private (
     private[orchestration] val mutationGate: Semaphore,
     state: Ref.Synchronized[OrchestrationEvents.State],
@@ -19,7 +21,7 @@ final class OrchestrationEvents private (
   /** Register before reading inventory. Pending writes that began before registration are included explicitly. */
   def subscribe: IO[String, Subscription] = subscribe(EventScope.All)
 
-  def subscribe(scope: EventScope): IO[String, Subscription] =
+  def subscribe(scope: EventScope, includeActivity: Boolean = false): IO[String, Subscription] =
     for {
       queue <- Queue.dropping[(SequencedEventUpdate, Long)](MaxQueuedEvents)
       failed <- Promise.make[Nothing, String]
@@ -31,13 +33,47 @@ final class OrchestrationEvents private (
         then ZIO.fail("Event capacity exceeded; resubscribe")
         else {
           val id = UUID.randomUUID().toString
-          val subscription = new Subscription(id, current.sequence, scope, bootstrap, queue, failed, bytes, this)
+          val subscription =
+            new Subscription(id, current.sequence, scope, includeActivity, bootstrap, queue, failed, bytes, this)
           bootstrap
             .set(pending)
             .as((subscription, current.copy(subscribers = current.subscribers.updated(id, subscription))))
         }
       }
     } yield subscription
+
+  /** The admission set and its publication share one serialized state transition. No turn-length lock is held. Callers
+    * must acquire/release uninterruptibly (normally via acquireReleaseWith).
+    */
+  def tryAcquireSessions(ids: Set[SessionId]): UIO[Boolean] =
+    state.modifyZIO { current =>
+      if ids.exists(current.running.contains) then ZIO.succeed((false, current))
+      else activityTransition(current, ids, running = true).map(next => (true, next))
+    }
+
+  def releaseSessions(ids: Set[SessionId]): UIO[Unit] =
+    state.updateZIO(current => activityTransition(current, ids, running = false))
+
+  def runningSessions: UIO[Set[SessionId]] = state.get.map(_.running)
+
+  /** Registered subscriptions buffer transitions before this read. Its own revision fences older buffered activity,
+    * independently of the storage snapshot's pointer revision and the subscription-local delivery sequence.
+    */
+  def activitySnapshot(scope: EventScope): UIO[SessionActivitySnapshot] = state.get.map { current =>
+    val selected = scope match {
+      case EventScope.Session(id) => current.running.filter(_ == id)
+      case _                      => current.running
+    }
+    SessionActivitySnapshot(current.sequence, selected.toSeq.sortBy(_.value))
+  }
+
+  private def activityTransition(current: State, ids: Set[SessionId], running: Boolean): UIO[State] = {
+    val revision = current.sequence + 1
+    val change = EventUpdate.Activity(ids.toSeq.sortBy(_.value), running, revision)
+    broadcast(current, SequencedEventUpdate(revision, change)).as(
+      current.copy(sequence = revision, running = if running then current.running ++ ids else current.running -- ids)
+    )
+  }
 
   private def remove(id: String): UIO[Unit] =
     state.update(current => current.copy(subscribers = current.subscribers - id))
@@ -100,30 +136,41 @@ final class OrchestrationEvents private (
       ancestors: Map[SessionId, Seq[EventMessage]] = Map.empty
   ): UIO[Unit] =
     ZIO.foreachDiscard(current.subscribers.values) { subscriber =>
-      val selected = subscriber.scope match {
-        case EventScope.All      => Some(event)
-        case EventScope.Sessions =>
-          event.change match {
-            case EventUpdate.Confirmed(operation, _, metadata) if metadata.nonEmpty =>
-              Some(event.copy(change = EventUpdate.Confirmed(operation, Chunk.empty, metadata)))
-            case _: EventUpdate.Uncertain if event.origin.nonEmpty => Some(event)
-            case _                                                 => None
+      val selected = event.change match {
+        case EventUpdate.Activity(ids, running, revision) =>
+          val selectedIds = subscriber.scope match {
+            case EventScope.Session(id) => ids.filter(_ == id)
+            case _                      => ids
           }
-        case scope @ EventScope.Session(id) =>
-          event.change match {
-            case EventUpdate.Confirmed(operationId, messages, metadata) =>
-              val pointers = metadata.filter(_.id == id)
-              Option.when(accepts(scope, event.origin) || pointers.nonEmpty)(
-                event.copy(change =
-                  EventUpdate.Confirmed(
-                    operationId,
-                    (messages.filter(_ => accepts(scope, event.origin)) ++ ancestors.getOrElse(id, Seq.empty))
-                      .distinctBy(_.id),
-                    pointers
+          Option.when(subscriber.includeActivity && selectedIds.nonEmpty)(
+            event.copy(change = EventUpdate.Activity(selectedIds, running, revision))
+          )
+        case _ =>
+          subscriber.scope match {
+            case EventScope.All      => Some(event)
+            case EventScope.Sessions =>
+              event.change match {
+                case EventUpdate.Confirmed(operation, _, metadata) if metadata.nonEmpty =>
+                  Some(event.copy(change = EventUpdate.Confirmed(operation, Chunk.empty, metadata)))
+                case _: EventUpdate.Uncertain if event.origin.nonEmpty => Some(event)
+                case _                                                 => None
+              }
+            case scope @ EventScope.Session(id) =>
+              event.change match {
+                case EventUpdate.Confirmed(operationId, messages, metadata) =>
+                  val pointers = metadata.filter(_.id == id)
+                  Option.when(accepts(scope, event.origin) || pointers.nonEmpty)(
+                    event.copy(change =
+                      EventUpdate.Confirmed(
+                        operationId,
+                        (messages.filter(_ => accepts(scope, event.origin)) ++ ancestors.getOrElse(id, Seq.empty))
+                          .distinctBy(_.id),
+                        pointers
+                      )
+                    )
                   )
-                )
-              )
-            case _ => Option.when(accepts(scope, event.origin))(event)
+                case _ => Option.when(accepts(scope, event.origin))(event)
+              }
           }
       }
       ZIO.foreachDiscard(selected)(subscriber.offer)
@@ -148,7 +195,8 @@ object OrchestrationEvents {
       pending: Map[String, PendingObservation] = Map.empty,
       pendingBytes: Long = 0L,
       untrackedPending: Long = 0L,
-      subscribers: Map[String, Subscription] = Map.empty
+      subscribers: Map[String, Subscription] = Map.empty,
+      running: Set[SessionId] = Set.empty
   )
 
   final case class PendingObservation(change: EventUpdate.Pending, origin: Option[EventOrigin])
@@ -174,7 +222,8 @@ object OrchestrationEvents {
           .sum + s.meta.fold(0L)(_.toJson.getBytes(UTF_8).length.toLong) +
           s.info.fold(0L)(_.toJson.getBytes(UTF_8).length.toLong)
       )
-    case _: EventUpdate.Uncertain => 256L
+    case _: EventUpdate.Uncertain        => 256L
+    case EventUpdate.Activity(ids, _, _) => 256L + ids.map(_.value.getBytes(UTF_8).length.toLong * 6L).sum
   })
 
   private def publicBytes(messages: Seq[EventMessage]): Long =
@@ -189,6 +238,7 @@ object OrchestrationEvents {
       val id: String,
       val startSequence: Long,
       val scope: EventScope,
+      val includeActivity: Boolean,
       bootstrap: Ref[Chunk[PendingObservation]],
       queue: Queue[(SequencedEventUpdate, Long)],
       failed: Promise[Nothing, String],
@@ -234,6 +284,7 @@ object OrchestrationEvents {
             case EventUpdate.Pending(_, messages)             => ("pending", messages.size, 0)
             case EventUpdate.Confirmed(_, messages, sessions) => ("confirmed", messages.size, sessions.size)
             case _: EventUpdate.Uncertain                     => ("uncertain", 0, 0)
+            case EventUpdate.Activity(ids, _, _)              => ("activity", 0, ids.size)
           }
           val (eventScope, sessionId) = scope match {
             case EventScope.All         => ("all", Option.empty[String])

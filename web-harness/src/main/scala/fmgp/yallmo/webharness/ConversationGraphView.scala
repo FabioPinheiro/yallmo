@@ -200,8 +200,8 @@ private[webharness] object ConversationGraphView {
             busy
               .combineWith(branch.state.signal, chat.state.signal)
               .map((busy, state, s) =>
-                busy || state.pending.nonEmpty || s.pending
-                  .contains(id) || s.moving.nonEmpty || (s.active == id && s.toolRecovery.nonEmpty)
+                busy || state.pending.nonEmpty || s
+                  .sessionBusy(id) || s.moving.nonEmpty || (s.active == id && s.toolRecovery.nonEmpty)
               ),
             navigateMessage,
             session => graph.foreach(_.navigateSession(session))
@@ -342,7 +342,7 @@ private[webharness] object ConversationGraphView {
       titleUpdates --> model.acceptTitleInfo,
       headUpdates --> { snapshot =>
         model.acceptSessionHead(snapshot)
-        if selectedSession.now().contains(snapshot.id.value) && !chat.state.now().pending.contains(snapshot.id.value)
+        if selectedSession.now().contains(snapshot.id.value) && !chat.state.now().sessionBusy(snapshot.id.value)
         then chat.reload()
       },
       creations.created.events --> model.acceptCreatedSession,

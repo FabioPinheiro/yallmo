@@ -17,6 +17,11 @@ enum EventScope {
 /** Observation provenance only. A persisted object is not necessarily on this session's canonical head. */
 final case class EventOrigin(sessionId: SessionId, turnId: Option[String] = None)
 
+/** Ephemeral admission state, independent of transcript/head revisions. Absent IDs are idle at `revision`. Includes
+  * reservations for sessions not yet created (e.g. regeneration destinations). Never persisted.
+  */
+final case class SessionActivitySnapshot(revision: Long, running: Seq[SessionId])
+
 /** Process-local canonical session snapshot. `revision` orders live outcomes; it is distinct from the durable
   * info/archive revision in `meta` and is not a durable replay cursor.
   */
@@ -98,11 +103,12 @@ object EventMessage {
   )
 }
 
-/** Only public message observations enter live fan-out. */
+/** Public message observations and payload-free admission changes enter live fan-out. */
 enum EventUpdate {
   case Pending(operationId: String, messages: Seq[EventMessage])
   case Confirmed(operationId: String, messages: Seq[EventMessage], sessions: Seq[EventSession])
   case Uncertain(operationId: String)
+  case Activity(sessionIds: Seq[SessionId], running: Boolean, revision: Long)
 }
 
 final case class SequencedEventUpdate(sequence: Long, change: EventUpdate, origin: Option[EventOrigin] = None)

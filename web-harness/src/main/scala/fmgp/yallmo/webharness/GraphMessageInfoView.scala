@@ -172,6 +172,14 @@ private[webharness] object GraphMessageInfoView {
               if turn.recovering then "Checking the original turn’s status; no request will be replayed."
               else s"${TurnProgress.working(turn.agent)} from session ${turn.conversation}"
             }
+            .orElse(
+              choice
+                .filter(a => state.running.contains(a.source.value))
+                .map(a => s"Session ${a.source.value} is running on the server.")
+            )
+            .orElse(Option.when(state.activitySupported && !state.activityReady)(if state.activityError.nonEmpty then
+              state.activityError
+            else "Synchronizing server activity…"))
             .orElse(choice.flatMap(a => state.conversations.get(a.source.value)).filter(_.reviewRequired).map(_.notice))
           (notice, pending.map(_.startedAtNanos))
         }

@@ -224,7 +224,8 @@ final class OrchestratorWSClient private[webharness] (
   /** Install before sending: server events may precede the bootstrap response. */
   private[webharness] def subscribeEvents(
       listener: EventsUpdate.Params => Unit,
-      scope: SubscriptionScope = SubscriptionScope.All()
+      scope: SubscriptionScope = SubscriptionScope.All(),
+      activity: Boolean = false
   ): EventSubscription = {
     if eventListeners.size >= 8 then
       return EventSubscription(Future.failed(new RuntimeException("Too many event subscriptions")), () => ())
@@ -243,7 +244,7 @@ final class OrchestratorWSClient private[webharness] (
     val result =
       request[EventsSubscribe.Params, EventsSubscribe.Result](
         EventsSubscribe.method,
-        EventsSubscribe.Params(nonce, scope)
+        EventsSubscribe.Params(nonce, scope, Option.when(activity)(true))
       )
         .flatMap { value =>
           if value.nonce != nonce || value.scope != scope || value.subscriptionId.isEmpty || value.streamId.isEmpty || value.startSequence < 0

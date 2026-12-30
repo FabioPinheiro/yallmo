@@ -554,6 +554,23 @@ Turn submission has no read deadline; ordinary reads and diagnostics remain boun
 per-conversation drafts live at application root and survive tab/session navigation, but not page reloads.
 New messages, including pending cards, follow the scroll position only when near the bottom.
 
+When `sessions.activity` is advertised, one application-owned metadata-only subscription opts into authoritative
+session activity. A fresh revisioned baseline covers opening a session mid-turn; activity updates cover admission
+through release, not just tool work or message publication. Chat/Graph show Running and gate Send,
+Continue/Regenerate and conflicting head edits for the affected sessions, including regeneration's reserved destination.
+Other idle sessions and New conversation remain usable. This feed stays active when Graph Live is paused or Chat
+is unmounted; it consumes one of the connection's eight bounded subscription slots. Unknown activity waits for a new
+baseline rather than assuming idle. Read-only resubscription is attempted once after a feed error; Reload history,
+Reload conversations or Reconnect can recover after exhaustion. Disconnect/restart clears the old observation.
+Observed activity is not a locally pending request: it never creates recovery ownership, completion navigation,
+authoring replay or Auto-read. Older servers and non-opted-in subscribers retain their previous behavior; server Busy
+admission remains authoritative for all clients.
+The synthetic `vite/e2e/session-activity.spec.js` exercises independent browser contexts, admission observed live or
+from a mid-turn baseline, success/failure, reconnect/restart, and Graph authoring while Live is paused. Run it with
+`npm --prefix web-harness/vite run test:recovery -- session-activity.spec.js`; no configured providers or user sessions
+are accessed. Server submission tests separately cover real independent WebSocket connections and regeneration's
+source/destination reservations.
+
 Failures preserve your next draft. A known accepted prompt is not copied back into the composer. On a generation-capable
 server, Chat refreshes saved history before enabling Retry. Unknown outcomes require explicit review. A rejected first
 submission retains a local draft without inventing a remote session.

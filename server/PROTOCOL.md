@@ -213,11 +213,11 @@ The query does not subscribe, unsubscribe, read history, consume events, or rese
 `startSequence` is the original subscription baseline, not the current delivery cursor or a replay position.
 With no active registrations it returns `[]`; descriptors contain no messages, session snapshots, or pending payloads.
 
-`EventsSubscribe.Result` contains `{subscriptionId, streamId, nonce, startSequence, messages, sessions, pending, scope, next?}`;
+`EventsSubscribe.Result` contains `{subscriptionId, streamId, nonce, startSequence, messages, sessions, pending, scope, next?, activity?}`;
 `scope` echoes the accepted selection:
 
 - Inventory scope returns session metadata only: `messages` and `pending` are always empty; large metadata inventories still use `next` pages.
-  It sends only confirmed metadata updates (plus uncertainty invalidation), never pending transcript observations.
+  It sends confirmed metadata updates (plus uncertainty invalidation and explicitly opted-in activity), never pending transcript observations.
   Chat subscribes to inventory and the selected session independently; the sidebar never needs a global graph baseline.
 - `messages`: canonical public `MessageSnapshot` **headers**, with content omitted and no opaque provider continuations.
 - `sessions`: `EventSession = {id, agentIds, messageCount, head?, revision, error?, meta?, info?}`. After a successful inventory
@@ -233,6 +233,34 @@ With no active registrations it returns `[]`; descriptors contain no messages, s
   missing stored ancestors) fail bootstrap with sanitized errors and tear down the subscription, rather than inventing
   an empty canonical head. Unrelated corrupt sessions do not participate in a session-scoped read.
 
+### Session execution activity
+
+The read-only `sessions.activity` method accepts `{scope?: SubscriptionScope}` (default inventory) and returns
+`{streamId, activity: {revision, running: [SessionId]}}`. Its presence in `initialize.methods` advertises support.
+It has the same initialized Viewer read authorization and scope filtering as event subscriptions; it does not expose
+request IDs, recovery tokens, identities or execution details. This snapshot alone is advisory, not a reservation.
+
+For live observation, send `events.subscribe` with `activity: true`. The captured, paginated baseline includes
+`activity: {revision, running}` even if the set is empty. A missing ID is idle **at that activity revision**. Activity
+can include reserved IDs not yet present in storage, including regeneration's destination. Each activity fragment
+in a baseline page has the same revision; concatenate `running` across pages before declaring readiness.
+Opted-in feeds additionally receive `change: {kind: "activity", sessionIds: [...], running: Boolean, revision}`.
+A session scope receives only its own ID; inventory/all scopes receive the affected IDs. Activity has no origin.
+Legacy subscriptions omit `activity` and receive neither this baseline field nor activity changes; existing wire
+shapes and event kinds remain unchanged unless the client explicitly opts in.
+
+Admission and activity publication use one serialized in-memory authority. Submit, Continue/Regenerate (both source
+and destination), and conflicting session-head moves acquire the same gate. Release is finalized on success,
+failure or interruption, not inferred from a message, tool result or unchanged head. Work survives caller disconnect;
+application shutdown finalizes it. No execution lock is persisted, and a new process has a new stream identity.
+
+Register before reading the baseline, buffer early notifications, and track activity revision independently of
+`EventSession.revision` and subscription delivery sequence. Ignore buffered activity at or below the activity
+baseline revision, then apply newer start/release updates. A storage snapshot may be newer or older than an activity
+observation; never let a pointer revision overwrite activity. Gaps, failed subscriptions, disconnect and changed
+stream identity require a fresh authoritative baseline rather than assuming idle or retaining a stale lock.
+The server's Busy admission remains the race/correctness authority; an idle observation is never permission to bypass it.
+
 Notifications have exactly the JSON-RPC notification envelope, with no request ID/result/error:
 
 ```json
@@ -240,7 +268,7 @@ Notifications have exactly the JSON-RPC notification envelope, with no request I
 ```
 
 `change.kind` is `pending` (`operationId`, public `messages`), `confirmed` (`operationId`, public `messages`, canonical
-`sessions`), or `uncertain` (`operationId`). Notification params additionally carry optional
+`sessions`), `uncertain` (`operationId`), or opted-in `activity` (above). Notification params additionally carry optional
 `origin: {sessionId, turnId?}`. The same origin appears on bootstrap pending observations. It describes the execution
 that produced the observation, **not ownership of Message or proof of canonical membership**. Session submissions
 allocate a server-generated opaque turn ID before the prompt write; the prompt and inherited managed-writer fibers
@@ -317,7 +345,7 @@ Public header projection happens before event queues retain or account for obser
 string merely to discard it. Snapshot-bearing session/history/list and branch execution replies also contain headers.
 
 Every `events.subscribe` scope uses connection-owned, fixed-membership continuation pages. Each ordinary page contains
-at most **128** message/session/pending entries and targets **256 KiB encoded JSON**. The first page is returned inline;
+at most **128** message/session/pending/activity-ID entries and targets **256 KiB encoded JSON**. The first page is returned inline;
 `next` identifies an immutable serialized `EventsSubscribe.Result` page with the same subscription, stream, nonce,
 start sequence and scope. No mutable timestamp offsets are used. Appends (including backdated/disconnected objects)
 cannot shift captured membership between pages. Pending operations may span pages: merge their messages by operation
@@ -416,7 +444,8 @@ watch, or persistence-format migration. Direct external-process writes are outsi
 | `messages.list` | `{}` | `[MessageSnapshot]` (headers; legacy unpaged) |
 | `messages.read` | `{id: MessageId, offset?: Int}` | `{header: MessageSnapshot, offset, text, total, eof}` |
 | `events.read` | `{token: String, offset?: Int}` | `{offset, text, total, eof}` (complete JSON continuation) |
-| `events.subscribe` | `{nonce: String, scope?: SubscriptionScope}` (nonce: unique printable ASCII, 1–128 characters) | `EventsSubscribe.Result` (below) |
+| `sessions.activity` | `{scope?: SubscriptionScope}` | `{streamId, activity: {revision, running: [SessionId]}}` |
+| `events.subscribe` | `{nonce: String, scope?: SubscriptionScope, activity?: Boolean}` (nonce: unique printable ASCII, 1–128 characters) | `EventsSubscribe.Result` (below) |
 | `events.subscriptions` | `{}` | `[{subscriptionId, streamId, nonce, scope, startSequence}]` (connection-owned, no payloads) |
 | `events.unsubscribe` | `{subscriptionId: String}` | `{}` (idempotent, connection-owned) |
 | `agents.list` | `{}` | `[AgentId]` |

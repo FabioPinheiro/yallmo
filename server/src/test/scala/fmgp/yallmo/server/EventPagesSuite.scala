@@ -1,7 +1,7 @@
 package fmgp.yallmo.server
 
 import fmgp.yallmo.model.{AgentId, MessageId}
-import fmgp.yallmo.orchestration.{AgentResult, EventSession, SessionId, SessionInfo}
+import fmgp.yallmo.orchestration.{AgentResult, EventSession, SessionActivitySnapshot, SessionId, SessionInfo}
 import fmgp.yallmo.server.jsonrpc.JsonRpc
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import java.time.Instant
@@ -89,6 +89,37 @@ final class EventPagesSuite extends ZSuite {
       assertEquals(all._1.messages, headers)
       assert(all._2.size > 1)
       assert(all._1.messages.forall(_.content.isEmpty))
+    }
+  }
+
+  testZ("activity snapshots paginate running reservations without duplicating or changing their revision") {
+    val snapshot = SessionActivitySnapshot(42L, (1 to 300).map(i => SessionId.unsafe(s"running-$i")))
+    for {
+      pages <- EventPages.make
+      _ <- pages.register("sub")
+      first <- pages.baseline(initial.copy(activity = Some(snapshot)))
+      all <- {
+        def loop(value: EventsSubscribe.Result): IO[JsonRpc.Error, EventsSubscribe.Result] = value.next match {
+          case None        => ZIO.succeed(value)
+          case Some(token) =>
+            for {
+              text <- read(pages, token)
+              page = text.fromJson[EventsSubscribe.Result].toOption.get
+              _ = assert(page.activity.get.running.size <= 128)
+              merged = appendEventPage(value, page).toOption.get
+              result <- loop(merged)
+            } yield result
+        }
+        loop(first)
+      }
+    } yield {
+      assertEquals(first.activity.get.running.size, 128)
+      assert(first.next.nonEmpty)
+      assertEquals(all.activity, Some(snapshot))
+      assertEquals(
+        appendEventPage(first, first.copy(activity = Some(snapshot.copy(revision = 43L)))),
+        Left("Event page identity changed")
+      )
     }
   }
 

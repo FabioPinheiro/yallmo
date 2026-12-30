@@ -516,7 +516,6 @@ object ServerApplication {
         )
       // Registered after storage/tools: all application work finalizes before their ownership is released.
       scope <- ZIO.service[Scope].flatMap(_.fork)
-      inFlight <- Ref.make(Set.empty[SessionId])
       continuations <- Ref.make(Map.empty[SessionId, (AgentId, Set[ProviderContinuation])])
       captures <- Ref.make(VectorMap.empty[SessionId, Path])
       recovery <- TurnRecoveryRegistry.make()
@@ -532,7 +531,6 @@ object ServerApplication {
       selectedWorkspace,
       providers,
       scope,
-      inFlight,
       continuations,
       captures,
       recovery,

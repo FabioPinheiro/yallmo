@@ -55,8 +55,6 @@ import zio.json.ast.Json
   *   server-owned provider catalog/login operations, including credential persistence and live activation
   * @param scope
   *   child execution scope that outlives individual connection waits but not the application
-  * @param inFlight
-  *   session IDs with an admitted submission; overlapping submissions fail Busy rather than queue
   * @param continuations
   *   per-session selected agent and opaque continuation identities excluded from provider requests, not stored history
   * @param requestCaptures
@@ -71,7 +69,6 @@ final class ServerExecutionService private[application] (
     val workspace: Path,
     val providers: ProviderAdministration,
     scope: Scope,
-    inFlight: Ref[Set[SessionId]],
     continuations: Ref[Map[SessionId, (AgentId, Set[ProviderContinuation])]],
     requestCaptures: Ref[VectorMap[SessionId, Path]],
     recovery: TurnRecoveryRegistry,
@@ -319,12 +316,12 @@ final class ServerExecutionService private[application] (
     * historical gap. The hint is advisory: another turn may start immediately after this observation.
     */
   private[server] def sessionSnapshot(session: Session): UIO[SessionSnapshot] =
-    inFlight.get
+    application.master.events.runningSessions
       .map(ids => SessionSnapshot.from(session, ids.contains(session.id)))
       .tap(snapshot => ToolRecoveryDiagnostics.detected(session, snapshot.toolRecovery))
 
   private[server] def sessionState(session: Session): UIO[SessionState] =
-    inFlight.get
+    application.master.events.runningSessions
       .map(ids => SessionState.from(session, ids.contains(session.id)))
       .tap(state => ToolRecoveryDiagnostics.detected(session, state.toolRecovery))
 
@@ -387,12 +384,10 @@ final class ServerExecutionService private[application] (
 
   private def withSessions[A](ids: Set[SessionId])(effect: IO[JsonRpc.Error, A]): IO[JsonRpc.Error, A] =
     ZIO.acquireReleaseWith(
-      inFlight
-        .modify { current =>
-          if ids.exists(current.contains) then (false, current) else (true, current ++ ids)
-        }
+      application.master.events
+        .tryAcquireSessions(ids)
         .flatMap(admitted => ZIO.fail(JsonRpc.Error(ErrorCode.Busy, "Session is busy")).unless(admitted))
-    )(_ => inFlight.update(_ -- ids))(_ => effect)
+    )(_ => application.master.events.releaseSessions(ids))(_ => effect)
 
   private def sessionExecution(
       sessionId: SessionId,

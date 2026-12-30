@@ -24,7 +24,6 @@ private[server] object TestServerApplication {
         .make(ConfigService.fixed(config), agents, storageRoot, availableFunctions)
         .provideEnvironment(client)
       scope <- ZIO.service[Scope]
-      inFlight <- Ref.make(Set.empty[SessionId])
       continuations <- Ref.make(Map.empty[SessionId, (AgentId, Set[ProviderContinuation])])
       captures <- Ref.make(VectorMap.empty[SessionId, Path])
       recovery <- TurnRecoveryRegistry.make()
@@ -35,7 +34,6 @@ private[server] object TestServerApplication {
       Path.of("."),
       providers,
       scope,
-      inFlight,
       continuations,
       captures,
       recovery

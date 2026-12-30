@@ -207,7 +207,8 @@ final class OrchestratorWSClient private (
     */
   def subscribeEvents(
       nonce: String,
-      scope: SubscriptionScope = SubscriptionScope.All()
+      scope: SubscriptionScope = SubscriptionScope.All(),
+      activity: Boolean = false
   ): IO[Error, EventsSubscribe.Result] =
     ZIO.uninterruptibleMask { restore =>
       for {
@@ -224,7 +225,7 @@ final class OrchestratorWSClient private (
         result <- restore(for {
           initial <- request[EventsSubscribe.Params, EventsSubscribe.Result](
             EventsSubscribe.method,
-            EventsSubscribe.Params(nonce, scope)
+            EventsSubscribe.Params(nonce, scope, Option.when(activity)(true))
           )
           result <- {
             def pages(value: EventsSubscribe.Result, seen: Set[String]): IO[Error, EventsSubscribe.Result] =

@@ -245,7 +245,8 @@ final class ServerSubmissionSuite extends FunSuite {
             Chunk(human, UserId.websiteAgent(UserId(AgentId.value(human).stripPrefix("user-"))))
           )
         )
-        assertEquals(info.get.methods.size, 36)
+        assertEquals(info.get.methods.size, 38)
+        assert(info.get.methods.contains(SessionsActivity.method))
         assertEquals(info.get.configuredAgentIds, Some(Chunk(first, second)))
         assertEquals(count, 1)
         assertEquals(stored.messages.map(_.agentId), Chunk(human, first))
@@ -472,12 +473,15 @@ final class ServerSubmissionSuite extends FunSuite {
         rpc = new OrchestratorRpc(app)
         connection <- rpc.openAuthenticatedConnection(owner)
         _ <- initializeUpload(rpc, connection, None)
+        activityFeed <- master.events.subscribe(EventScope.Sessions, includeActivity = true)
         wait <- rpc.handle(JsonRpc.Request(Json.Str("generate"), TurnGenerate.method, request).toJson, connection).fork
         _ <- entered.await
         _ <- rpc.disconnect(connection)
         _ <- wait.interrupt
         inventory <- master.listSessions
         destination = inventory.find(_.id != source).get.id
+        activityStart <- activityFeed.take
+        activityDuring <- master.events.activitySnapshot(EventScope.Sessions)
         duplicate <- app.generate(source, request.mode, head, second, Some(owner -> token)).either
         busySource <- app.generate(source, request.mode, head, second).either
         busyTarget <- app.submit(human, TurnSubmit.Target.Existing(destination), first, "must not append").either
@@ -490,6 +494,12 @@ final class ServerSubmissionSuite extends FunSuite {
         _ <- release.succeed(())
         status <- (ZIO.yieldNow *> app.recoverTurn(owner, token))
           .repeatUntil(!_.isInstanceOf[TurnRecover.Result.Running])
+        activityEnd <- activityFeed.take.repeatUntil(_.change match {
+          case EventUpdate.Activity(_, false, _) => true
+          case _                                 => false
+        })
+        activityAfter <- master.events.runningSessions
+        _ <- activityFeed.close
         hidden <- app.recoverTurn(UserId("other"), token)
         retained <- master.loadSession(destination)
         retry = TurnGenerate.Params(destination, TurnGenerate.Mode.Continue, retained.messages.last.id, first, human)
@@ -499,6 +509,12 @@ final class ServerSubmissionSuite extends FunSuite {
         after <- master.loadSession(source)
         count <- calls.get
       } yield {
+        val reservation = activityStart.change.asInstanceOf[EventUpdate.Activity]
+        assertEquals(reservation.sessionIds.toSet, Set(source, destination))
+        assert(reservation.running)
+        assertEquals(activityDuring.running.toSet, Set(source, destination))
+        assertEquals(activityEnd.change.asInstanceOf[EventUpdate.Activity].sessionIds.toSet, Set(source, destination))
+        assertEquals(activityAfter, Set.empty)
         assertEquals(duplicate.left.toOption.map(_.code), Some(ErrorCode.Conflict))
         assertEquals(busySource.left.toOption.map(_.code), Some(ErrorCode.Busy))
         assertEquals(busyTarget.left.toOption.map(_.code), Some(ErrorCode.Busy))
@@ -928,6 +944,65 @@ final class ServerSubmissionSuite extends FunSuite {
     })
   }
 
+  for failProvider <- List(false, true) do
+    test(s"independent sockets observe whole-turn ownership, mid-turn baselines and release: failure=$failProvider") {
+      run(ZIO.scoped {
+        for {
+          entered <- Promise.make[Nothing, Unit]
+          release <- Promise.make[Nothing, Unit]
+          app <- application(_ =>
+            entered.succeed(()) *> release.await *>
+              ZIO.succeed(if failProvider then Response.text("Synthetic failure").status(Status.InternalServerError)
+              else answer)
+          )
+          session <- seed(app, human, Some(SessionId.unsafe("observed-turn")))
+          port <- fmgp.yallmo.server.TestWebSession.start(app)
+          endpoint = s"ws://127.0.0.1:$port/rpc"
+          actor <- fmgp.yallmo.server.TestWebSession.connect(endpoint, userId = Some(UserId("local-human")))
+          observer <- fmgp.yallmo.server.TestWebSession.connect(endpoint)
+          baseline <- observer.subscribeEvents("activity", SubscriptionScope.Sessions(), activity = true)
+          turn <- actor.submitTurn(TurnSubmit.Target.Existing(session.id), first, AgentTask("observed"), human).fork
+          _ <- entered.await
+          start <- observer.nextEventUpdate(baseline.subscriptionId)
+          // Opening on an independent connection after admission must not depend on witnessing the start event.
+          late <- fmgp.yallmo.server.TestWebSession.connect(endpoint)
+          during <- late.subscribeEvents("late", SubscriptionScope.Session(session.id), activity = true)
+          _ <- actor.close
+          stillRunning <- app.application.master.events.runningSessions
+          _ <- release.succeed(())
+          _ <- turn.await
+          end <- observer
+            .nextEventUpdate(baseline.subscriptionId)
+            .repeatUntil(_.change match {
+              case EventChange.Activity(_, false, _) => true
+              case _                                 => false
+            })
+          lateEnd <- late
+            .nextEventUpdate(during.subscriptionId)
+            .repeatUntil(_.change match {
+              case EventChange.Activity(_, false, _) => true
+              case _                                 => false
+            })
+          after <- app.application.master.events.runningSessions
+          reconnected <- fmgp.yallmo.server.TestWebSession.connect(endpoint)
+          idle <- reconnected.subscribeEvents("idle", SubscriptionScope.Sessions(), activity = true)
+        } yield {
+          assertEquals(baseline.activity.map(_.running), Some(Seq.empty))
+          val started = start.change.asInstanceOf[EventChange.Activity]
+          assertEquals(started.sessionIds, Seq(session.id))
+          assert(started.running)
+          assertEquals(start.origin, None)
+          assertEquals(during.activity.map(_.running), Some(Seq(session.id)))
+          assert(during.activity.get.revision >= started.revision)
+          assertEquals(stillRunning, Set(session.id))
+          assertEquals(after, Set.empty)
+          assertEquals(idle.activity.map(_.running), Some(Seq.empty))
+          assertEquals(end.change, lateEnd.change)
+          assert(end.change.asInstanceOf[EventChange.Activity].revision > started.revision)
+        }
+      })
+    }
+
   test("independent sessions overlap providers; same-session Busy rejects without a second prompt") {
     run(ZIO.scoped {
       for {
@@ -1174,7 +1249,8 @@ final class ServerSubmissionSuite extends FunSuite {
         }
       } yield results.foreach { case (info, code) =>
         assertEquals(info.identity.role, Role.Viewer)
-        assertEquals(info.methods.size, 20)
+        assertEquals(info.methods.size, 21)
+        assert(info.methods.contains(SessionsActivity.method))
         assertEquals(code, ErrorCode.Forbidden)
       }
     })
@@ -1214,7 +1290,7 @@ final class ServerSubmissionSuite extends FunSuite {
       } yield {
         val info = decode[JsonRpc.Success[Initialize.Result]](response.get).result
         assertEquals(
-          info.methods.takeRight(16),
+          info.methods.takeRight(17),
           List(
             TurnSubmit.method,
             TurnGenerate.method,
@@ -1227,6 +1303,7 @@ final class ServerSubmissionSuite extends FunSuite {
             DiagnosticsRequest.method,
             BlobsUpload.method,
             AgentsInvoke.method,
+            SpeechSynthesize.method,
             ScalamodeCapabilities.method,
             ProvidersList.method,
             ProvidersLoginStart.method,
@@ -1398,7 +1475,7 @@ final class ServerSubmissionSuite extends FunSuite {
           )
         )
         assertEquals(
-          info.methods.takeRight(16),
+          info.methods.takeRight(17),
           List(
             TurnSubmit.method,
             TurnGenerate.method,
@@ -1411,6 +1488,7 @@ final class ServerSubmissionSuite extends FunSuite {
             DiagnosticsRequest.method,
             BlobsUpload.method,
             AgentsInvoke.method,
+            SpeechSynthesize.method,
             ScalamodeCapabilities.method,
             ProvidersList.method,
             ProvidersLoginStart.method,

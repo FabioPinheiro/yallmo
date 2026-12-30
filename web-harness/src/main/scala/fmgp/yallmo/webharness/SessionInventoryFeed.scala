@@ -1,6 +1,6 @@
 package fmgp.yallmo.webharness
 
-import fmgp.yallmo.orchestration.{EventSession, SessionId}
+import fmgp.yallmo.orchestration.{EventSession, SessionActivitySnapshot, SessionId}
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import java.nio.charset.StandardCharsets.UTF_8
 import scala.concurrent.ExecutionContext
@@ -11,7 +11,8 @@ import zio.json.*
 private[webharness] final class SessionInventoryFeed(
     subscribe: (EventsUpdate.Params => Unit) => EventSubscription,
     publish: List[EventSession] => Unit,
-    failed: String => Unit
+    failed: String => Unit,
+    activity: Option[SessionActivitySnapshot => Unit] = None
 )(using ExecutionContext) {
   private var epoch = 0L
   private var handle = Option.empty[EventSubscription]
@@ -32,6 +33,7 @@ private[webharness] final class SessionInventoryFeed(
     var earlyBytes = 0L
     var sequence = 0L
     var sessions = Map.empty[SessionId, EventSession]
+    var observedActivity = SessionActivitySnapshot(0L, Nil)
     def invalid(reason: String): Unit = if valid then {
       stop()
       failed(reason)
@@ -50,6 +52,15 @@ private[webharness] final class SessionInventoryFeed(
                 if sessions.get(update.id).forall(_.revision < update.revision) then sessions += update.id -> update
               }
               publish(sessions.values.toList)
+            case EventChange.Activity(ids, running, revision) if activity.nonEmpty && revision >= 0 =>
+              if revision > observedActivity.revision then {
+                val previous = observedActivity.running.toSet
+                observedActivity = SessionActivitySnapshot(
+                  revision,
+                  (if running then previous ++ ids else previous -- ids).toSeq.sortBy(_.value)
+                )
+                activity.foreach(_(observedActivity))
+              }
             case _ => invalid("Invalid metadata-only inventory update.")
           }
         }
@@ -69,18 +80,23 @@ private[webharness] final class SessionInventoryFeed(
     subscription.result.onComplete {
       case Success(initial) if valid =>
         if initial.scope != SubscriptionScope.Sessions() || initial.messages.nonEmpty || initial.pending.nonEmpty ||
-          initial.historyDeferred || initial.subscriptionId.isEmpty || initial.streamId.isEmpty || initial.startSequence < 0
+          initial.historyDeferred || initial.subscriptionId.isEmpty || initial.streamId.isEmpty || initial.startSequence < 0 ||
+          (activity.nonEmpty && initial.activity.forall(_.revision < 0))
         then invalid("Invalid session inventory baseline.")
         else {
           baseline = Some(initial)
           sequence = initial.startSequence
           sessions = initial.sessions.map(s => s.id -> s).toMap
+          initial.activity.foreach { snapshot =>
+            observedActivity = snapshot
+            activity.foreach(_(snapshot))
+          }
           publish(sessions.values.toList)
           early.foreach(applyEvent)
           early = Vector.empty
         }
       case Failure(error) if valid =>
-        stop(); failed(Option(error.getMessage).getOrElse("Session inventory unavailable."))
+        invalid(Option(error.getMessage).getOrElse("Session inventory unavailable."))
       case _ => ()
     }
   }

@@ -1,9 +1,9 @@
 # Manual Read options for the Web Harness.
 tts:
-  - providerId: "tts-piper"
-    voice: "en_US-lessac-medium"
-  - providerId: "tts-kokoro"
-    voice: "af_heart"
+- providerId: "tts-piper"
+  voice: "en_US-lessac-medium"
+- providerId: "tts-kokoro"
+  voice: "af_heart"
 users:
   fabio:
     defaultTTS:
@@ -57,7 +57,8 @@ agents:
     capabilities:
       tools: [skills]
       functions: [readSkill, searchSkills]
-      skills: [fabiopinheiro-portfolio-experiences, yallmo-guide, scala-developer, fabiopinheiro-portfolio-grilling]
+      skills: [fabiopinheiro-portfolio-experiences, yallmo-guide, scala-developer,
+        fabiopinheiro-portfolio-grilling]
     budget:
       maxTurns: 10
       maxActions: 8
@@ -249,20 +250,22 @@ agents:
     providerIds:
     - sbx-openai
     config:
-      model: gpt-6.1-sol
+      model: gpt-6.2-sol
       thinkingLevel: high
-      systemPrompt: You are Sol, a coding assistant running inside yallmo, a coding agent harness. Help users inspect files, run commands, and modify code.
+      systemPrompt: You are Sol, a coding assistant running inside yallmo, a coding
+        agent harness. Help users inspect files, run commands, and modify code.
       guidelines:
-      - Use bash for file operations like ls, rg, and find when dedicated tools aren’t enabled.
+      - Use bash for file operations like ls, rg, and find when dedicated tools aren't
+        enabled.
       - Use read to examine files instead of cat or sed.
       - Use edit for targeted changes. Batch edits to one file in a single call, using short, exact, unique, non-overlapping matches.
       - Use write only for new files or complete rewrites.
       - Be concise and show file paths clearly.
   Rosa:
     budget:
-      maxTurns: 128
-      maxActions: 512
-      timeoutSeconds: 900
+      maxTurns: 64
+      maxActions: 128
+      timeoutSeconds: 120
     agentType: ChatGPTAgent
     scalamodeExecution: jvm-unrestricted
     # bloodcodeExecution: wasm

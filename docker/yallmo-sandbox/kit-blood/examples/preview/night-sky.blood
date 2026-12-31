@@ -1,0 +1,237 @@
+// Title: Night Shift — Observatory Console
+namespace preview
+
+@derive(Copy)
+enum Target { Orion, Andromeda, Pleiades }
+
+@derive(Copy)
+enum Phase { Ready, Running, Paused, Complete }
+
+@derive(Copy)
+enum Msg { Pick(Target), Guide, Filter, Capture, Reset, Tick(u64) }
+
+@derive(Copy)
+struct Model {
+    target: Target = .Orion
+    phase: Phase = .Ready
+    guide: bool = true
+    narrowband: bool = false
+    frames: u64 = 0u64
+    cycle: u64 = 0u64
+}
+
+const MINT: u32 = 0x85ecca
+const WHITE: u32 = 0xf0f6ff
+const MUTED: u32 = 0xa2b4cb
+const EDGE: u32 = 0x2a405a
+const PANEL: u32 = 0x142237
+const TOTAL: u64 = 8u64
+
+fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+fn pane(mut v: ui.View<Msg>, rgb: u32) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ink(rgb)), border: .Some(ink(EDGE)), border_w: 1.0, radius: 12.0 })
+}
+
+fn text(mut v: ui.View<Msg>, id: str, caption: str, size: f32, rgb: u32, face: u8) {
+    let style = v.style(ui.Style { color: .Some(ink(rgb)), font: ui.Font { size_pt: size, face, explicit_face: true } })
+    v.text(id, caption, style)
+}
+
+fn button(mut v: ui.View<Msg>, id: str, caption: str, primary: bool, move message: Msg) {
+    let fill = if primary { 0x85eccau32 } else { 0x20344du32 }
+    let hover = if primary { 0xa9f8dfu32 } else { 0x314d6bu32 }
+    let fg = if primary { 0x071c1bu32 } else { WHITE }
+    let style = v.style(ui.Style {
+        bg: .Some(ink(fill)), hover_bg: .Some(ink(hover)), pressed_bg: .Some(ink(hover)),
+        border: .Some(ink(if primary { MINT } else { EDGE })), border_w: 1.0,
+        radius: 8.0, color: .Some(ink(fg)), font: ui.Font { size_pt: 13.0 },
+    })
+    v.button_box(id, caption, .Fill, .Fixed { pt: 44.0 }, style, move message)
+}
+
+fn target_id(t: Target) -> u64 {
+    match t { .Orion => 0u64, .Andromeda => 1u64, .Pleiades => 2u64 }
+}
+
+fn title(t: Target) -> str {
+    match t { .Orion => "Orion Nebula", .Andromeda => "Andromeda Galaxy", .Pleiades => "Pleiades Cluster" }
+}
+
+fn details(t: Target) -> str {
+    match t {
+        .Orion => "M42  /  EMISSION NEBULA"
+        .Andromeda => "M31  /  SPIRAL GALAXY"
+        .Pleiades => "M45  /  OPEN CLUSTER"
+    }
+}
+
+fn phase_text(p: Phase) -> str {
+    match p { .Ready => "READY", .Running => "EXPOSING", .Paused => "PAUSED", .Complete => "COMPLETE" }
+}
+
+fn action_text(p: Phase) -> str {
+    match p { .Ready => "Start capture", .Running => "Pause capture", .Paused => "Resume capture", .Complete => "Capture again" }
+}
+
+fn count_text(n: u64) -> str {
+    match n {
+        0u64 => "0 / 8 frames", 1u64 => "1 / 8 frames", 2u64 => "2 / 8 frames",
+        3u64 => "3 / 8 frames", 4u64 => "4 / 8 frames", 5u64 => "5 / 8 frames",
+        6u64 => "6 / 8 frames", 7u64 => "7 / 8 frames", _ => "8 / 8 frames"
+    }
+}
+
+fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+
+fn chart(s: Model, mut v: ui.View<Msg>, w: f32) {
+    let h = 146.0
+    let bg = pane(mut v, 0x0b1628u32)
+    let seed = target_id(s.target)
+    let tint = if s.narrowband { 0xff9dceu32 } else { MINT }
+    v.canvas_static_styled("sky-field", ui.Size { w, h }, bg, |mut c| {
+        let mesh = ui.canvas.StrokeStyle.plain(ink(0x243650u32))
+        for i in 1u64..8u64 {
+            let x = w * i.to_f32() / 8.0
+            c.line(pt(x, 6.0), pt(x, h - 6.0), mesh)
+        }
+        for i in 1u64..4u64 {
+            let y = h * i.to_f32() / 4.0
+            c.line(pt(6.0, y), pt(w - 6.0, y), mesh)
+        }
+        for i in 0u64..42u64 {
+            let x = 9.0 + ((i * 193u64 + seed * 101u64 + 49u64) % 941u64).to_f32() * (w - 18.0) / 941.0
+            let y = 8.0 + ((i * 257u64 + seed * 133u64 + 71u64) % 457u64).to_f32() * (h - 16.0) / 457.0
+            let bright = i % 7u64 == 0u64
+            let star = ui.canvas.StrokeStyle { width: if bright { 2.0 } else { 1.0 }, ink: ink(if bright { WHITE } else { 0x7790b2u32 }) }
+            c.line(pt(x - 1.0, y), pt(x + 1.0, y), star)
+            if bright { c.line(pt(x, y - 3.0), pt(x, y + 3.0), star) }
+        }
+        let cx = w * (0.36 + seed.to_f32() * 0.13)
+        let cy = 74.0 + seed.to_f32() * 6.0
+        let glow = ui.canvas.StrokeStyle { width: 7.0, ink: ui.Color.from_rgb(tint, 0.17) }
+        c.quad_bezier(pt(cx - 29.0, cy + 14.0), pt(cx - 12.0, cy - 20.0), pt(cx + 27.0, cy - 13.0), glow)
+        c.quad_bezier(pt(cx - 16.0, cy + 16.0), pt(cx + 6.0, cy + 21.0), pt(cx + 25.0, cy - 13.0), glow)
+        let scope = ui.canvas.StrokeStyle { width: 1.5, ink: ink(tint) }
+        c.line(pt(cx - 4.0, cy), pt(cx + 4.0, cy), scope)
+        c.line(pt(cx, cy - 4.0), pt(cx, cy + 4.0), scope)
+        if s.guide {
+            c.arc(pt(cx, cy), 30.0, 0.0, 6.28, scope)
+            c.line(pt(cx - 42.0, cy), pt(cx - 27.0, cy), scope)
+            c.line(pt(cx + 27.0, cy), pt(cx + 42.0, cy), scope)
+            c.line(pt(cx, cy - 42.0), pt(cx, cy - 27.0), scope)
+            c.line(pt(cx, cy + 27.0), pt(cx, cy + 42.0), scope)
+        }
+    })
+}
+
+fn camera(s: Model, mut v: ui.View<Msg>, width: f32) {
+    let card = pane(mut v, PANEL)
+    v.col("camera", ui.Box { style: card, gap: 8.0, pad: ui.Insets.all(12.0) }, |mut v| {
+        text(mut v, "catalogue", details(s.target), 11.0, MINT, 3u8)
+        text(mut v, "target-title", title(s.target), 23.0, WHITE, 1u8)
+        v.describe_heading()
+        chart(s, mut v, width - 24.0)
+        let current = target_id(s.target)
+        v.row("targets", ui.Box { gap: 6.0 }, |mut v| {
+            button(mut v, "orion", if current == 0u64 { "* Orion" } else { "Orion" }, current == 0u64, .Pick(.Orion))
+            button(mut v, "m31", if current == 1u64 { "* M31" } else { "M31" }, current == 1u64, .Pick(.Andromeda))
+            button(mut v, "m45", if current == 2u64 { "* M45" } else { "M45" }, current == 2u64, .Pick(.Pleiades))
+        })
+    })
+}
+
+fn controls(s: Model, mut v: ui.View<Msg>) {
+    let card = pane(mut v, PANEL)
+    v.col("controls", ui.Box { style: card, gap: 8.0, pad: ui.Insets.all(12.0) }, |mut v| {
+        text(mut v, "sequence", "EXPOSURE SEQUENCE", 11.0, MINT, 3u8)
+        v.row("readout", ui.Box { justify: .SpaceBetween, align: .Center }, |mut v| {
+            text(mut v, "frame-count", count_text(s.frames), 20.0, WHITE, 1u8)
+            text(mut v, "phase", phase_text(s.phase), 11.0, MINT, 3u8)
+        })
+        v.row("progress", ui.Box { gap: 4.0 }, |mut v| {
+            for i in 0u64..TOTAL {
+                let fill = if i < s.frames { MINT } else { EDGE }
+                let bar = v.style(ui.Style { bg: .Some(ink(fill)), radius: 3.0 })
+                v.col_ix(i, ui.Box { style: bar, h: .Fixed { pt: 7.0 } }, |mut v| {})
+            }
+        })
+        v.row("actions", ui.Box { gap: 6.0 }, |mut v| {
+            button(mut v, "capture", action_text(s.phase), true, .Capture)
+            button(mut v, "reset", "Reset", false, .Reset)
+        })
+        v.row("options", ui.Box { gap: 6.0 }, |mut v| {
+            button(mut v, "guide", if s.guide { "Guide: on" } else { "Guide: off" }, false, .Guide)
+            button(mut v, "filter", if s.narrowband { "Narrowband" } else { "Broadband" }, false, .Filter)
+        })
+        text(mut v, "simulation", "SIMULATION  /  8 FRAMES PER RUN", 11.0, MUTED, 3u8)
+    })
+}
+
+pub fn draw(s: Model, mut v: ui.View<Msg>) {
+    let viewport = v.width()
+    let width = if viewport > 1000.0 { 976.0 } else { viewport - 24.0 }
+    let wide = width >= 660.0
+    let sky_width = if wide { width - 302.0 } else { width }
+    let backdrop = v.style(ui.Style { bg: .Some(ink(0x091221u32)), snap_children: true })
+    v.scroll("viewport", ui.Box { style: backdrop, h: .Fill, pad: ui.Insets.all(12.0), align: .Center }, |mut v| {
+        v.col("dashboard", ui.Box { w: .Fixed { pt: width }, gap: 12.0 }, |mut v| {
+            v.col("header", ui.Box { gap: 3.0, pad: ui.Insets.xy(2.0, 3.0) }, |mut v| {
+                text(mut v, "station", "FIELD STATION 07  /  OBSERVATORY", 11.0, MINT, 3u8)
+                text(mut v, "title", "Night Shift", 32.0, WHITE, 1u8)
+                v.describe_heading()
+                text(mut v, "subtitle", "Pick a target and run a simulated capture.", 13.0, MUTED, 0u8)
+            })
+            if wide {
+                v.row("panels", ui.Box { gap: 12.0 }, |mut v| {
+                    v.col("sky-panel", ui.Box { w: .Fixed { pt: sky_width } }, |mut v| { camera(s, mut v, sky_width) })
+                    controls(s, mut v)
+                })
+            } else {
+                camera(s, mut v, sky_width)
+                controls(s, mut v)
+            }
+        })
+    })
+}
+
+pub fn on(mut s: Model, move change: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match change {
+        .Pick(t) => {
+            if target_id(t) != target_id(s.target) {
+                s.target = t
+                s.frames = 0u64
+                s.phase = .Ready
+                s.cycle = s.cycle + 1u64
+            }
+        }
+        .Guide => s.guide = !s.guide
+        .Filter => s.narrowband = !s.narrowband
+        .Reset => {
+            s.frames = 0u64
+            s.phase = .Ready
+            s.cycle = s.cycle + 1u64
+        }
+        .Capture => {
+            s.cycle = s.cycle + 1u64
+            if s.phase is .Running {
+                s.phase = .Paused
+            } else {
+                if s.phase is .Complete { s.frames = 0u64 }
+                s.phase = .Running
+                cmds.after(std.time.millis(620), .Tick(s.cycle))
+            }
+        }
+        .Tick(cycle) => {
+            if cycle == s.cycle && (s.phase is .Running) {
+                s.frames = s.frames + 1u64
+                if s.frames == TOTAL {
+                    s.phase = .Complete
+                } else {
+                    cmds.after(std.time.millis(620), .Tick(cycle))
+                }
+            }
+        }
+    }
+    cmds
+}

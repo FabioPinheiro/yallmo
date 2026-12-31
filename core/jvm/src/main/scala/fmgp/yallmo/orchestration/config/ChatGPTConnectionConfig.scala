@@ -28,10 +28,14 @@ object ChatGPTConnectionConfig {
   def isSubscription(config: ChatGPT): Boolean =
     config.endpoint.forall(_.trim.stripSuffix("/") == SubscriptionEndpoint)
 
-  def validSubscriptionCredentials(value: OAuthCredentialsConfig): Boolean =
-    List(value.accessToken, value.refreshToken).forall(token =>
-      token.nonEmpty && !token.exists(c => c.isWhitespace || unsafeCharacter(c))
-    ) && value.expiresAtMillis >= 0
+  def validSubscriptionCredentials(value: OAuthCredentialsConfig): Boolean = {
+    def validToken(token: String): Boolean = token.nonEmpty && !token.exists(c => c.isWhitespace || unsafeCharacter(c))
+    def validAccountId(id: String): Boolean =
+      id.nonEmpty && id.length <= 512 && id.forall(c => c > ' ' && c <= '~')
+
+    validToken(value.accessToken) && value.refreshToken.forall(validToken) && value.expiresAtMillis >= 0 &&
+    value.chatgptAccountId.forall(id => value.refreshToken.isEmpty && validAccountId(id))
+  }
 
   private[yallmo] def resolveSubscription(config: ChatGPT): Either[YallmoError, Resolved.Subscription] =
     for {

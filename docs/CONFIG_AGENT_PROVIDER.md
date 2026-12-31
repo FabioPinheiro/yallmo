@@ -97,6 +97,13 @@ The Yallmo Docker Sandbox entrypoint forwards all workload `YALLMO_` variables t
 placeholders for provider credentials, never real provider tokens in the workload. Interpolation does not register
 an SBX secret or change which ChatGPT subscription the proxy uses.
 
+For a `ChatGPT` subscription profile, `credentials.accessToken` alone selects access-only authentication.
+Yallmo sends it as a bearer to the canonical Codex endpoint without JWT parsing or OAuth refresh. If the proxy
+or upstream does not supply or infer account selection, set `credentials.chatgptAccountId` to send the separate
+`chatgpt-account-id` header. With a `refreshToken`, normal OAuth still reads the account claim from the access token
+and refreshes when `expiresAtMillis` is near or passed; omitted expiry triggers refresh on first use. The original
+SBX access/refresh placeholder pair still works, but new SBX configs only need the access placeholder.
+
 ### Explicit JSON → YAML migration
 
 Stop other config writers, then run this offline command from the repository root:

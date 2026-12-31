@@ -38,11 +38,11 @@ object OpenAiCodexAuth {
   val ProxyAccessToken = ChatGPTConnectionConfig.ProxyAccessToken
   val ProxyRefreshToken = ChatGPTConnectionConfig.ProxyRefreshToken
 
-  /** The host proxy owns refresh/account metadata in this mode; a lone marker is not sufficient. */
+  /** Recognizes the legacy two-token Sandbox configuration, in which the host proxy owns OAuth. */
   def isProxyManaged(credentials: OAuthCredentialsConfig): Boolean =
-    credentials.accessToken == ProxyAccessToken && credentials.refreshToken == ProxyRefreshToken
+    credentials.accessToken == ProxyAccessToken && credentials.refreshToken.contains(ProxyRefreshToken)
 
-  /** Obtains current credentials. Ordinary OAuth refreshes locally; exact Sandbox placeholders never do. */
+  /** Obtains current credentials. Only ordinary OAuth with a refresh token refreshes locally. */
   trait CredentialAccess {
     def validCredentials: Task[OAuthCredentialsConfig]
   }
@@ -93,22 +93,27 @@ object OpenAiCodexAuth {
     // A previous waiter may have rotated the refresh token; always reload inside the caller's lock.
     for {
       credentials <- load
-      now <- Clock.currentTime(TimeUnit.MILLISECONDS)
-      refreshed <-
-        if isProxyManaged(credentials) then ZIO.succeed(credentials)
-        else if credentials.accessToken == ProxyAccessToken || credentials.refreshToken == ProxyRefreshToken then
+      refreshed <- credentials.refreshToken match {
+        case None                                   => ZIO.succeed(credentials)
+        case Some(_) if isProxyManaged(credentials) => ZIO.succeed(credentials)
+        case Some(token) if credentials.accessToken == ProxyAccessToken || token == ProxyRefreshToken =>
           ZIO.fail(YallmoError.AuthenticationFailure("Invalid Sandbox proxy credential placeholders"))
-        else if credentials.expiresAtMillis > now + RefreshSkew.toMillis then ZIO.succeed(credentials)
-        else
-          formRequest(
-            client,
-            Map(
-              "grant_type" -> "refresh_token",
-              "client_id" -> ClientId,
-              "refresh_token" -> credentials.refreshToken
-            )
-          ).flatMap(body => ZIO.fromEither(parseCredentials(body)).mapError(YallmoError.AuthenticationFailure.apply))
-            .tap(save)
+        case Some(token) =>
+          for {
+            now <- Clock.currentTime(TimeUnit.MILLISECONDS)
+            result <-
+              if credentials.expiresAtMillis > now + RefreshSkew.toMillis then ZIO.succeed(credentials)
+              else
+                formRequest(
+                  client,
+                  Map("grant_type" -> "refresh_token", "client_id" -> ClientId, "refresh_token" -> token)
+                )
+                  .flatMap(body =>
+                    ZIO.fromEither(parseCredentials(body)).mapError(YallmoError.AuthenticationFailure.apply)
+                  )
+                  .tap(save)
+          } yield result
+      }
     } yield refreshed
 
   private def formRequest(client: Client, values: Map[String, String]): Task[String] =

@@ -243,9 +243,9 @@ object OpenAiCodexClient {
       case ChatGPTConnectionConfig.Resolved.Subscription(credentials) =>
         OpenAiCodexAuth.inMemory(credentials).provideEnvironment(ZEnvironment(oauthClient)).map { access =>
           access.validCredentials.flatMap { value =>
-            // Only the exact Sandbox sentinel pair bypasses JWT account decoding.
             val token = Some(value.accessToken)
-            if OpenAiCodexAuth.isProxyManaged(value) then ZIO.succeed(RequestAuth(token, None))
+            if value.refreshToken.isEmpty || OpenAiCodexAuth.isProxyManaged(value) then
+              ZIO.succeed(RequestAuth(token, value.chatgptAccountId))
             else
               ZIO
                 .fromEither(accountId(value.accessToken).left.map(YallmoError.AuthenticationFailure.apply))

@@ -10,20 +10,29 @@ import zio.json.{JsonCodec, jsonDiscriminator, jsonHint}
 @jsonDiscriminator("providerType")
 sealed trait ProviderConfig derives JsonCodec
 
-/** Resolved OAuth credential values. This data model performs no environment lookup; the JVM file reader resolves
-  * explicit environment references before decoding it. Serializing this value includes credentials, not references.
+/** Resolved ChatGPT credentials. With no refresh token, Yallmo forwards the configured bearer as-is (it can be a
+  * Sandbox placeholder) and does not decode it or refresh it. The JVM file reader resolves environment references
+  * before decoding. JSON serialization includes secrets for persistence; do not log serialized configuration.
   *
   * @param expiresAtMillis
-  *   expiry as Unix milliseconds; expired values do not imply a usable authenticated profile
-  *
-  * JSON serialization intentionally includes secrets for persistence. Do not log serialized configuration.
+  *   access token expiry as Unix milliseconds, used only for locally refreshed OAuth; zero means refresh on first use
+  * @param chatgptAccountId
+  *   optional account header for access-only credentials; ordinary OAuth derives it from the access token instead
   */
 final case class OAuthCredentialsConfig(
     accessToken: String,
-    refreshToken: String,
-    expiresAtMillis: Long
+    refreshToken: Option[String] = None,
+    expiresAtMillis: Long = 0L,
+    chatgptAccountId: Option[String] = None
 ) derives JsonCodec {
   override def toString: String = "OAuthCredentialsConfig(<redacted>)"
+}
+
+object OAuthCredentialsConfig {
+
+  /** Constructs refreshable credentials obtained through OAuth. */
+  def apply(accessToken: String, refreshToken: String, expiresAtMillis: Long): OAuthCredentialsConfig =
+    OAuthCredentialsConfig(accessToken, Some(refreshToken), expiresAtMillis)
 }
 
 object ProviderConfig {

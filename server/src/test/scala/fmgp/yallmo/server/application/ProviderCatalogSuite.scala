@@ -287,11 +287,11 @@ providers:
       val valid = OAuthCredentialsConfig("access", "refresh", 1)
       List(
         valid.copy(accessToken = ""),
-        valid.copy(refreshToken = ""),
+        valid.copy(refreshToken = Some("")),
         valid.copy(accessToken = "has space"),
-        valid.copy(refreshToken = "has\nnewline"),
+        valid.copy(refreshToken = Some("has\nnewline")),
         valid.copy(accessToken = "control\u001b"),
-        valid.copy(refreshToken = "format\u202e"),
+        valid.copy(refreshToken = Some("format\u202e")),
         valid.copy(expiresAtMillis = -1)
       ).foreach { credentials =>
         assertEquals(

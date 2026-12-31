@@ -118,7 +118,7 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
         assertEquals(before, 0)
         assertEquals(after, 1)
         assertEquals(credentials.accessToken, "new-access")
-        assertEquals(credentials.refreshToken, "new-refresh")
+        assertEquals(credentials.refreshToken, Some("new-refresh"))
         assert(credentials.expiresAtMillis > java.lang.System.currentTimeMillis())
       }
     }
@@ -267,8 +267,8 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
         cached <- auth.validCredentials
       } yield {
         assertEquals(count, 1)
-        assert(results.forall(_.refreshToken == "new-refresh"))
-        assertEquals(cached.refreshToken, "new-refresh")
+        assert(results.forall(_.refreshToken.contains("new-refresh")))
+        assertEquals(cached.refreshToken, Some("new-refresh"))
       }
     }
   }
@@ -364,7 +364,37 @@ final class OpenAiSubscriptionAuthSuite extends FunSuite {
     }
   }
 
-  test("incomplete Sandbox sentinel pairs fail without refreshing or sending an HTTP request") {
+  test("access-only credentials pass through the bearer and optional account header without refresh or JWT decoding") {
+    val profiles = List(
+      OAuthCredentialsConfig(OpenAiCodexAuth.ProxyAccessToken),
+      OAuthCredentialsConfig("rosa-placeholder"),
+      OAuthCredentialsConfig("rosa-placeholder", chatgptAccountId = Some("rosa-account"))
+    )
+    profiles.foreach { credentials =>
+      run {
+        for {
+          requests <- Ref.make(0)
+          client = fakeClient { request =>
+            ZIO
+              .attempt {
+                assertEquals(request.url.toString, OpenAiCodexClient.CodexResponsesUrl)
+                assertEquals(request.headers.get("Authorization"), Some(s"Bearer ${credentials.accessToken}"))
+                assertEquals(request.headers.get("chatgpt-account-id"), credentials.chatgptAccountId)
+                Response.text(
+                  """data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Proxy reply"}]}]}}""" + "\n\n"
+                )
+              }
+              .tap(_ => requests.update(_ + 1))
+          }
+          provider <- OpenAiCodexClient.make(Some(credentials)).provideEnvironment(ZEnvironment(client))
+          _ <- provider.inferenceWithText("Hello", ProviderGenerateOptions(), Some("model"))
+          count <- requests.get
+        } yield assertEquals(count, 1)
+      }
+    }
+  }
+
+  test("mismatched Sandbox sentinel pairs fail without refreshing or sending an HTTP request") {
     List(
       OAuthCredentialsConfig(OpenAiCodexAuth.ProxyAccessToken, "wrong-placeholder", 0),
       OAuthCredentialsConfig("wrong-placeholder", OpenAiCodexAuth.ProxyRefreshToken, 0),

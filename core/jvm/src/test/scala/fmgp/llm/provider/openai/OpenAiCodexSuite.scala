@@ -566,5 +566,5 @@ final class OpenAiCodexSuite extends FunSuite:
       """{"access_token":"access","refresh_token":"refresh","expires_in":3600}"""
     )
     assertEquals(credentials.map(_.accessToken), Right("access"))
-    assertEquals(credentials.map(_.refreshToken), Right("refresh"))
+    assertEquals(credentials.map(_.refreshToken), Right(Some("refresh")))
   }

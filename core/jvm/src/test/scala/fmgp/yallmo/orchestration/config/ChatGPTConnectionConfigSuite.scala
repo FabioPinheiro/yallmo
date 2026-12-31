@@ -34,6 +34,32 @@ final class ChatGPTConnectionConfigSuite extends FunSuite {
     }
   }
 
+  test("YAML and JSON accept access-only ChatGPT credentials with no expiry or refresh token") {
+    val yaml = """providers:
+    |  codex:
+    |    providerType: ChatGPT
+    |    credentials:
+    |      accessToken: ${ROSA_ACCESS}
+    |""".stripMargin
+    val json = """{"providers":{"codex":{"providerType":"ChatGPT",
+      "credentials":{"accessToken":"${ROSA_ACCESS}","chatgptAccountId":"rosa-account"}}}}"""
+    val environment = Map("ROSA_ACCESS" -> "rosa-placeholder")
+    for (name, text, account) <- List(("config.yaml", yaml, None), ("config.json", json, Some("rosa-account"))) do {
+      val parsed = ConfigDocument.parse(Path.of(name), text, environment).toOption.get
+      val expected = OAuthCredentialsConfig("rosa-placeholder", chatgptAccountId = account)
+      assertEquals(parsed.config.providers(id), ChatGPT(Some(expected)))
+    }
+  }
+
+  test("an explicit ChatGPT account header is only allowed with access-only credentials and must be safe") {
+    val invalid = List(
+      credentials.copy(chatgptAccountId = Some("rosa-account")),
+      OAuthCredentialsConfig("rosa-placeholder", chatgptAccountId = Some("")),
+      OAuthCredentialsConfig("rosa-placeholder", chatgptAccountId = Some("account\r\nAuthorization: injected"))
+    )
+    for value <- invalid do assert(ChatGPTConnectionConfig.resolveSubscription(ChatGPT(Some(value))).isLeft)
+  }
+
   test("file validation rejects ambiguous or invalid ChatGPT endpoint and auth settings") {
     val invalid = List(
       custom.copy(auth = None),

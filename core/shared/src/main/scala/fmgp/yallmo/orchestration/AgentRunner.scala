@@ -377,7 +377,9 @@ final class AgentRunner[R](
                   }
               // Advance only from our own atomic append; stale completed work keeps its original parent.
               next <- history.appendGeneratedAt(result.messages, before.head, None, result.blobs)
-              _ <- progress.set(BatchProgress(next, before.completed + 1, result.workspaceChangeAttempted))
+              _ <- progress.set(
+                BatchProgress(next, before.completed + 1, workspaceChangeAttempted = result.workspaceChangeAttempted)
+              )
             yield ()
           }
           .onError(_ => progress.get.flatMap(closeBatch(history, actions, _)))

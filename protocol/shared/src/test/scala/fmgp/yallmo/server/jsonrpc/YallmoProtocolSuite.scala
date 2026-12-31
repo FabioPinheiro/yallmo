@@ -17,12 +17,17 @@ import fmgp.yallmo.orchestration.{
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import fmgp.yallmo.server.protocol.YallmoProtocol.given
 import fmgp.yallmo.tool.{
+  BloodCodeOutput,
+  FunctionCall,
+  FunctionCallId,
   FunctionKey,
   FunctionToolDefinition,
   ScalamodeApi,
   ScalamodeServiceApi,
   ToolDefinition,
-  ToolKey
+  ToolKey,
+  WasmArtifact,
+  WasmFile
 }
 import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 
@@ -39,6 +44,37 @@ final class YallmoProtocolSuite extends FunSuite {
   private val agentId = AgentId("agent1")
   private val head = MessageId.unsafe("sha256:" + "a" * 64)
   private val blobId = BlobId.from("00000000-0000-0000-0000-000000000001").fold(fail(_), identity)
+
+  test("MessageSnapshot carries Blood UI artifact metadata and exact call IDs without eagerly exposing bodies") {
+    val callId = FunctionCallId.unsafe("blood-build-1")
+    val call = FunctionCall(callId, FunctionKey.bloodcode, "PRIVATE_SOURCE", workspace = WorkspaceContext.Here)
+    val input = Message(MessageData(agentId, None, Instant.EPOCH, MessagePayload.ToolCall(call)))
+    val sibling = Message(input.data.copy(parentId = Some(input.id), payload = MessagePayload.User("sibling")))
+    val file = WasmFile("surface.wasm", "application/wasm", 1024L, blobId)
+    val artifact = WasmArtifact("Switches", "blood", "blood-ui-v1", "surface.wasm", Seq(file))
+    val output = BloodCodeOutput(callId, "Compiled UI", call.workspace, Some(artifact))
+    val result = Message(sibling.data.copy(parentId = Some(sibling.id), payload = MessagePayload.ToolOutput(output)))
+    val failure = Message(result.data.copy(payload = MessagePayload.ToolOutput(output.copy(artifact = None))))
+
+    for (message, expectedArtifact) <- Seq(input -> None, result -> Some(artifact), failure -> None) do {
+      val event = EventMessage.from(message)
+      assertEquals(event.toolCallId, Some(callId))
+      assertEquals(event.artifact, expectedArtifact)
+      val snapshot = MessageSnapshot.from(event)
+      assertEquals(snapshot, MessageSnapshot.from(message))
+      assertEquals(snapshot.blobIds, if message == result then Chunk(blobId) else Chunk.empty)
+      assertEquals(snapshot.toolCallId, Some(callId))
+      assertEquals(snapshot.artifact, expectedArtifact)
+      assertEquals(snapshot.content, None)
+      assertEquals(snapshot.toJson.fromJson[MessageSnapshot], Right(snapshot))
+      assert(!snapshot.toJson.contains("PRIVATE_SOURCE"))
+    }
+    assertEquals(MessageSnapshot.complete(input).content, Some("PRIVATE_SOURCE"))
+    assertEquals(MessageSnapshot.complete(result).content, Some("Compiled UI"))
+    val old = MessageSnapshot.from(sibling)
+    assert(!old.toJson.contains("artifact") && !old.toJson.contains("toolCallId"))
+    assertEquals(old.toJson.fromJson[MessageSnapshot], Right(old))
+  }
 
   test("session activity is an explicit opt-in with backward-compatible absent wire fields") {
     val legacy = EventsSubscribe.Params("legacy", SubscriptionScope.Sessions())

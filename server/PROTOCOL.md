@@ -505,7 +505,7 @@ Collections encode as arrays. Protocol-local codecs do not alter storage formats
 - `SessionInfo = {title?: String, parentSessionId?: SessionId, goals?: String, status?: String}`.
   Status is descriptive text, not an execution state or archive flag; parent lineage is fixed at creation.
 - `MessageSnapshot = {id: MessageId, agentId: AgentId, parentId?: MessageId, timestamp: String, role: String,
-  content?: String, blobIds: [BlobId], toolName?: String, executionEnvironment?: String, loadedSkills?: [String], inference?: InferenceMetadata, phase?: AssistantPhase}`.
+  content?: String, blobIds: [BlobId], toolName?: String, executionEnvironment?: String, loadedSkills?: [String], inference?: InferenceMetadata, phase?: AssistantPhase, toolCallId?: String, artifact?: WasmArtifact}`.
   Assistant headers and events may include `phase: "Commentary" | "FinalAnswer"`. Missing phase means unknown, not
   evidence of completion. It describes the purpose of that text segment, not the status of the whole inference.
   `loadedSkills` contains the sorted canonical skill/section references introduced by a successful skill-load result
@@ -683,6 +683,22 @@ Stores used by the experimental `LocalSpeech-N` agents may contain `SpeechReques
 
 Stop all writers, back up the store and review references with the store owner. Only detached legacy requests (including failed requests), their clips and exclusively owned WAV blobs are candidates for removal. Abort if retained references exist. Preserve unrelated messages, IDs, sessions, ordinary audio attachments and shared blobs. Do not delete the blobs directory or restart old playback clients. Verify the migrated copy opens with the new build before resuming writes.
 
+## BloodCode and WebAssembly artifacts
+
+`bloodcode` accepts only `{"code":"..."}`. An operator can request it through a configured agent using an explicit `ToolCall` in `agents.invoke`, or an agent can use it in a session. The trusted configuration selects `wasm` or `native`; the call cannot supply flags, paths, dependencies or an alternate target. See [server setup](README-SERVER.md#bloodcode).
+
+A successful browser build stores the module before publishing its tool result. The public `tool_result` header includes `blobIds` and a bounded `artifact`. This is a build result, **not** a browser execution result. Native runs and failures have no artifact. The current manifest is:
+
+```json
+{
+  "name": "Switches", "producer": "blood", "runtime": "blood-ui-v1", "entryPoint": "surface.wasm",
+  "files": [{"name": "surface.wasm", "mediaType": "application/wasm", "size": 844468,
+             "blobId": "00000000-0000-4000-8000-000000000001"}]
+}
+```
+
+`toolCallId` correlates the result with a recorded `tool_call` of the same name on its ancestry. It is not a global lookup key. Identify a build by its **result message ID**. Use confirmed headers or `messages.read` to open a specific result, and `blobs.read` for the declared file (one import-free module, 1 byte to 8 MiB). Unknown runtime versions must not execute. Clients must not turn a pending event, an arbitrary blob, or text resembling a manifest into a runnable card. The provider receives result text, not files. There is no browser execution RPC: Viewers and Operators can both run readable apps locally, without granting write permissions.
+
 ## Independent agent invocation
 
 `agents.invoke` handles one configured agent turn or an explicit tool call, not an agent loop, without requiring or creating a session. It is available only on configured
@@ -691,8 +707,7 @@ Params have exactly `agentId` (recipient), `input` (full Message) and `actingAge
 `expectedHead` and `resetContinuation`, are InvalidParams. Message hash/field validation happens during decoding.
 The input author must match the explicitly selected owned actor (Forbidden otherwise); network identity is already authenticated by the session.
 
-Input and output payloads are not restricted by the transport or Orchestrator: the configured recipient determines what
-it supports and returns. An optional parent must already exist, but does not implicitly load parent history.
+The configured recipient determines what it supports and returns, subject to server-owned payload checks. Clients cannot submit a generated Blood artifact. An optional parent must already exist, but does not implicitly load parent history.
 Unsupported agent audio capability and invalid configured recipients are rejected before saving input.
 The input timestamp/content/id are preserved exactly, not replaced with a server-generated user message.
 

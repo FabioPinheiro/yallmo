@@ -134,6 +134,8 @@ The environment composes a workload and optional mixin kits:
   port 8799 mapping when omitting this kit.
 - `kit-zsh/` — optional mixin: Zsh configuration and separate private persistent Bash/Zsh histories.
 - `kit-docker/` — optional mixin: sandbox-local Docker Engine, Buildx and Compose; see below.
+- [`kit-blood/`](yallmo-sandbox/kit-blood/README.md) — optional Blood compiler, Clang and LLD
+  for native Linux, bare WebAssembly and WASI Preview 1 builds.
 - [`kit-blender/`](yallmo-sandbox/kit-blender/README.md) — opt-in mixin for headless
   Cycles CPU rendering with Blender's `bpy`, FFmpeg, FFprobe, Pillow, NumPy and
   pyembroidery. The [digital-fabrication skill](../yallmo-storage/skills/digital-fabrication/SKILL.md)

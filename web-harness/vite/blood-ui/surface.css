@@ -1,0 +1,60 @@
+.blood-ui-surface {
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  max-width: 1440px;
+  height: clamp(14rem, 55vh, 36rem);
+  max-height: 576px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #1b1b1d;
+  color-scheme: dark;
+  user-select: none;
+  touch-action: pan-y;
+}
+
+.blood-ui-surface > :is(canvas, .blood-ui-access) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.blood-ui-access > :is(button, input) {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 6px;
+  box-sizing: border-box;
+  background: transparent;
+}
+
+.blood-ui-access > button {
+  pointer-events: none;
+  padding: 0;
+  color: transparent;
+}
+
+.blood-ui-access > input {
+  pointer-events: auto;
+  min-width: 0;
+  padding: 0 10px;
+  font: 13px system-ui, sans-serif;
+  color: #efeff1;
+  caret-color: #b9d5ff;
+  user-select: text;
+  touch-action: auto;
+}
+
+.blood-ui-access > :is(button, input):focus-visible {
+  outline: 2px solid #dee2e7;
+  outline-offset: -3px;
+}
+
+@media (forced-colors: active) {
+  .blood-ui-access > :is(button, input):focus-visible { outline-color: Highlight; }
+  .blood-ui-access > button { forced-color-adjust: none; }
+}

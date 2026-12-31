@@ -23,6 +23,7 @@ object FunctionKey {
   given JsonFieldEncoder[FunctionKey] = JsonFieldEncoder.string.contramap(_.value)
   given JsonFieldDecoder[FunctionKey] = JsonFieldDecoder.string.mapOrFail(FunctionKey.from)
 
-  /** Stable wire key for Scala execution, shared by clients and codecs without depending on the JVM-only tool. */
+  /** Stable wire keys shared by clients and result codecs without depending on the execution tools. */
   val scalamode: FunctionKey = FunctionKey.unsafe("scalamode")
+  val bloodcode: FunctionKey = FunctionKey.unsafe("bloodcode")
 }

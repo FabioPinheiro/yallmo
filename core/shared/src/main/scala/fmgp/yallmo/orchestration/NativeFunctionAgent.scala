@@ -27,7 +27,7 @@ final case class NativeFunctionAgent[R <: Agent[Any]](
       runContext: RunContext
   ): ZIO[R, YallmoError, AgentTurn] =
     ZIO.serviceWithZIO[Agent[Any]] { provider =>
-      nextWith(staticContext, runContext, provider.turn, policyFor(provider))
+      nextWith(staticContext, runContext, provider.turn, policyFor(provider), Blob.unavailable)
     }
 
   /** Binds a resolved runtime adapter explicitly rather than requiring a global Agent service.
@@ -51,8 +51,9 @@ final case class NativeFunctionAgent[R <: Agent[Any]](
         nextWith(
           staticContext,
           runContext,
-          request => provider.turn(request.copy(readBlob = readBlob)),
-          capabilities
+          provider.turn,
+          capabilities,
+          readBlob
         )
     }
 
@@ -78,7 +79,8 @@ final case class NativeFunctionAgent[R <: Agent[Any]](
       staticContext: StaticContext[R1],
       runContext: RunContext,
       send: AgentTurnRequest => ZIO[R1, YallmoError, AgentTurnResponse],
-      policy: AgentCapabilities
+      policy: AgentCapabilities,
+      readBlob: BlobId => IO[YallmoError, Blob]
   ): ZIO[R1, YallmoError, AgentTurn] =
     ZIO.suspendSucceed {
       val context = policy.restrict(staticContext)
@@ -93,7 +95,7 @@ final case class NativeFunctionAgent[R <: Agent[Any]](
         executionId = runContext.executionId,
         cacheKey = runContext.cacheKey
       )
-      send(policy.filterRequest(request))
+      send(AgentProviderInput.prepare(policy.filterRequest(request), readBlob))
         .mapError(error => YallmoError.AgentExecutionFailed(id, error.getMessage, error))
         .flatMap { response =>
           val toolCalls = response.output.collect { case MessagePayload.ToolCall(call) => call }

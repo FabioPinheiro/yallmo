@@ -1,0 +1,21 @@
+// Title: BloodCode integration switch
+namespace preview
+
+@derive(Copy)
+enum Msg { Toggle }
+
+@derive(Copy)
+struct Model {
+    enabled: bool = false
+}
+
+pub fn draw(s: Model, mut v: ui.View<Msg>) {
+    v.col("test-panel", ui.Box {}, |mut v| {
+        ui.kit.switch(mut v, "enabled", "Enabled", s.enabled, Msg.Toggle, .Dark)
+    })
+}
+
+pub fn on(mut s: Model, move change: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match change { Msg.Toggle => s.enabled = !s.enabled }
+    cmds
+}

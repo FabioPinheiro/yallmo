@@ -22,7 +22,9 @@ private[webharness] object ChatTranscript {
       keepVisible: Set[MessageId] = Set.empty
   ): List[Entry] = {
     def intermediate(message: MessageSnapshot): Boolean =
-      !keepVisible(message.id) && Set("reasoning", "tool_call", "tool_result").contains(message.role)
+      message.artifact.isEmpty && !keepVisible(message.id) && Set("reasoning", "tool_call", "tool_result").contains(
+        message.role
+      )
 
     val latestAssistant = messages.lastIndexWhere(_.role == "assistant")
     @annotation.tailrec

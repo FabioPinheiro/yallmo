@@ -350,15 +350,17 @@ class SandboxConfigurationTests(unittest.TestCase):
         self.assertFalse(any(cap["type"] == "com.docker.sandbox/host-mount@1"
                              for cap in kit["capabilities"]))
 
-    def test_blender_mixin_matches_workload_without_extra_capabilities(self):
-        blender = ROOT / "kit-blender"
-        kit = yaml.safe_load((blender / "kit.yaml").read_text())
+    def test_blender_and_blood_mixins_match_workload_without_extra_capabilities(self):
         workload = yaml.safe_load((ROOT / "kit-yallmo/kit.yaml").read_text())
-        self.assertEqual(kit["schemaVersion"], "3")
-        self.assertEqual(kit["kind"], "mixin")
-        self.assertEqual(kit["args"]["image"], workload["args"]["image"])
-        self.assertFalse(kit.get("capabilities"))
-        self.assertTrue((blender / kit["dockerfile"]).is_file())
+        for name in ("kit-blender", "kit-blood"):
+            with self.subTest(name=name):
+                directory = ROOT / name
+                kit = yaml.safe_load((directory / "kit.yaml").read_text())
+                self.assertEqual(kit["schemaVersion"], "3")
+                self.assertEqual(kit["kind"], "mixin")
+                self.assertEqual(kit["args"]["image"], workload["args"]["image"])
+                self.assertFalse(kit.get("capabilities"))
+                self.assertTrue((directory / kit["dockerfile"]).is_file())
 
     def test_kits_compose_with_sdk_checkout_and_only_profile_and_skills_mounts(self):
         environment = yaml.safe_load(ENVIRONMENT.read_text())
@@ -388,7 +390,7 @@ class SandboxConfigurationTests(unittest.TestCase):
         self.assertIn({"sandbox": 8799, "host": 8799, "hostIP": "127.0.0.1"}, environment["ports"])
         sources = [kit["source"] for kit in environment["kits"]]
         optional = {f"./docker/yallmo-sandbox/kit-{name}"
-                    for name in ("blender", "docker", "git", "mcpfs", "ssh-agent")}
+                    for name in ("blender", "blood", "docker", "git", "mcpfs", "ssh-agent")}
         self.assertEqual([source for source in sources if source not in optional],
                          ["./docker/yallmo-sandbox/kit-yallmo",
                           "./docker/yallmo-sandbox/kit-pi",

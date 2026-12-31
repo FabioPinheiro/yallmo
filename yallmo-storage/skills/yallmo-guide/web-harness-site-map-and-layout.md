@@ -13,6 +13,7 @@ TODO FIXME make it look Like a folder structure
   - #/providers
   - #/blobs
   - #/scalamode
+  - #/wasm — WASM Apps; `#/wasm/<message-id>` selects one saved build. See [the viewer guide](../../../web-harness/README-WEB-HARNESS.md#wasm-apps).
   - #/sdlc
 
 

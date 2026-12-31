@@ -1,0 +1,373 @@
+#!/usr/bin/python3 -I
+"""Offline Linux adapter for Blood 0.0.26 and the blood-ui-v1 surface ABI."""
+
+import ctypes
+import errno
+import os
+from pathlib import Path
+import resource
+import select
+import selectors
+import signal
+import subprocess
+import sys
+import time
+from contextlib import ExitStack
+
+
+KIT = Path(__file__).resolve().parents[1]
+RESOURCES = KIT / 'resources'
+MIB = 1024**2
+SOURCE_LIMIT = 128 * 1024
+LOG_LIMIT = 64 * 1024
+WASM_LIMIT = 8 * MIB
+NATIVE_LIMIT = 16 * MIB
+WASM_MAX_PAGES = 1024
+BUILD_TASKS = 8
+NATIVE_PROBE = b'pub fn main() -> u8 { 0 }\n'
+NATIVE_PACKAGE = b'Package { name: "sandbox", src: "." }\n'
+BUILD_ENV = {
+    'PATH': '/usr/bin:/bin', 'HOME': '/tmp/home', 'TMPDIR': '/tmp', 'LC_ALL': 'C',
+    'BLOOD_CC': '/usr/bin/clang', 'BLOOD_STD_STORE': '/opt/blood/std-store',
+    'BLOOD_JOBS': '1', 'BLOOD_TOOLCHAIN': 'local', 'BLOOD_OFFLINE': '1',
+}
+
+
+class AdapterError(Exception):
+    pass
+
+
+def data_fd(stack, name, data):
+    # Pass only explicitly chosen files; no host workspace or job output mount.
+    fd = os.memfd_create(name, os.MFD_CLOEXEC)
+    with os.fdopen(fd, 'w+b', closefd=False) as stream:
+        stack.callback(os.close, fd)
+        stream.write(data)
+        stream.flush()
+        stream.seek(0)
+    return fd
+
+
+def seccomp_fd(stack, native):
+    lib = ctypes.CDLL('libseccomp.so.2')
+    lib.seccomp_init.argtypes = [ctypes.c_uint32]
+    lib.seccomp_init.restype = ctypes.c_void_p
+    lib.seccomp_release.argtypes = [ctypes.c_void_p]
+    lib.seccomp_syscall_resolve_name.argtypes = [ctypes.c_char_p]
+    lib.seccomp_rule_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_uint]
+    lib.seccomp_export_bpf.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    context = lib.seccomp_init(0x7fff0000)  # SCMP_ACT_ALLOW, native architecture only
+    if not context:
+        raise AdapterError('cannot initialize seccomp')
+    try:
+        def deny(names, error=errno.EPERM):
+            for name in names.split():
+                syscall = lib.seccomp_syscall_resolve_name(name.encode('ascii'))
+                if syscall == -1 or lib.seccomp_rule_add(context, 0x00050000 | error, syscall, 0):
+                    raise AdapterError(f'cannot install seccomp rule for {name}')
+
+        deny('socket socketpair unshare setns mount umount2 pivot_root open_tree move_mount '
+             'fsopen fsconfig fsmount fspick mount_setattr open_by_handle_at '
+             'io_uring_setup io_uring_enter io_uring_register bpf userfaultfd perf_event_open '
+             'keyctl add_key request_key ptrace process_vm_readv process_vm_writev pidfd_getfd '
+             'memfd_create memfd_secret shmget mknod mknodat sched_setaffinity')
+        # glibc's process/thread helpers must fall back to clone(2) for the build.
+        deny('clone3', errno.ENOSYS if not native else errno.EPERM)
+        if native:
+            deny('clone fork vfork')
+        fd = data_fd(stack, 'blood-seccomp', b'')
+        if lib.seccomp_export_bpf(context, fd) != 0:
+            raise AdapterError('cannot export seccomp rules')
+        os.lseek(fd, 0, os.SEEK_SET)
+        return fd
+    finally:
+        lib.seccomp_release(context)
+
+
+def bwrap(native):
+    if sys.platform != 'linux' or os.getuid() == 0 or os.geteuid() != os.getuid():
+        raise AdapterError('requires an unprivileged Linux account')
+    tmp_limit = 16 * MIB if native else 256 * MIB
+    return [
+        '/usr/bin/bwrap', '--unshare-all', '--unshare-user', '--unshare-cgroup',
+        '--disable-userns', '--assert-userns-disabled', '--cap-drop', 'ALL',
+        '--die-with-parent', '--new-session', '--clearenv', '--hostname', 'blood',
+        '--dev-bind', '/dev/null', '/dev/null', '--dev-bind', '/dev/urandom', '/dev/urandom',
+        '--size', str(tmp_limit), '--tmpfs', '/tmp', '--chdir', '/tmp',
+    ]
+
+
+def setup_limits(native):
+    # Hard limits are inherited; pin LLVM and all descendants to one allowed CPU.
+    os.sched_setaffinity(0, {min(os.sched_getaffinity(0))})
+    for key, limit in (
+        (resource.RLIMIT_AS, (256 if native else 3072) * MIB),
+        (resource.RLIMIT_CPU, 2 if native else 90),
+        (resource.RLIMIT_FSIZE, (16 if native else 128) * MIB),
+        (resource.RLIMIT_NOFILE, 128),
+        (resource.RLIMIT_CORE, 0),
+    ):
+        resource.setrlimit(key, (limit, limit))
+
+
+def show_diagnostics(data):
+    text = data.decode('utf-8', 'replace')
+    # Do not let source-controlled controls reach an operator terminal, and keep
+    # the byte limit even when decoding invalid bytes to replacement characters.
+    text = ''.join(c for c in text if c in '\n\t' or (c.isprintable()))
+    text = text.encode('utf-8')[:LOG_LIMIT - 512].decode('utf-8', 'ignore')
+    if text:
+        sys.stderr.write(text.rstrip('\n') + '\n')
+
+
+def collect(command, pass_fds, native, stdout_limit, timeout):
+    deadline = time.monotonic() + timeout
+    with subprocess.Popen(command, env={}, cwd='/', stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          pass_fds=pass_fds, start_new_session=True,
+                          preexec_fn=lambda: setup_limits(native)) as process:
+        stdout, stderr = bytearray(), bytearray()
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ, (stdout, stdout_limit, 'stdout'))
+                selector.register(process.stderr, selectors.EVENT_READ, (stderr, LOG_LIMIT // 2, 'stderr'))
+                while selector.get_map():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not (ready := selector.select(remaining)):
+                        raise AdapterError('sandbox wall timeout')
+                    for key, _ in ready:
+                        chunk = os.read(key.fd, 65536)
+                        if not chunk:
+                            selector.unregister(key.fileobj)
+                            continue
+                        output, limit, label = key.data
+                        available = limit - len(output)
+                        output.extend(chunk[:available])
+                        if len(chunk) > available:
+                            raise AdapterError(f'sandbox {label} exceeds {limit} bytes')
+            status = process.wait(timeout=max(0, deadline - time.monotonic()))
+            if status != 0:
+                raise AdapterError(f'sandbox exited with status {status}')
+            return bytes(stdout)
+        except subprocess.TimeoutExpired:
+            raise AdapterError('sandbox wall timeout') from None
+        finally:
+            if process.returncode is None:
+                # The outer bwrap is our session leader. Killing it triggers
+                # --die-with-parent, and PID namespace teardown kills descendants.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+            show_diagnostics(stderr)
+
+
+def compile_source(target, source, probe):
+    with ExitStack() as stack:
+        command = bwrap(native=False)
+        fds = []
+
+        def file(path, data):
+            fd = data_fd(stack, path, data)
+            fds.append(fd)
+            command.extend(['--ro-bind-data', str(fd), path])
+
+        command += ['--ro-bind', '/usr/bin', '/usr/bin', '--ro-bind', '/usr/lib', '/usr/lib',
+                    '--ro-bind', '/usr/include', '/usr/include', '--symlink', 'usr/bin', '/bin',
+                    '--symlink', 'usr/lib', '/lib', '--proc', '/proc', '--remount-ro', '/proc',
+                    '--ro-bind', '/opt/blood', '/opt/blood']
+        if Path('/lib64').exists():
+            command += ['--ro-bind', '/lib64', '/lib64']
+        for name, value in BUILD_ENV.items():
+            command.extend(['--setenv', name, value])
+        file('/kit-build.py', (RESOURCES / 'build.py').read_bytes())
+        if target == 'wasm':
+            cache = KIT / 'packages'
+            if cache.is_symlink() or not cache.is_dir():
+                raise AdapterError(f'locked package cache is missing: {cache}; provision the Blood kit')
+            command += ['--ro-bind', str(cache), '/package-seed',
+                        '--ro-bind', str(RESOURCES / 'wasm-ld'), '/kit-wasm-ld',
+                        '--setenv', 'BLOOD_WASM_LD', '/kit-wasm-ld']
+            for name in ('package.blood', 'package.lock', 'frame.blood'):
+                file('/src/' + name, (RESOURCES / name).read_bytes())
+            fixture = KIT / 'examples/preview/switches.blood'
+            file('/src/switches.blood', fixture.read_bytes() if probe else source)
+        else:
+            file('/src/package.blood', NATIVE_PACKAGE)
+            file('/src/main.blood', source)
+        seccomp = seccomp_fd(stack, native=False)
+        return collect(command + ['--remount-ro', '/', '--seccomp', str(seccomp), '--',
+                                  '/usr/bin/python3', '-I', '/kit-build.py', target, str(BUILD_TASKS),
+                                  'probe' if probe else 'build'],
+                       fds + [seccomp], False, WASM_LIMIT if target == 'wasm' else NATIVE_LIMIT,
+                       20 if probe and target == 'native' else 120)
+
+
+def run_native(program):
+    if not program.startswith(b'\x7fELF\x02\x01\x01'):
+        raise AdapterError('native compiler did not return a little-endian 64-bit ELF executable')
+    with ExitStack() as stack:
+        command = bwrap(native=True)
+        arch = os.uname().machine
+        if arch == 'aarch64':
+            loader = '/lib/ld-linux-aarch64.so.1'
+        elif arch == 'x86_64':
+            loader = '/lib64/ld-linux-x86-64.so.2'
+        else:
+            raise AdapterError(f'unsupported native architecture: {arch}')
+        libraries = [f'/lib/{arch}-linux-gnu/{name}' for name in
+                     ('libc.so.6', 'libm.so.6', 'libgcc_s.so.1', 'libpthread.so.0', 'libdl.so.2', 'librt.so.1')]
+        for path in [loader, *libraries]:
+            command += ['--ro-bind', path, path]
+        executable = data_fd(stack, 'blood-native', program)
+        seccomp = seccomp_fd(stack, native=True)
+        return collect(command + ['--perms', '0555', '--ro-bind-data', str(executable), '/program',
+                                  '--remount-ro', '/', '--seccomp', str(seccomp), '--', '/program'],
+                       [executable, seccomp], True, LOG_LIMIT, 5)
+
+
+class WasmReader:
+    def __init__(self, data):
+        self.data = memoryview(data)
+        self.pos = 0
+
+    def take(self, size):
+        end = self.pos + size
+        if end > len(self.data):
+            raise ValueError('truncated Wasm section')
+        value = self.data[self.pos:end]
+        self.pos = end
+        return value
+
+    def byte(self):
+        return self.take(1)[0]
+
+    def uint(self):
+        value = 0
+        for shift in range(0, 35, 7):
+            byte = self.byte()
+            value |= (byte & 127) << shift
+            if byte < 128 and value < 2**32:
+                return value
+        raise ValueError('invalid Wasm u32')
+
+    def done(self):
+        return self.pos == len(self.data)
+
+
+def validate_wasm(data):
+    """Check the producer ABI, not a replacement for the browser's Wasm validator."""
+    i, l, f = b'\x7f', b'\x7e', b'\x7d'  # i32, i64, f32
+    expected = {
+        '__wasm_call_ctors': (b'', b''), 'blood_alloc': (i * 2, i),
+        'blood_free': (i * 2, b''), '__blood_last_trap_ptr': (b'', i),
+        'open_surface': (f * 2 + i, l), 'close_surface': (l, i),
+        'step_surface': (l * 2 + i * 6, i), 'edit_surface': (l * 4 + i * 5, i),
+    }
+    for name in 'text quads tris icons runs glyphs strokes images clips controls names surfaces'.split():
+        expected['read_surface_' + name] = (l + i * 2, i)
+    try:
+        module = WasmReader(data)
+        if module.take(8) != b'\0asm\1\0\0\0':
+            raise ValueError('bad Wasm header')
+        sections = {}
+        while not module.done():
+            kind = module.byte()
+            content = module.take(module.uint())
+            if kind in (1, 2, 3, 5, 7, 8):
+                if kind in sections:
+                    raise ValueError('duplicate Wasm section')
+                sections[kind] = WasmReader(content)
+        if 2 in sections and (sections[2].uint() != 0 or not sections[2].done()):
+            raise ValueError('surface must be import-free')
+        if 8 in sections:
+            raise ValueError('surface cannot have a start function')
+        types, funcs, memory, exports = (sections[key] for key in (1, 3, 5, 7))
+        signatures = []
+        for _ in range(types.uint()):
+            if types.byte() != 0x60:
+                raise ValueError('expected a Wasm function type')
+            signatures.append((bytes(types.take(types.uint())), bytes(types.take(types.uint()))))
+        indices = [funcs.uint() for _ in range(funcs.uint())]
+        if memory.uint() != 1 or memory.uint() != 1 or not 0 < memory.uint() <= memory.uint() == WASM_MAX_PAGES:
+            raise ValueError('surface must have one bounded, unshared 64 MiB-max memory')
+        if exports.uint() != len(expected) + 1:
+            raise ValueError('unexpected number of surface exports')
+        memory_export = False
+        for _ in range(len(expected) + 1):
+            name = bytes(exports.take(exports.uint())).decode('utf-8')
+            kind, index = exports.byte(), exports.uint()
+            if name == 'memory' and kind == 2 and index == 0 and not memory_export:
+                memory_export = True
+            elif kind != 0 or signatures[indices[index]] != expected.pop(name):
+                raise ValueError('unexpected surface export or signature')
+        if expected or not memory_export or not all(s.done() for s in (types, funcs, memory, exports)):
+            raise ValueError('incomplete surface ABI')
+    except (ValueError, KeyError, IndexError) as error:
+        raise AdapterError(f'invalid blood-ui-v1 Wasm: {error}') from None
+
+
+def read_source():
+    deadline = time.monotonic() + 10
+    data = bytearray()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([0], [], [], remaining)[0]:
+            raise AdapterError('source input timeout')
+        chunk = os.read(0, min(65536, SOURCE_LIMIT + 1 - len(data)))
+        if not chunk:
+            break
+        data.extend(chunk)
+        if len(data) > SOURCE_LIMIT:
+            raise AdapterError(f'source exceeds {SOURCE_LIMIT} bytes')
+    try:
+        data.decode('utf-8')
+    except UnicodeDecodeError:
+        raise AdapterError('source must be UTF-8') from None
+    if not data or b'\0' in data:
+        raise AdapterError('source must be nonempty UTF-8 text without NUL')
+    return bytes(data)
+
+
+def main(args):
+    probe = len(args) == 2 and args[0] == 'probe'
+    if not (probe or len(args) == 1) or args[-1] not in ('wasm', 'native'):
+        raise AdapterError('usage: yallmo-blood [probe] (wasm|native)')
+    target = args[-1]
+    program = compile_source(target, NATIVE_PROBE if probe else read_source(), probe)
+    if target == 'native':
+        output = run_native(program)
+        if probe:
+            if output:
+                raise AdapterError('unexpected output from native sandbox probe')
+            return
+        try:
+            text = output.decode('utf-8')
+        except UnicodeDecodeError:
+            raise AdapterError('native stdout must be UTF-8') from None
+        if b'\0' in output:
+            raise AdapterError('native stdout must be text without NUL')
+        # Native output can reach a terminal. Never forward escape sequences,
+        # carriage returns, or other nonprinting control characters to the caller.
+        output = ''.join(c for c in text if c in '\n\t' or c.isprintable()).encode('utf-8')
+    else:
+        validate_wasm(program)
+        if probe:
+            return
+        output = program
+    sys.stdout.buffer.write(output)
+    sys.stdout.buffer.flush()
+
+
+def cancelled(_signal, _frame):
+    raise AdapterError('cancelled')
+
+
+if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, cancelled)
+    try:
+        main(sys.argv[1:])
+    except (AdapterError, OSError, subprocess.SubprocessError, KeyboardInterrupt) as error:
+        print(f'yallmo-blood: {error}', file=sys.stderr)
+        sys.exit(1)

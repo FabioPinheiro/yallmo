@@ -5,6 +5,7 @@ import fmgp.yallmo.orchestration.{SessionId, SessionSummary}
 import fmgp.yallmo.server.jsonrpc.JsonRpc
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import fmgp.yallmo.server.protocol.YallmoProtocol.given
+import fmgp.yallmo.tool.WasmFile
 import java.nio.charset.StandardCharsets.UTF_8
 import org.scalajs.dom
 import scala.collection.mutable
@@ -339,34 +340,49 @@ final class OrchestratorWSClient private[webharness] (
     objectUrls.clear()
   }
 
-  /** Bounded sequential chunk requests leave the shared connection free to serve other UI queries. */
-  private[webharness] def readDownload(id: BlobId): Future[Array[Byte]] = ready.future.flatMap { _ =>
+  private[webharness] def readDownload(id: BlobId): Future[Array[Byte]] =
+    readBlob(id, None, () => false)
+
+  private[webharness] def readWasmFile(file: WasmFile, cancelled: () => Boolean): Future[Array[Byte]] =
+    file.validate match {
+      case Left(reason) => Future.failed(new IllegalArgumentException(reason))
+      case Right(value) => readBlob(value.blobId, Some(value.size), cancelled)
+    }
+
+  /** Sequential chunks share the connection. A stopped read drains at most its outstanding response. */
+  private def readBlob(id: BlobId, size: Option[Long], cancelled: () => Boolean): Future[Array[Byte]] = {
     val transferGeneration = generation
-    val bytes = mutable.ArrayBuilder.make[Byte]
-    def next(offset: Long, expectedTotal: Option[Long]): Future[Array[Byte]] =
-      if transferGeneration != generation then Future.failed(new RuntimeException("Attachment transfer interrupted"))
-      else
-        request[BlobsRead.Params, BlobsRead.Result](BlobsRead.method, BlobsRead.Params(id, offset, chunkBytes))
-          .flatMap { chunk =>
-            Future
-              .fromTry(Try {
-                if transferGeneration != generation then throw new RuntimeException("Attachment transfer interrupted")
-                val decoded = decodeBase64(chunk.dataBase64)
-                val end = offset + decoded.length
-                if chunk.blobId != id || chunk.offset != offset || chunk.totalBytes < 0 || chunk.totalBytes > maxDownloadBytes ||
-                  expectedTotal.exists(
-                    _ != chunk.totalBytes
-                  ) || decoded.length > chunkBytes || end > chunk.totalBytes ||
-                  chunk.eof != (end == chunk.totalBytes) || (!chunk.eof && decoded.isEmpty)
-                then throw new RuntimeException("Invalid or oversized attachment transfer")
-                bytes ++= decoded
-                (end, chunk.eof)
-              })
-              .flatMap { case (end, eof) =>
-                if eof then Future.successful(bytes.result()) else next(end, Some(chunk.totalBytes))
-              }
-          }
-    next(0L, None)
+    def retired: Boolean = cancelled() || transferGeneration != generation
+    def interrupted = new RuntimeException("Attachment transfer interrupted")
+    def invalid = new RuntimeException("Invalid or oversized attachment transfer")
+    ready.future.flatMap { _ =>
+      val bytes = mutable.ArrayBuilder.make[Byte]
+      def next(offset: Long, expectedTotal: Option[Long]): Future[Array[Byte]] =
+        if retired then Future.failed(interrupted)
+        else {
+          val limit = size.fold(chunkBytes)(total => math.min(chunkBytes.toLong, total - offset).toInt)
+          request[BlobsRead.Params, BlobsRead.Result](BlobsRead.method, BlobsRead.Params(id, offset, limit))
+            .flatMap { chunk =>
+              if retired then Future.failed(interrupted)
+              else if chunk.blobId != id || chunk.offset != offset || chunk.totalBytes < 0 ||
+                chunk.totalBytes > maxDownloadBytes || expectedTotal.exists(_ != chunk.totalBytes) ||
+                chunk.dataBase64.length > 4 * ((limit + 2) / 3)
+              then Future.failed(invalid)
+              else
+                Future.fromTry(Try(decodeBase64(chunk.dataBase64))).flatMap { decoded =>
+                  val end = offset + decoded.length
+                  if decoded.length > limit || end > chunk.totalBytes ||
+                    chunk.eof != (end == chunk.totalBytes) || (!chunk.eof && decoded.isEmpty)
+                  then Future.failed(invalid)
+                  else {
+                    bytes ++= decoded
+                    if chunk.eof then Future.successful(bytes.result()) else next(end, Some(chunk.totalBytes))
+                  }
+                }
+            }
+        }
+      if size.exists(_ > maxDownloadBytes) then Future.failed(invalid) else next(0L, size)
+    }
   }
 
   def download(id: BlobId): Future[Unit] = ready.future.flatMap { _ =>

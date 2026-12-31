@@ -104,6 +104,22 @@ Restart interrupts active work; keep this dev server local/trusted,
 with the Mac forward on `hostIP: 127.0.0.1`. Stop the managed unit before running
 another backend against the same storage. PIDs in native status are namespace-local.
 
+## Checking the BloodCode compiler sandbox
+
+With [kit-blood](../kit-blood/README.md) installed, check the service's own
+namespace **before** enabling [BloodCode](../../../server/README-SERVER.md) in
+`yallmo.yaml`. A successful probe in the outer SBX shell is not sufficient:
+
+```sh
+systemd-run --user --pipe --quiet --wait /usr/local/bin/yallmo-blood probe wasm
+```
+
+If the outer probe works but the service reports `No permissions to create a
+new namespace`, make sure SBX was recreated with the updated `kit-yallmo`.
+Older bootstrap scripts stacked a second mount on `/`, preventing nested user
+namespaces. Restarting `yallmo-dev.service` alone reuses that mount namespace.
+Do not disable the compiler sandbox or run Yallmo as root.
+
 ## Data and logs
 
 Paths are relative to the directory containing `sbxenv.yaml`. With `workspace: .`,

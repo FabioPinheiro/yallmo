@@ -22,9 +22,14 @@ final case class Config(
     skillSearch: Config.SkillSearchSettings = Config.SkillSearchSettings(),
     remotes: Map[MachineId, RemoteTargetConfig] = Map.empty,
     tts: List[Config.Tts] = Nil,
+    bloodcode: Option[Config.BloodCodeSettings] = None
 )
 
 object Config {
+
+  /** Trusted absolute path to the isolation launcher. No executor is looked up on PATH. */
+  @jsonNoExtraFields
+  final case class BloodCodeSettings(executable: String) derives JsonCodec
 
   /** Voice IDs are scoped to the selected speech provider. */
   @jsonNoExtraFields

@@ -98,9 +98,12 @@ private[server] object WebAssets {
       .addHeader("X-Frame-Options", "DENY")
       .addHeader(
         "Content-Security-Policy",
-        // Diagrams use client-created sandbox documents and ordinary JS assets.
-        s"default-src 'none'; script-src 'self'$diagramScriptHashes; style-src 'self' 'unsafe-inline'; frame-src 'self'; media-src blob:; connect-src 'self'${host
-            .fold("")(value => s" ws://$value")}; base-uri 'none'; frame-ancestors 'none'"
+        // Only the standalone, build-owned worker may compile Wasm. It has no RPC or nested worker access.
+        if request.path.encode.matches("/assets/blood-ui-worker-[A-Za-z0-9_-]+\\.js") then
+          "default-src 'none'; script-src 'wasm-unsafe-eval'; connect-src 'none'; worker-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        else
+          s"default-src 'none'; script-src 'self'$diagramScriptHashes; style-src 'self' 'unsafe-inline'; frame-src 'self'; media-src blob:; connect-src 'self'${host
+              .fold("")(value => s" ws://$value")}; base-uri 'none'; frame-ancestors 'none'"
       )
   }
 }

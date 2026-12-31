@@ -9,6 +9,9 @@ private[webharness] object ToolCallContent {
   def scalaSource(role: String, toolName: Option[FunctionKey], arguments: String): Option[String] =
     singleStringArgument(role, toolName, arguments, FunctionKey.scalamode, "code")
 
+  def bloodSource(role: String, toolName: Option[FunctionKey], arguments: String): Option[String] =
+    singleStringArgument(role, toolName, arguments, FunctionKey.bloodcode, "code")
+
   def bashCommand(role: String, toolName: Option[FunctionKey], arguments: String): Option[String] =
     singleStringArgument(role, toolName, arguments, BashToolDefinition.Execute, "command")
 

@@ -2,10 +2,10 @@ package fmgp.yallmo.orchestration
 
 import fmgp.yallmo.model.MessagePayload.AudioAttachment
 import fmgp.yallmo.model.YallmoError
-import fmgp.yallmo.tool.SkillsToolDefinition
+import fmgp.yallmo.tool.{BloodCodeOutput, SkillsToolDefinition}
 import fmgp.yallmo.orchestration.config.AgentCapabilities
 import fmgp.yallmo.model.*
-import fmgp.yallmo.model.llm.{LlmProvider, ProviderGenerateOptions}
+import fmgp.yallmo.model.llm.{AgentTurnRequest, LlmProvider, ProviderGenerateOptions}
 import zio.*
 import fmgp.yallmo.orchestration.{AgentDecision, AgentTask, AgentTurn, RunContext, StaticContext}
 
@@ -48,6 +48,22 @@ trait AgentInstance[R] {
       runContext: RunContext
   ): ZIO[R, YallmoError, AgentTurn]
 
+}
+
+private[orchestration] object AgentProviderInput {
+
+  /** A provider gets tool result text and audio dependencies, not browser-build files or blob references. */
+  def prepare(request: AgentTurnRequest, readBlob: BlobId => IO[YallmoError, Blob]): AgentTurnRequest = {
+    val audio = request.input.collect { case attachment: AudioAttachment => attachment.blobId }.toSet
+    request.copy(
+      input = request.input.map {
+        case MessagePayload.ToolOutput(output: BloodCodeOutput) =>
+          MessagePayload.ToolOutput(output.copy(artifact = None))
+        case payload => payload
+      },
+      readBlob = id => if audio.contains(id) then readBlob(id) else Blob.unavailable(id)
+    )
+  }
 }
 
 /** Decodes one text-model response into the next trusted orchestration decision.

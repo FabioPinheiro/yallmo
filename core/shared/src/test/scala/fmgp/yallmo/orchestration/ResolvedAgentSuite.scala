@@ -9,6 +9,27 @@ import munit.ZSuite
 import zio.*
 
 final class ResolvedAgentSuite extends ZSuite {
+  testZ("a provider sees Blood result text, with blob access limited to audio in the request") {
+    import fmgp.yallmo.tool.{BloodCodeOutput, WasmArtifact, WasmFile}
+    val file = WasmFile("surface.wasm", "application/wasm", 8, BlobId.fresh())
+    val artifact = WasmArtifact("Preview", "blood", "blood-ui-v1", file.name, List(file))
+    val output = BloodCodeOutput(FunctionCallId.unsafe("build"), "Compiled", WorkspaceContext.Here, Some(artifact))
+    val audio = MessagePayload.AudioAttachment(BlobId.fresh(), AudioFormat.Wav)
+    val input = Chunk(MessagePayload.ToolOutput(output), audio)
+    val request = AgentProviderInput.prepare(
+      AgentTurnRequest(model = "", input = input),
+      id => ZIO.succeed(Blob(id, Chunk[Byte](1)))
+    )
+    for {
+      denied <- request.readBlob(file.blobId).either
+      allowed <- request.readBlob(audio.blobId)
+    } yield {
+      assertEquals(request.input, Chunk(MessagePayload.ToolOutput(output.copy(artifact = None)), audio))
+      assert(denied.isLeft)
+      assertEquals(allowed.id, audio.blobId)
+    }
+  }
+
   testZ("provider-free audio output retains blobs through the program and runner invocation") {
     val blob = Blob(BlobId.fresh(), Chunk[Byte](1, 2))
     val audio = MessagePayload.AudioAttachment(blob.id, AudioFormat.Wav)

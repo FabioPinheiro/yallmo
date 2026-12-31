@@ -5,6 +5,7 @@ import fmgp.yallmo.orchestration.RunContext
 
 import fmgp.yallmo.model.{Agent, AgentId, AudioAgent, Message, MessageId, WorkspaceContext, User, UserId, YallmoError}
 import fmgp.yallmo.tool.{ToolDefinition, SkillsToolDefinition, ToolKey}
+import fmgp.yallmo.tool.bloodcode.{BloodCodeTool, BloodCodeToolDefinition}
 import fmgp.yallmo.tool.utpc.{UTPCTool, UTPCHttpProviderImp}
 
 import fmgp.yallmo.provider.openai.OpenAiCodexAuth
@@ -250,12 +251,20 @@ object ServerApplication {
         f.definition.name != SkillsToolDefinition.SearchSkills ||
           (readerFunctions.exists(_.isInstanceOf[ReadSkillTool]) && f.isInstanceOf[SkillSearchTool])
       )
+      // Probe once per configured target. Only resolve a runnable binding for an agent that opted in.
+      bloodTools <- BloodCodeTool.provision(snapshot)
+      _ <- ZIO
+        .fail(YallmoError.InvalidConfig("BloodCode requires the built-in bloodcode tool declaration"))
+        .when(bloodTools.nonEmpty && !toolDefinitions.contains(BloodCodeToolDefinition))
+      declarations = functions.map(_.definition) ++ Chunk.fromIterable(
+        Option.when(bloodTools.nonEmpty)(BloodCodeToolDefinition.Definition)
+      )
       context = StaticContext[Any](
         DefaultSystemPrompt,
         skills = Chunk.fromIterable(skills.catalog),
-        functions = functions.map(_.definition),
+        functions = declarations,
         tools = {
-          val available = ToolDefinition.available(toolDefinitions, functions.map(_.definition))
+          val available = ToolDefinition.available(toolDefinitions, declarations)
           // Declaration knowledge survives an empty/disabled execution catalog for atomic skills validation only.
           if toolDefinitions.exists(_.name == SkillsToolDefinition.name) &&
             !available.exists(_.name == SkillsToolDefinition.name)
@@ -288,7 +297,8 @@ object ServerApplication {
         scalaCodeExecutor,
         workspaceFilesystem,
         workspaceFilesystemWrite,
-        scalaJsExecutor = manualJs.executor
+        scalaJsExecutor = manualJs.executor,
+        bloodTools = bloodTools
       )
       master <- storageRoot match {
         case None       => OrchestratorLive.inMemory(catalog)
@@ -304,7 +314,7 @@ object ServerApplication {
       webUsers,
       context,
       ToolAvailability.from(
-        functions.map(_.definition),
+        declarations,
         if functions.exists(_.definition.name == SkillsToolDefinition.SearchSkills) then Chunk.empty
         else
           Chunk(

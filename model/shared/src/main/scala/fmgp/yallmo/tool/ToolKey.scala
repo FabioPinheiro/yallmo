@@ -17,6 +17,7 @@ object ToolKey {
   val Bash: ToolKey = "bash"
   val RepositoryChanges: ToolKey = "repositoryChanges"
   val Scalamode: ToolKey = "scalamode"
+  val BloodCode: ToolKey = "bloodcode"
   val Sdlc: ToolKey = "sdlc"
   val Skills: ToolKey = "skills"
 

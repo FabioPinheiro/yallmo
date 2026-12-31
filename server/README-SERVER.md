@@ -170,6 +170,25 @@ See [wire contract](PROTOCOL.md#independent-agent-invocation) for authorization,
 The [browser dictation UI](../web-harness/README.md#dictation) uses this path and generic uploads; no voice-specific
 endpoint or session is introduced. General execution cancellation remains separate pending work.
 
+## BloodCode
+
+Install [kit-blood](../docker/yallmo-sandbox/kit-blood/README.md) on the **Linux server**. Run `yallmo-blood probe wasm` (or `probe native`) as the unprivileged service account before configuring the server. Keep the launcher, its resources and dependency cache outside writable agent workspaces. The launcher is trusted executable code, not an uploaded tool.
+
+Merge this example into the private server configuration. Keep the existing provider, model, authentication and permissions; add `bloodcode` to any explicit tool **and** function allowlists instead of replacing existing grants.
+
+```yaml
+bloodcode:
+  executable: /usr/local/bin/yallmo-blood
+agents:
+  my-agent:
+    # existing agentType, provider and model settings here
+    bloodcodeExecution: wasm
+```
+
+Restart after configuration changes. Omitting `bloodcodeExecution` keeps this tool off for that agent. Configured targets are probed at startup; a failed probe is a configuration error. Use `native` for a Linux program with `pub fn main()` that returns text output instead of a browser app. There is no fallback between targets. The native probe compiles and executes a fixed test program, not agent input. Only use this on an operator-controlled installation with appropriate outer workload limits, not as multi-tenant isolation.
+
+For `wasm`, ask the agent to build an interactive Blood UI with `bloodcode`. The agent supplies [one preview source](../docker/yallmo-sandbox/kit-blood/examples/preview/switches.blood) (max 128 KiB), optionally starting with `// Title: My app`. Yallmo supplies the surface wrapper and locked dependencies. Open the confirmed result in [WASM Apps](../web-harness/README-WEB-HARNESS.md#wasm-apps). No model-generated JavaScript or native executable is sent to the browser.
+
 ## Shared planning tools
 
 Configured workspace startup registers the `sdlc` tool group with functions
@@ -325,7 +344,7 @@ integration; none is entered by the client-only startup path.
 `--workspace` defaults to the server process working directory. It must be an existing directory
 and is canonicalized once. Bash/Git use that workspace. `readFile`/`listFiles` instead use the configured agent's
 `FsRead` when present, otherwise workspace, independently of Scala RPC wiring. Startup probes directory access,
-Bash/Scala CLI availability and Git worktree membership, then validates configured capabilities against the available catalog. It does not execute tools or agents.
+Bash/Scala CLI availability and Git worktree membership, then validates configured capabilities against the available catalog. Apart from the explicitly configured BloodCode readiness checks above, it does not execute tools or agents.
 Tool composition, availability models/probes and service layers live in server-module `ApplicationTools`.
 `ServerApplication` owns scoped services, one `AgentCatalog` and one orchestration master. The REPL
 connects over WebSocket and has no local tool probing or execution path. Tool implementations remain in core;

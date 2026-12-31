@@ -204,6 +204,7 @@ object MessagePayload {
   final case class ToolOutput(output: FunctionCallOutput) extends MessagePayload derives JsonCodec {
     override def role: MessageRole = MessageRole.ToolResult
     override def contentStr: String = output.output
+    override def blobIds: Chunk[BlobId] = Chunk.fromIterable(output.artifact.toSeq.flatMap(_.files.map(_.blobId)))
   }
 
   /** Trusted application guidance, distinct from the current agent's instructions. Only rendering guidance carries a

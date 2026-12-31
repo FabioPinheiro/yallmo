@@ -4,6 +4,7 @@ import fmgp.yallmo.skill.{ReadSkillTool, SkillSearchTool}
 import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
 import fmgp.yallmo.tool.scalamode.{ScalamodeFunction, ScalaExecutionEnvironment}
 import fmgp.yallmo.tool.{
+  BloodCodeOutput,
   FunctionCall,
   FunctionCallId,
   FunctionGenericOutput,
@@ -110,7 +111,7 @@ final class AgentRunner[R](
                   RunContext(Chunk(input), executionId = Some(executionId)),
                   scalamodeExecutor
                 )
-              } yield InvocationOutput(result._1.head)
+              } yield InvocationOutput(result.messages.head, blobs = result.blobs)
             case _: MessagePayload.Reasoning =>
               ZIO.fail(
                 YallmoError.InvalidMessage("Provider continuations are server-owned; submit a Context summary instead")
@@ -317,6 +318,12 @@ final class AgentRunner[R](
       workspaceChangeAttempted: Boolean = false
   )
 
+  private final case class ActionResult(
+      messages: Chunk[MessagePayload],
+      workspaceChangeAttempted: Boolean,
+      blobs: Chunk[Blob] = Chunk.empty
+  )
+
   private def executeActions(
       agent: AgentInstance[R],
       actions: Chunk[FunctionCall],
@@ -349,7 +356,12 @@ final class AgentRunner[R](
                     YallmoError.InvalidAgentDecision(
                       "Skipped after attempted workspace change; request a fresh tool batch using the recorded selection before retrying"
                     )
-                  ZIO.succeed((Chunk(toolMessage(action, ExternalFunctionResult(toolErrorOutput(error)), None)), true))
+                  ZIO.succeed(
+                    ActionResult(
+                      Chunk(toolMessage(action, ExternalFunctionResult(toolErrorOutput(error)), None)),
+                      workspaceChangeAttempted = true
+                    )
+                  )
                 } else
                   history.snapshot.flatMap { current =>
                     progress.set(before.copy(attempting = true)) *> restore(
@@ -362,8 +374,8 @@ final class AgentRunner[R](
                     )
                   }
               // Advance only from our own atomic append; stale completed work keeps its original parent.
-              next <- history.appendAt(result._1, before.head)
-              _ <- progress.set(BatchProgress(next, before.completed + 1, workspaceChangeAttempted = result._2))
+              next <- history.appendGeneratedAt(result.messages, before.head, None, result.blobs)
+              _ <- progress.set(BatchProgress(next, before.completed + 1, result.workspaceChangeAttempted))
             yield ()
           }
           .onError(_ => progress.get.flatMap(closeBatch(history, actions, _)))
@@ -409,7 +421,7 @@ final class AgentRunner[R](
       staticContext: StaticContext[R],
       current: RunContext,
       scalamodeExecutor: Option[ScalaExecutor] = None
-  ): ZIO[R, YallmoError, (Chunk[MessagePayload], Boolean)] = {
+  ): ZIO[R, YallmoError, ActionResult] = {
     val call = ExternalFunctionCall(functionCall.name, functionCall.argumentsJson, Some(functionCall.id))
     val execute =
       ZIO
@@ -472,6 +484,8 @@ final class AgentRunner[R](
         case _ => ZIO.unit
       }
       .flatMap {
+        case _: ExternalFunctionResult.BloodCode if call.functionKey != FunctionKey.bloodcode =>
+          ZIO.fail(YallmoError.InvalidAgentDecision("Only BloodCode may return a Blood build"))
         case _: ExternalFunctionResult.WorkspaceChanged if !RemoteToolDefinition.changesWorkspace(call.functionKey) =>
           ZIO.fail(YallmoError.InvalidAgentDecision("Only selection controls may change workspace"))
         case output @ ExternalFunctionResult.WorkspaceChanged(_, next)
@@ -488,18 +502,19 @@ final class AgentRunner[R](
       }
       .fold(
         error =>
-          (
+          ActionResult(
             Chunk(toolMessage(functionCall, ExternalFunctionResult(toolErrorOutput(error)), selected)),
             RemoteToolDefinition.changesWorkspace(call.functionKey)
           ),
         output => {
           val result = Chunk(toolMessage(functionCall, output, selected))
-          val messages = output match {
+          val (messages, blobs) = output match {
             case ExternalFunctionResult.WorkspaceChanged(_, workspace) =>
-              result :+ MessagePayload.Workspace(workspace)
-            case _ => result
+              (result :+ MessagePayload.Workspace(workspace), Chunk.empty)
+            case ExternalFunctionResult.BloodCode(_, _, blobs) => (result, blobs)
+            case _                                             => (result, Chunk.empty)
           }
-          (messages, RemoteToolDefinition.changesWorkspace(call.functionKey))
+          ActionResult(messages, RemoteToolDefinition.changesWorkspace(call.functionKey), blobs)
         }
       )
   }
@@ -525,6 +540,10 @@ final class AgentRunner[R](
         )
       case (FunctionKey.scalamode, other) =>
         ScalaModeOutput(call.id, ScalaModeResult.Executed(other.text), exitCode = 1, executionEnvironment = selected)
+      case (FunctionKey.bloodcode, ExternalFunctionResult.BloodCode(text, artifact, _)) =>
+        BloodCodeOutput(call.id, text, call.workspace, artifact)
+      case (FunctionKey.bloodcode, other) =>
+        BloodCodeOutput(call.id, other.text, call.workspace, artifact = None)
       case (SkillsToolDefinition.ReadSkill, ExternalFunctionResult.SkillsLoaded(skills)) =>
         SkillLoaded(call.id, skills)
       case (_, other) => FunctionGenericOutput(call.id, call.name, other.text, workspace = call.workspace)
@@ -547,7 +566,14 @@ object AgentRunner {
       case _: MessagePayload.Workspace =>
         ZIO.fail(YallmoError.InvalidMessage("Workspace changes are runner-owned"))
       case _: MessagePayload.Directive => ZIO.fail(YallmoError.InvalidMessage("Directives are application-owned"))
-      case _                           => ZIO.unit
+      case _                           => rejectExternalArtifact(payload)
+    }
+
+  private[orchestration] def rejectExternalArtifact(payload: MessagePayload): IO[YallmoError, Unit] =
+    payload match {
+      case MessagePayload.ToolOutput(output: BloodCodeOutput) if output.artifact.nonEmpty =>
+        ZIO.fail(YallmoError.InvalidMessage("Blood build artifacts are runner-owned"))
+      case _ => ZIO.unit
     }
 
   /** Configured execution consumes a complete generation. bindAccepted is evaluated on each execution entry (including

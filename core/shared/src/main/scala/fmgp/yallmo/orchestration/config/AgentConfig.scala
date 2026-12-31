@@ -1,5 +1,6 @@
 package fmgp.yallmo.orchestration.config
 
+import fmgp.yallmo.tool.bloodcode.BloodExecutionTarget
 import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 import zio.json.*
 import zio.json.ast.Json
@@ -22,6 +23,8 @@ import zio.json.ast.Json
   *   per-run turn/action limits and timeout; omitted fields retain application defaults
   * @param filesystem
   *   optional trusted root configuration; decoding does not open or grant a filesystem capability
+  * @param bloodcodeExecution
+  *   optional BloodCode target; omission disables BloodCode even when the host executable is available
   */
 final case class AgentConfig(
     agentType: String,
@@ -30,7 +33,8 @@ final case class AgentConfig(
     capabilities: AgentCapabilities = AgentCapabilities(),
     filesystem: Option[FileSystemConfig] = None,
     scalamodeExecution: ScalaExecutionEnvironment = ScalaExecutionEnvironment.Jvm,
-    budget: AgentBudgetConfig = AgentBudgetConfig()
+    budget: AgentBudgetConfig = AgentBudgetConfig(),
+    bloodcodeExecution: Option[BloodExecutionTarget] = None
 )
 object AgentConfig {
   private val derived = DeriveJsonCodec.gen[AgentConfig]

@@ -354,6 +354,21 @@ read-only checklist progress, copy/export, raw JSON, filters, navigation to arch
 recovery after an independent endpoint failure, and a nonoverflowing 375px viewport. HTTP route tests also cover full
 metadata, readonly behavior, empty stores and sanitized failures.
 
+## WASM Apps
+
+Select **Open application** on a confirmed build in Chat, including compact view. The route `#/wasm/<message-id>` always refers to that result, not a mutable name or the latest build. **WASM Apps** (`#/wasm`) lists saved builds with the selected conversation branch first. The list reads paged metadata, not every attachment. Opening a build does not execute it.
+
+- **Preview** → **Run** downloads the module in bounded chunks and starts the interactive app locally. Anyone who can read the artifact, including a Viewer, can run it. **Restart** starts fresh from the same bytes. **Stop**, switching builds and leaving the page discard the app state.
+- **Source** shows the recorded input when the matching call can be verified. **Console** shows local runtime status and errors. The app does not send its interactions or results to the agent.
+- The first runtime is `blood-ui-v1`. The packaged Harness supplies the trusted host and a dedicated worker. Only that worker gets permission to compile Wasm; the page's script policy is unchanged. Generated JavaScript, WASI and arbitrary `.wasm` attachments are not accepted. The [Canvas host](vite/blood-ui/README.md) supports interactive controls, text runs, quads and strokes, not GPU-only drawing planes. [Server setup](../server/README-SERVER.md#bloodcode) is needed to create new builds, not to compile in the browser.
+
+To test the Viewer flow with the real [switches fixture](../docker/yallmo-sandbox/kit-blood/examples/preview/switches.blood), run after `webHarness/fastLinkJS` with a provisioned kit and Playwright Chromium:
+
+```sh
+yallmo-blood wasm < docker/yallmo-sandbox/kit-blood/examples/preview/switches.blood > /tmp/switches.wasm &&
+YALLMO_SWITCHES_WASM=/tmp/switches.wasm npm --prefix web-harness/vite run test:recovery -- wasm-apps.spec.js
+```
+
 ## Scalamode
 
 Open **Scalamode** (`#/scalamode`, NORMAL shortcut `7`) to run a Scala string without asking an LLM to generate or execute

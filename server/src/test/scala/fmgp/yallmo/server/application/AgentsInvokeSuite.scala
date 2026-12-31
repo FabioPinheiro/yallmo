@@ -41,6 +41,10 @@ import zio.http.{Version as HttpVersion, *}
 import zio.json.*
 import zio.json.ast.Json
 final class AgentsInvokeSuite extends FunSuite {
+  override def munitTimeout =
+    if sys.env.contains("YALLMO_TEST_BLOOD_LAUNCHER") then scala.concurrent.duration.Duration(6, "minutes")
+    else super.munitTimeout
+
   private val human = AgentId("user-human")
   private val assistant = AgentId("assistant")
   private val providerId = ProviderId.unsafe("fake")
@@ -663,6 +667,160 @@ final class AgentsInvokeSuite extends FunSuite {
         assertEquals(sent.size, 1)
         assertEquals(ujson.read(sent.head)("tools")(0)("function")("name").str, "echo")
         assertEquals(stored, Chunk(input))
+      }
+    })
+  }
+
+  test("BloodCode: native runs only on the configured target and a failed probe prevents startup") {
+    import fmgp.yallmo.tool.bloodcode.BloodExecutionTarget
+    val code = """namespace hello
+      |pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+      |    std.sys.Stdio.write_out("native ok\n")?
+      |}
+      |""".stripMargin
+    val args = ujson.write(ujson.Obj("code" -> code))
+    val request =
+      FunctionCall(FunctionCallId.unsafe("native"), FunctionKey.bloodcode, args, workspace = WorkspaceContext.Here)
+    val agent = definition.copy(
+      bloodcodeExecution = Some(BloodExecutionTarget.Native),
+      capabilities = AgentCapabilities(functions = Some(Set(FunctionKey.bloodcode)))
+    )
+    def settings(path: String) =
+      config.copy(bloodcode = Some(Config.BloodCodeSettings(path)), agents = Map(assistant -> agent))
+    runWithTimeout(2.minutes)(ZIO.scoped {
+      for {
+        dir <- temporaryRoot
+        invalid <- make(
+          _ => ZIO.dieMessage("Unexpected provider request"),
+          configuration = settings("/bin/false")
+        ).either
+        executable <- ZIO.attemptBlocking {
+          sys.env.getOrElse(
+            "YALLMO_TEST_BLOOD_LAUNCHER", {
+              val file = Files.writeString(
+                dir.resolve("fake-native"),
+                """#!/bin/sh
+              |set -eu
+              |case "$1" in
+              |  probe) test "$2" = native ;;
+              |  native) grep -q '^namespace hello' && echo 'native ok' ;;
+              |  *) exit 2 ;;
+              |esac
+              |""".stripMargin
+              )
+              assert(file.toFile.setExecutable(true))
+              file.toString
+            }
+          )
+        }
+        fixture <- make(_ => ZIO.dieMessage("Unexpected provider request"), configuration = settings(executable))
+        reply <- invoke(fixture, Message(input.data.copy(payload = Message.ToolCall(request))))
+        response = decode[JsonRpc.Success[Message]](reply).result
+      } yield {
+        assert(invalid.left.exists(_.getMessage.contains("isolation probe failed")))
+        assertEquals(response.payload.contentStr.linesIterator.take(2).toList, List("Native exit 0", "native ok"))
+        assertEquals(MessageSnapshot.from(response).artifact, None)
+        assert(response.payload.blobIds.isEmpty)
+      }
+    })
+  }
+
+  test("BloodCode: direct and session builds are immutable, viewer-readable and never supplied to a provider") {
+    import fmgp.yallmo.tool.bloodcode.BloodExecutionTarget
+    val code = scala.util.Using.resource(scala.io.Source.fromResource("BloodCodeSwitch.blood"))(_.mkString)
+    val args = ujson.write(ujson.Obj("code" -> code))
+    val request =
+      FunctionCall(FunctionCallId.unsafe("direct-ui"), FunctionKey.bloodcode, args, workspace = WorkspaceContext.Here)
+    val toolCall = Message(input.data.copy(payload = Message.ToolCall(request)))
+    val reply =
+      s"""{"choices":[{"message":{"content":null,"tool_calls":[{"id":"session-ui","type":"function","function":{"name":"bloodcode","arguments":${args.toJson}}}]},"finish_reason":"tool_calls"}]}"""
+    runWithTimeout(if sys.env.contains("YALLMO_TEST_BLOOD_LAUNCHER") then 5.minutes else 20.seconds)(ZIO.scoped {
+      for {
+        dir <- temporaryRoot
+        // The normal test needs no Blood installation. Opt in to the real sandbox with an absolute launcher path.
+        executable <- ZIO.attemptBlocking {
+          sys.env.getOrElse(
+            "YALLMO_TEST_BLOOD_LAUNCHER", {
+              val file = Files.writeString(
+                dir.resolve("fake-launcher"),
+                """#!/bin/sh
+              |set -eu
+              |case "$1" in
+              |  probe) test "$2" = wasm ;;
+              |  wasm) grep -q '^namespace preview' && printf '\000asm\001\000\000\000' ;;
+              |  *) exit 2 ;;
+              |esac
+              |""".stripMargin
+              )
+              assert(file.toFile.setExecutable(true))
+              file.toString
+            }
+          )
+        }
+        allowed = definition.copy(
+          bloodcodeExecution = Some(BloodExecutionTarget.Wasm),
+          capabilities = AgentCapabilities(functions = Some(Set(FunctionKey.bloodcode)))
+        )
+        disabled = AgentId("not-enabled")
+        settings = config.copy(
+          bloodcode = Some(Config.BloodCodeSettings(executable)),
+          agents = Map(assistant -> allowed, disabled -> definition.copy(capabilities = AgentCapabilities()))
+        )
+        root = dir.resolve("storage")
+        _ <- ZIO.attemptBlocking(Files.createDirectory(root))
+        calls <- Ref.make(Vector.empty[String])
+        fixture <- make(
+          request =>
+            request.body.asString.flatMap(body => calls.updateAndGet(_ :+ body)).map { sent =>
+              if sent.size == 1 then Response.text(reply) else answer
+            },
+          Some(root),
+          settings
+        )
+        other <- fixture.runtime.resolve(disabled)
+        direct <- invoke(fixture, toolCall)
+        response = decode[JsonRpc.Success[Message]](direct).result
+        build = MessageSnapshot.from(response)
+        artifact = build.artifact.getOrElse(fail(response.payload.contentStr))
+        file = artifact.files.head
+        badArgs = request.copy(argumentsJson = """{"code":"test","target":"native"}""")
+        rejected <- invoke(fixture, Message(input.data.copy(payload = Message.ToolCall(badArgs))))
+        forged <- invoke(fixture, Message(input.data.copy(payload = response.payload)))
+        viewer <- fixture.rpc.openConnection
+        _ <- initialize(fixture.rpc, viewer, None)
+        header <- call(fixture.rpc, viewer, MessagesRead.method, MessagesRead.Params(response.id))
+        part <- call(fixture.rpc, viewer, BlobsRead.method, BlobsRead.Params(file.blobId, 0, 8))
+        _ <- fixture.rpc.disconnect(viewer)
+        session <- seed(fixture.backend, human, None)
+        turn <- call(
+          fixture.rpc,
+          fixture.connection,
+          TurnSubmit.method,
+          TurnSubmit.Params(TurnSubmit.Target.Existing(session.id), assistant, AgentTask("Build a switch"), human)
+        )
+        sent <- calls.get
+        reopened <- OrchestratorLive.filesystem(root, fixture.runtime.catalog)
+        recovered <- reopened.loadSession(session.id)
+        builds = recovered.messages.map(MessageSnapshot.from).flatMap(_.artifact)
+        stored <- reopened.readBlob(file.blobId)
+        generated <- ZIO.foreach(builds)(app => reopened.readBlob(app.files.head.blobId))
+      } yield {
+        assert(!other.context.functions.exists(_.name == FunctionKey.bloodcode))
+        assertEquals(build.toolCallId, Some(request.id))
+        assertEquals(artifact.name, "BloodCode integration switch")
+        assertEquals(build.blobIds, Chunk(file.blobId))
+        assertEquals(decode[JsonRpc.Success[MessagesRead.Result]](header).result.header, build)
+        assertEquals(decode[JsonRpc.Success[BlobsRead.Result]](part).result.dataBase64, "AGFzbQEAAAA=")
+        assertEquals(stored.bytes.size.toLong, file.size)
+        assert(decode[JsonRpc.Success[Message]](rejected).result.payload.blobIds.isEmpty)
+        assert(forged.fromJson[JsonRpc.Failure].isRight, forged)
+        assert(decode[JsonRpc.Success[TurnOutcome]](turn).result.isInstanceOf[TurnOutcome.Succeeded], turn)
+        assertEquals(builds.size, 1)
+        assertNotEquals(generated.head.id, file.blobId)
+        assertEquals(generated.head.bytes, stored.bytes)
+        assertEquals(sent.size, 2)
+        assert(!sent.last.contains(generated.head.id.value) && !sent.last.contains("AGFzbQEAAAA"))
+        assert(sent.last.contains("Built BloodCode integration switch"))
       }
     })
   }
@@ -1774,9 +1932,11 @@ final class AgentsInvokeSuite extends FunSuite {
       }
     })
 
-  private def run[A](effect: ZIO[Any, Any, A]): A = Unsafe.unsafe { unsafe ?=>
+  private def run[A](effect: ZIO[Any, Any, A]): A = runWithTimeout(20.seconds)(effect)
+
+  private def runWithTimeout[A](timeout: Duration)(effect: ZIO[Any, Any, A]): A = Unsafe.unsafe { unsafe ?=>
     Runtime.default.unsafe
-      .run(effect.timeoutFail(new AssertionError("Invoke test timed out"))(20.seconds))
+      .run(effect.timeoutFail(new AssertionError("Invoke test timed out"))(timeout))
       .getOrThrowFiberFailure()
   }
   private def seed(

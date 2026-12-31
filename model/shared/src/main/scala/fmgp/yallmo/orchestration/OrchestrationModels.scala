@@ -124,7 +124,7 @@ final case class ExternalFunctionCall(
     callId: Option[FunctionCallId] = None
 )
 
-/** Typed host boundary; only restricted Scala results carry logs and process metadata. */
+/** Typed results returned by host tools, separate from provider-visible text. */
 sealed trait ExternalFunctionResult {
   def text: String
 }
@@ -160,6 +160,13 @@ object ExternalFunctionResult {
     def output: String = result.output // FIXME REMOVE?
     override def text: String = output
   }
+
+  /** Browser build bytes travel only through the trusted publication path, never in the persisted tool payload. */
+  final case class BloodCode(
+      text: String,
+      artifact: Option[fmgp.yallmo.tool.WasmArtifact],
+      blobs: Chunk[fmgp.yallmo.model.Blob]
+  ) extends ExternalFunctionResult
 
   def apply(text: String): ExternalFunctionResult = Generic(text)
 }

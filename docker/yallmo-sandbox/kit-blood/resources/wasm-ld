@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/wasm-ld --threads=1 --thinlto-jobs=1 --max-memory=67108864 "$@"

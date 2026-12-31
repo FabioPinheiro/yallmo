@@ -1,6 +1,7 @@
 package fmgp.yallmo.orchestration
 
 import fmgp.yallmo.model.{Message, YallmoError}
+import fmgp.yallmo.tool.FunctionCallId
 import java.nio.charset.StandardCharsets.UTF_8
 import java.util.UUID
 import zio.*
@@ -231,7 +232,9 @@ object OrchestrationEvents {
       // Conservative JSON escaping allowance; private provider continuation payloads are never counted or encoded.
       size + 512L + message.content.fold(0L)(_.getBytes(UTF_8).length.toLong * 6L) +
         message.agentId.toString.getBytes(UTF_8).length.toLong * 6L + message.blobIds.size.toLong * 256L +
-        message.toolName.fold(0L)(_.toString.getBytes(UTF_8).length.toLong * 6L)
+        message.toolName.fold(0L)(_.toString.getBytes(UTF_8).length.toLong * 6L) +
+        message.toolCallId.fold(0L)(id => FunctionCallId.value(id).getBytes(UTF_8).length.toLong * 6L) +
+        message.artifact.fold(0L)(_.toJson.getBytes(UTF_8).length.toLong)
     }
 
   final class Subscription private[OrchestrationEvents] (

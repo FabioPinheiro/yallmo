@@ -1,0 +1,48 @@
+/// Two preferences with distinct identities. The third control exchanges their
+/// positions, so a host that uses indices instead of IDs will misroute actions.
+namespace preview
+
+@derive(Copy)
+enum Msg { Cleanup, Aliases, Reverse, Availability }
+
+@derive(Copy)
+struct Model {
+    cleanup: bool = true
+    aliases: bool = false
+    reversed: bool = false
+    disabled: bool = false
+}
+
+fn aliases(s: Model, mut v: ui.View<Msg>) {
+    let st = if s.disabled { v.style(ui.Style { opacity: 0.45 }) } else { ui.StyleId.none() }
+    v.col("alias-row", ui.Box { style: st, h: .Fixed { pt: 42.0 } }, |mut v| {
+        if s.disabled {
+            v.describe(ui.DISABLED, "")
+        }
+        ui.kit.switch(mut v, "aliases", "Show aliases", s.aliases, Msg.Aliases, .Dark)
+    })
+}
+
+/// Draws the switch demo view from `s`.
+pub fn draw(s: Model, mut v: ui.View<Msg>) {
+    v.key(.Char { ch: 'r' }, ui.Mods {}, Msg.Reverse)
+    v.key(.Char { ch: 'd' }, ui.Mods {}, Msg.Availability)
+    let st = v.style(ui.Style { pad: ui.Insets.xy(0.0, 4.0), snap_children: true })
+    v.col("general", ui.Box { style: st }, |mut v| {
+        if s.reversed { aliases(s, mut v) }
+        ui.kit.switch(mut v, "cleanup", "Clean up speech", s.cleanup, Msg.Cleanup, .Dark)
+        if !s.reversed { aliases(s, mut v) }
+        ui.kit.switch(mut v, "reorder", "Reverse rows", s.reversed, Msg.Reverse, .Dark)
+    })
+}
+
+/// Applies `change` to `s` and returns the command sink.
+pub fn on(mut s: Model, move change: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match change {
+        Msg.Cleanup => s.cleanup = !s.cleanup
+        Msg.Aliases => s.aliases = !s.aliases
+        Msg.Reverse => s.reversed = !s.reversed
+        Msg.Availability => s.disabled = !s.disabled
+    }
+    cmds
+}

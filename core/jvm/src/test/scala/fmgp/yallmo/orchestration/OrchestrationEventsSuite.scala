@@ -1,6 +1,14 @@
 package fmgp.yallmo.orchestration
 
-import fmgp.yallmo.tool.{FunctionCall, FunctionCallId, FunctionGenericOutput, FunctionKey}
+import fmgp.yallmo.tool.{
+  BloodCodeOutput,
+  FunctionCall,
+  FunctionCallId,
+  FunctionGenericOutput,
+  FunctionKey,
+  WasmArtifact,
+  WasmFile
+}
 
 import fmgp.yallmo.model.*
 import fmgp.yallmo.orchestration.storage.{StorageEvents, StorageInMemory}
@@ -269,6 +277,95 @@ final class OrchestrationEventsSuite extends FunSuite {
       assert(failure.left.exists(_.contains("overflow")))
       assertEquals(saved, Chunk(root))
       assert(remaining.isEmpty)
+    })
+  }
+
+  test("a missing, mismatched or unwritable build never publishes an artifact result") {
+    val call =
+      FunctionCall(FunctionCallId.unsafe("build"), FunctionKey.bloodcode, "{}", workspace = WorkspaceContext.Here)
+    val request = Message(root.data.copy(payload = MessagePayload.ToolCall(call)))
+    val file = WasmFile("surface.wasm", "application/wasm", 8, BlobId.fresh())
+    val artifact = WasmArtifact("Preview", "blood", "blood-ui-v1", file.name, List(file))
+    val output = MessagePayload.ToolOutput(BloodCodeOutput(call.id, "Compiled", call.workspace, Some(artifact)))
+    def invocation(blobs: Chunk[Blob]) = new AgentInvocation[Any] {
+      val agentId = author
+      private[orchestration] def invoke(input: MessagePayload) = ZIO.succeed(InvocationOutput(output, blobs = blobs))
+    }
+    run(for {
+      base <- StorageInMemory.make
+      attempts <- Ref.make(0)
+      storage = new StorageProbe(base) {
+        override def putBlob(blob: Blob) = attempts.update(_ + 1) *> ZIO.fail(problem)
+      }
+      registry <- AgentCatalog.fromAgents(Chunk(new Agent[Any] {
+        val id = author
+        def turn(request: fmgp.yallmo.model.llm.AgentTurnRequest) = ZIO.dieMessage("Unexpected provider call")
+      }))
+      live <- OrchestratorLive.make(storage, registry)
+      missing <- live.invoke(request, invocation(Chunk.empty)).either
+      mismatch <- live.invoke(request, invocation(Chunk(Blob(file.blobId, Chunk[Byte](1))))).either
+      failed <- live
+        .invoke(request, invocation(Chunk(Blob(file.blobId, Chunk[Byte](0, 97, 115, 109, 1, 0, 0, 0)))))
+        .either
+      writes <- attempts.get
+      saved <- live.listMessages
+    } yield {
+      assert(missing.isLeft && mismatch.isLeft)
+      assertEquals(failed, Left(problem))
+      assertEquals(writes, 1)
+      assertEquals(saved, Chunk(request))
+    })
+  }
+
+  test("Wasm header budgets count the encoded manifest, not the referenced blob's byte length") {
+    val file = WasmFile("surface.wasm", "application/wasm", WasmArtifact.MaxFileBytes, BlobId.fresh())
+    val artifact = WasmArtifact("\"" * WasmArtifact.MaxNameLength, "blood", "blood-ui-v1", "surface.wasm", Seq(file))
+    val output = BloodCodeOutput(FunctionCallId.unsafe("call"), "Compiled", WorkspaceContext.Here, Some(artifact))
+    val result = Message(root.data.copy(payload = MessagePayload.ToolOutput(output)))
+    val header = EventMessage.from(result)
+    run(for {
+      events <- OrchestrationEvents.make
+      subscriber <- events.subscribe
+      single <- events.begin(Seq(result))
+      _ <- events.pending(single)
+      delivered <- subscriber.take
+      _ <- events.complete(single, confirmed = false, Chunk.empty)
+      _ <- subscriber.take
+      batch <- events.begin(Seq.fill(1840)(result))
+      bootstrap <- events.subscribe.either
+      // Same IDs and blob references, without the manifest, still fit the event budget.
+      _ <- events.pending(batch.copy(messages = Seq.fill(batch.messages.size)(header.copy(artifact = None))))
+      control <- subscriber.take
+      _ <- events.pending(batch)
+      failure <- subscriber.check.either
+      _ <- events.complete(batch, confirmed = false, Chunk.empty)
+      recovery <- events.subscribe
+      _ <- subscriber.close *> recovery.close
+    } yield {
+      assertEquals(delivered.change, single)
+      assertEquals(header.artifact, Some(artifact))
+      assert(bootstrap.left.exists(_.contains("capacity")))
+      assert(control.change.isInstanceOf[EventUpdate.Pending])
+      assert(failure.left.exists(_.contains("overflow")))
+    })
+  }
+
+  test("tool call IDs are included in pending and queued event header budgets") {
+    val call =
+      FunctionCall(FunctionCallId.unsafe("\"" * 400000), FunctionKey.bloodcode, "{}", workspace = WorkspaceContext.Here)
+    val message = Message(root.data.copy(payload = MessagePayload.ToolCall(call)))
+    run(for {
+      events <- OrchestrationEvents.make
+      subscriber <- events.subscribe
+      pending <- events.begin(Seq(message))
+      bootstrap <- events.subscribe.either
+      _ <- events.pending(pending)
+      failure <- subscriber.check.either
+      _ <- events.complete(pending, confirmed = false, Chunk.empty)
+      _ <- subscriber.close
+    } yield {
+      assert(bootstrap.left.exists(_.contains("capacity")))
+      assert(failure.left.exists(_.contains("overflow")))
     })
   }
 

@@ -564,6 +564,13 @@ object App {
                   getMessage,
                   compactView.signal
                 )
+              case ViewRoute.Wasm =>
+                WasmAppsView(
+                  client,
+                  connected.signal,
+                  () => chat.state.now().current.snapshot.toSeq.flatMap(_.messages),
+                  getMessage
+                )
               case ViewRoute.Scalamode => ScalamodeView(scalamode, selectedAgent)
               case ViewRoute.Providers => ProvidersView(providers, refreshes)
               case ViewRoute.Skills    =>
@@ -762,6 +769,11 @@ object App {
         ),
         readAloud.button
       ),
+      child <-- message
+        .combineWith(pending)
+        .map((snapshot, provisional) => WasmAppsModel.confirmedBuild(snapshot, provisional))
+        .distinct
+        .map(_.fold[HtmlElement](span())(WasmAppsView.card)),
       div(
         cls := "message-body",
         hidden <-- collapsed.signal,

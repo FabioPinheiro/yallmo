@@ -1,0 +1,4 @@
+Package {
+    name: "calculator"
+    ffi: Ffi { symbols: ["add"] }
+}

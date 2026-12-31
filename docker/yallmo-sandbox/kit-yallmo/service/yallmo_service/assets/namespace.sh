@@ -4,9 +4,11 @@ state=$1
 cgroup=$2
 shared=$3
 mount --make-rprivate /
-mount --rbind / /
-# Preserve writable access ONLY to the private backing directory when
-# making the root mount read-only. No host system configuration is modified.
+# unshare --mount already gave us a private copy of the mount tree. Stacking
+# another mount on / makes Linux treat the service as chrooted and refuse
+# nested user namespaces (including BloodCode's Bubblewrap sandbox).
+# Keep the backing directory and Coursier cache writable across the per-mount
+# read-only remount below. No host system configuration is modified.
 mount --bind "$state" "$state"
 mount --bind /var/cache/coursier/1000 /var/cache/coursier/1000
 mount -o remount,bind,ro /

@@ -23,6 +23,7 @@ enum ControlAction(val id: String, val webLabel: String, val terminalLabel: Stri
   case AgentRegistry extends ControlAction("agent-registry", "Go to Agents", "agent registry", Some("5"))
   case Skills extends ControlAction("skills", "Go to Skills", "skills", None)
   case Blobs extends ControlAction("blobs", "Go to Blobs", "blobs", Some("6"))
+  case Wasm extends ControlAction("wasm", "Go to WASM Apps", "WASM Apps", None)
   case Scalamode extends ControlAction("scalamode", "Go to Scalamode", "scalamode", Some("7"))
   case Sdlc extends ControlAction("sdlc", "Go to SDLC", "sdlc", Some("8"))
   case Conversations extends ControlAction("conversations", "Choose conversation", "conversations", Some("s"))

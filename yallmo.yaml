@@ -42,6 +42,9 @@ remotes:
     # ssh-keyscan rpi5 | ssh-keygen -lf -   (the ED25519 host key, not the ECDSA one)
     hostKeyFingerprint: SHA256:w+RUg/QJFranEFijXJA/3LtXO0YB3p6VxhMd+1jwYBQ
     directory: /home/fabio
+bloodcode:
+  executable: /usr/local/bin/yallmo-blood
+
 agents:
   narrator:
     agentType: TtsAgent
@@ -195,6 +198,7 @@ agents:
       timeoutSeconds: 900
     agentType: OAIAgent
     scalamodeExecution: jvm-unrestricted
+    bloodcodeExecution: wasm
     providerIds:
     - sbx-deepseek
     config:
@@ -221,6 +225,7 @@ agents:
       timeoutSeconds: 900
     agentType: ChatGPTAgent
     scalamodeExecution: jvm-unrestricted
+    bloodcodeExecution: wasm
     providerIds:
     - sbx-openai
     config:
@@ -240,6 +245,7 @@ agents:
       timeoutSeconds: 900
     agentType: ChatGPTAgent
     scalamodeExecution: jvm-unrestricted
+    bloodcodeExecution: wasm
     providerIds:
     - sbx-openai
     config:

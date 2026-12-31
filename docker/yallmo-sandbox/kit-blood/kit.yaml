@@ -1,0 +1,9 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: Blood programming language and native toolchain
+dockerfile: ./kit.dockerfile
+args:
+  image:
+    default: docker.io/fmgp/yallmo:latest
+    buildArg: YALLMO_IMAGE

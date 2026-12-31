@@ -39,6 +39,7 @@ sealed trait FunctionCallOutput {
   def name: FunctionKey
   def output: String
   def workspace: WorkspaceContext
+  def artifact: Option[WasmArtifact] = None
 
   def validate: Either[String, FunctionCallOutput] =
     Either.cond(name.value.trim.nonEmpty, this, "function call output name must not be blank")
@@ -138,6 +139,41 @@ final case class ScalaModeOutput(
   def output: String = result.output
 }
 
+/** Blood's host-produced result. A failed build retains diagnostics, but has no artifact. */
+final case class BloodCodeOutput(
+    callId: FunctionCallId,
+    output: String,
+    workspace: WorkspaceContext,
+    override val artifact: Option[WasmArtifact]
+) extends FunctionCallOutput {
+  def name: FunctionKey = FunctionKey.bloodcode
+
+  override def validate: Either[String, BloodCodeOutput] = artifact match {
+    case Some(value) if value.runtime != WasmArtifact.BloodUiRuntime =>
+      Left(s"BloodCodeOutput requires runtime ${WasmArtifact.BloodUiRuntime}")
+    case Some(value) => value.validate.map(_ => this)
+    case None        => Right(this)
+  }
+}
+
+object BloodCodeOutput {
+  private case class Fields(
+      callId: FunctionCallId,
+      name: FunctionKey,
+      output: String,
+      workspace: WorkspaceContext,
+      @jsonExplicitNull artifact: Option[WasmArtifact]
+  ) derives JsonCodec
+
+  given JsonCodec[BloodCodeOutput] = summon[JsonCodec[Fields]].transformOrFail(
+    fields =>
+      if fields.name == FunctionKey.bloodcode then
+        BloodCodeOutput(fields.callId, fields.output, fields.workspace, fields.artifact).validate
+      else Left("BloodCodeOutput requires name=bloodcode"),
+    output => Fields(output.callId, output.name, output.output, output.workspace, output.artifact)
+  )
+}
+
 object FunctionGenericOutput {
   private case class Fields(callId: FunctionCallId, name: FunctionKey, output: String, workspace: WorkspaceContext)
       derives JsonCodec
@@ -213,22 +249,27 @@ object ScalaModeOutput {
 object FunctionCallOutput {
   private case class Discriminator(name: FunctionKey) derives JsonCodec
 
-  // The existing tool key is the only discriminator. Reserved-key decoding never falls back to generic output.
+  private def hasField(json: Json, name: String): Boolean = json match {
+    case obj: Json.Obj => obj.fields.exists(_._1 == name)
+    case _             => false
+  }
+
+  // Blood/skill fields distinguish typed results from older generic results with the same key.
+  // Once a typed result is identified, malformed data never falls back to generic output.
   given JsonCodec[FunctionCallOutput] = summon[JsonCodec[Json]].transformOrFail(
     json =>
       json.as[Discriminator].flatMap { discriminator =>
         if discriminator.name == FunctionKey.scalamode then json.as[ScalaModeOutput]
-        else if discriminator.name == SkillsToolDefinition.ReadSkill && (json match {
-            case obj: Json.Obj => obj.fields.exists(_._1 == "skills")
-            case _             => false
-          })
-        then json.as[SkillLoaded]
+        else if discriminator.name == FunctionKey.bloodcode && hasField(json, "artifact") then json.as[BloodCodeOutput]
+        else if discriminator.name == SkillsToolDefinition.ReadSkill && hasField(json, "skills") then
+          json.as[SkillLoaded]
         else json.as[FunctionGenericOutput]
       },
     output =>
       (output match {
         case value: SkillLoaded           => value.toJsonAST
         case value: ScalaModeOutput       => value.toJsonAST
+        case value: BloodCodeOutput       => value.toJsonAST
         case value: FunctionGenericOutput => value.toJsonAST
       }).fold(error => throw new IllegalStateException(error), identity)
   )

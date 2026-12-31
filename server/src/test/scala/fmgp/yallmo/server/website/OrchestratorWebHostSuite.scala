@@ -66,6 +66,25 @@ final class OrchestratorWebHostSuite extends FunSuite {
     assertEquals(WebAssets.parseDiagramScriptHashes(Some(s"$render\n$render")), Left("duplicate script hashes"))
   }
 
+  test("only the standalone Blood UI worker can compile Wasm, without network or child workers") {
+    def policy(path: String) = WebAssets
+      .secure(Request.get(path), Response.text("fixture"))
+      .headers
+      .iterator
+      .find(_.headerName.equalsIgnoreCase("Content-Security-Policy"))
+      .get
+      .renderedValue
+
+    val worker = policy("/assets/blood-ui-worker-G2aD_5-x.js")
+    assert(worker.contains("script-src 'wasm-unsafe-eval';"))
+    assert(worker.contains("connect-src 'none';"))
+    assert(worker.contains("worker-src 'none';"))
+    assert(!worker.contains("'unsafe-eval'"))
+    List("/", "/index.html", "/assets/main.js", "/assets/blood-ui-worker-x.js.map", "/blood-ui-worker-x.js").foreach {
+      path => assert(!policy(path).contains("wasm-unsafe-eval"), path)
+    }
+  }
+
   test("diagram assets have no server-side framing exception") {
     List(
       "/assets/mermaid-renderer-0123456789abcdef.html",

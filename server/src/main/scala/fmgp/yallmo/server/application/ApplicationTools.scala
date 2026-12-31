@@ -1,5 +1,6 @@
 package fmgp.yallmo.server.application
 
+import fmgp.yallmo.tool.bloodcode.BloodCodeToolDefinition
 import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor, ScalaCodeExecutors}
 import fmgp.yallmo.tool.scalamode.{ScalamodeTool, ScalamodeToolDefinition}
 
@@ -69,7 +70,8 @@ object ApplicationTools {
         BashToolDefinition.ExecuteDefinition,
         RepositoryChangesTool.definition,
         RepositoryChangesToolDefinition.CommitDefinition,
-        ScalamodeTool.definition
+        ScalamodeTool.definition,
+        BloodCodeToolDefinition.Definition
       )
       ++ SdlcTools.Definitions
       ++ Chunk(
@@ -86,6 +88,7 @@ object ApplicationTools {
     BashToolDefinition,
     RepositoryChangesToolDefinition,
     ScalamodeToolDefinition,
+    BloodCodeToolDefinition,
     SdlcToolDefinition,
     SkillsToolDefinition,
     UTPCToolDefinition,

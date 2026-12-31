@@ -55,12 +55,13 @@ object ProviderFreeAgentProgram {
     def next(task: AgentTask, context: StaticContext[Any], current: RunContext): IO[YallmoError, AgentTurn] =
       for {
         response <- adapter.turn(
-          fmgp.yallmo.model.llm
-            .AgentTurnRequest(
+          AgentProviderInput.prepare(
+            fmgp.yallmo.model.llm.AgentTurnRequest(
               model = "",
-              input = current.messages.filterNot(_.isInstanceOf[MessagePayload.Workspace]),
-              readBlob = readBlob
-            )
+              input = current.messages.filterNot(_.isInstanceOf[MessagePayload.Workspace])
+            ),
+            readBlob
+          )
         )
         text = response.output.collect { case MessagePayload.Assistant(value, _) => value }.mkString
         audioOnly = response.output.nonEmpty && response.output.forall(_.isInstanceOf[MessagePayload.AudioAttachment])

@@ -18,6 +18,8 @@
 | `ToolOutput` | `tool_result` | `tool` message linked by `tool_call_id` | `function_call_output` item linked by `call_id` |
 | `Workspace` | `workspace` | Omitted | Omitted |
 
+`bloodcode` builds are `ToolOutput` messages, **not** user attachments. A successful browser build references an already-stored Wasm blob; its bounded manifest is visible to the Harness, not the model. The output message ID selects the exact build. Running it is a local viewer action and creates no messages. [Protocol and access](../../../server/PROTOCOL.md#bloodcode-and-webassembly-artifacts).
+
 `TtsAgent` deliberately reuses `AudioAttachment` for generated WAV responses. Its response is authored by the configured narrator and parented to the accepted `User` input; that does not change the payload's global User role or the provider projections above. Web Harness Read is ephemeral `speech.synthesize` and creates no messages or blobs. Legacy `SpeechRequest`/`SpeechClip` payloads are retired; affected stores require [offline migration](../../../server/PROTOCOL.md#legacy-speech-stores) before cutover.
 
 ### Bedrock Converse and DeepSeek role mappings

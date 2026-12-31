@@ -2,6 +2,7 @@ package fmgp.yallmo.orchestration
 
 import fmgp.yallmo.model.*
 import fmgp.yallmo.model.MessagePayload.Directive
+import fmgp.yallmo.tool.BloodCodeOutput
 import fmgp.yallmo.tool.scalamode.execution.ScalaExecutor
 import fmgp.yallmo.model.llm.{AgentTurnRequest, AgentTurnResponse}
 import fmgp.yallmo.orchestration.storage.{StorageFS, StorageEvents, StorageInMemory, StoreageUtils}
@@ -35,14 +36,15 @@ final class OrchestratorLive[-R] private[orchestration] (
 
   @deprecated("Use submit for session-aware agent execution and persistence.", "2.0.0")
   override def turn(id: AgentId, request: AgentTurnRequest): ZIO[R, YallmoError, AgentTurnResponse] =
-    getAgent(id).flatMap(
-      _.turn(
-        request.copy(
-          input = request.input.filterNot(_.isInstanceOf[MessagePayload.Workspace]),
-          readBlob = id => readBlob(id)
+    ZIO.foreachDiscard(request.input)(AgentRunner.rejectExternalArtifact) *>
+      getAgent(id).flatMap(
+        _.turn(
+          request.copy(
+            input = request.input.filterNot(_.isInstanceOf[MessagePayload.Workspace]),
+            readBlob = id => readBlob(id)
+          )
         )
       )
-    )
 
   private def withTurnLogs(origin: EventOrigin) =
     ZIO.logAnnotate(
@@ -356,7 +358,7 @@ final class OrchestratorLive[-R] private[orchestration] (
           ): IO[YallmoError, Option[MessageId]] =
             for {
               _ <- ensureOpen
-              _ <- ZIO.foreachDiscard(blobs)(storage.putBlob)
+              _ <- storeGeneratedBlobs(payloads, blobs)
               head <- appendInferenceAt(payloads, expectedParent, inference)
             } yield head
 
@@ -554,6 +556,35 @@ final class OrchestratorLive[-R] private[orchestration] (
       }
     } yield rewritten
 
+  private def storeGeneratedBlobs(payloads: Seq[MessagePayload], blobs: Chunk[Blob]): IO[YallmoError, Unit] = {
+    val builds = payloads.collect { case MessagePayload.ToolOutput(output: BloodCodeOutput) => output }
+    val sizes = blobs.map(blob => blob.id -> blob.bytes.size.toLong).toMap
+    for {
+      _ <- ZIO.foreachDiscard(builds)(output =>
+        ZIO.fromEither(output.validate.left.map(YallmoError.InvalidMessage.apply))
+      )
+      _ <- ZIO
+        .fail(YallmoError.InvalidMessage("Unreferenced or duplicate generated blobs"))
+        .unless(sizes.size == blobs.size && blobs.forall(blob => payloads.exists(_.blobIds.contains(blob.id))))
+      // A build cannot claim an existing uploaded blob; each declared file needs exact bytes from this result.
+      _ <- ZIO.when(builds.nonEmpty) {
+        val expected = builds.flatMap(_.artifact.toSeq.flatMap(_.files))
+        ZIO
+          .fail(YallmoError.InvalidMessage("Generated blobs do not match the Blood build manifest"))
+          .unless(expected.size == sizes.size && expected.map(file => file.blobId -> file.size).toMap == sizes)
+      }
+      _ <- ZIO.foreachDiscard(blobs)(storage.putBlob)
+    } yield ()
+  }
+
+  private def validateInvocationOutput(input: MessagePayload, output: MessagePayload): IO[YallmoError, Unit] =
+    (input, output) match {
+      case (MessagePayload.ToolCall(call), MessagePayload.ToolOutput(result: BloodCodeOutput))
+          if call.name == result.name && call.id == result.callId && call.workspace == result.workspace =>
+        ZIO.unit
+      case _ => AgentRunner.validateExternalPayload(output)
+    }
+
   override def invoke[R1](input: Message, execution: AgentInvocation[R1]): ZIO[R1, YallmoError, Message] =
     invoke(input, execution, None)
 
@@ -573,14 +604,8 @@ final class OrchestratorLive[-R] private[orchestration] (
       accepted <- persistMessage(input.copy(inference = None))
       _ <- ZIO.foreachDiscard(accepted.payload.blobIds.distinct)(id => readBlob(id, BlobUploadLimits.AwaitTimeout))
       output <- execution.invoke(accepted.payload)
-      _ <- AgentRunner.validateExternalPayload(output.payload)
-      _ <- ZIO
-        .fail(YallmoError.InvalidMessage("Unreferenced or duplicate invocation blobs"))
-        .unless(
-          output.blobs.map(_.id).distinct.size == output.blobs.size &&
-            output.blobs.forall(blob => output.payload.blobIds.contains(blob.id))
-        )
-      _ <- ZIO.foreachDiscard(output.blobs)(storage.putBlob)
+      _ <- validateInvocationOutput(accepted.payload, output.payload)
+      _ <- storeGeneratedBlobs(Seq(output.payload), output.blobs)
       timestamp <- Clock.instant
       response <- persistMessage(
         Message(

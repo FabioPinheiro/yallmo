@@ -1,5 +1,6 @@
 """Production namespace contracts. No init or real cgroup mutations."""
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,7 +38,8 @@ class NamespaceTests(unittest.TestCase):
         script = (runtime.ASSETS / "namespace.sh").read_text()
         checked = subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True, timeout=5)
         self.assertEqual(checked.returncode, 0, checked.stderr)
-        self.assertLess(script.index("mount --make-rprivate /"), script.index("mount --rbind / /"))
+        self.assertNotIn("mount --rbind / /", script)
+        self.assertLess(script.index("mount --make-rprivate /"), script.index('mount --bind "$state" "$state"'))
         self.assertLess(script.index("mount --bind /var/cache/coursier/1000"),
                         script.index("mount -o remount,bind,ro /\n"))
         self.assertIn("agent_socket=/run/ssh-agent.sock", script)
@@ -54,6 +56,30 @@ class NamespaceTests(unittest.TestCase):
             self.assertNotIn(forbidden, script)
         self.assertLess(script.index('mount --bind "$state/console.log" /dev/console'),
                         script.index('mount --bind "$state/tmp" /tmp'))
+
+    @unittest.skipUnless(sys.platform == "linux", "requires Linux namespaces")
+    def test_private_readonly_root_allows_nested_user_namespaces(self):
+        # Test the real root mount sequence in an unprivileged, disposable mount
+        # namespace. Stop before service-specific paths, cgroups or init setup.
+        if not all(shutil.which(tool) for tool in ("unshare", "mount")):
+            self.skipTest("requires unshare and mount")
+        command = ["unshare", "--user", "--map-root-user", "--mount", "--"]
+        nested = ["unshare", "--user", "--map-root-user", "true"]
+        baseline = subprocess.run(command + nested, capture_output=True, text=True, timeout=5)
+        if baseline.returncode:
+            self.skipTest(f"nested user namespaces unavailable: {baseline.stderr.strip()}")
+        script = (runtime.ASSETS / "namespace.sh").read_text()
+        prefix = script[:script.index('mount --bind "$shared"')]
+        check = prefix.replace('/var/cache/coursier/1000', '"$state/cache"') + '''
+awk '$5 == "/" && $6 ~ /^ro(,|$)/ { ro=1 } END { exit !ro }' /proc/self/mountinfo
+touch "$state/writable" "$state/cache/writable"
+exec unshare --user --map-root-user true
+'''
+        with tempfile.TemporaryDirectory() as state:
+            (Path(state) / "cache").mkdir()
+            result = subprocess.run(command + ["bash", "-s", "--", state, "unused", "unused"],
+                                    input=check, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_namespace_control_uses_pinned_handles_and_target_root(self):
         process = MagicMock()

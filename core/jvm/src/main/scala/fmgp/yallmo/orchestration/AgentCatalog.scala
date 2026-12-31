@@ -23,6 +23,7 @@ import fmgp.yallmo.orchestration.config.{
 import fmgp.yallmo.provider.SandboxProviderHttpClient
 import fmgp.yallmo.provider.oai.{OAIAgent, OAILlmProvider}
 import fmgp.yallmo.provider.openai.{ChatGPTAgent, OpenAiCodexClient}
+import fmgp.yallmo.tool.bloodcode.{BloodCodeTool, BloodExecutionTarget}
 import fmgp.yallmo.tool.scalamode.{ScalaExecutionEnvironment, AgentToolWirings}
 import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor, ScalaCodeExecutors}
 import zio.*
@@ -66,7 +67,8 @@ final class AgentCatalog[-R] private (
     scalaCodeExecutor: ScalaExecutor,
     workspaceFilesystem: Option[FsRead],
     workspaceFilesystemWrite: Option[FsWrite],
-    scalaJsExecutor: Option[ScalaExecutor]
+    scalaJsExecutor: Option[ScalaExecutor],
+    bloodTools: Map[BloodExecutionTarget, BloodCodeTool]
 ) {
 
   private var resolvedAgents = Map.empty[AgentId, ResolvedAgent]
@@ -256,7 +258,9 @@ final class AgentCatalog[-R] private (
               entry <- configuredAgentNow(id, definition, scalamodeOverride)
               adapter = entry._1
               filesystem = entry._2
-              base = functionsFor(filesystem)
+              base = functionsFor(filesystem) ++ Chunk.fromIterable(
+                definition.bloodcodeExecution.flatMap(bloodTools.get)
+              )
               settings <-
                 if Set("EchoAgent", TtsAgentConfig.AgentType).contains(definition.agentType) then ZIO.none
                 else
@@ -546,7 +550,8 @@ object AgentCatalog {
       scalaCodeExecutor: ScalaExecutor = ScalaCodeExecutors.make(),
       workspaceFilesystem: Option[FsRead] = None,
       workspaceFilesystemWrite: Option[FsWrite] = None,
-      scalaJsExecutor: Option[ScalaExecutor] = None
+      scalaJsExecutor: Option[ScalaExecutor] = None,
+      bloodTools: Map[BloodExecutionTarget, BloodCodeTool] = Map.empty
   ): ZIO[Client, YallmoError, AgentCatalog[R]] =
     for {
       client <- ZIO.service[Client]
@@ -560,7 +565,8 @@ object AgentCatalog {
         scalaCodeExecutor,
         workspaceFilesystem,
         workspaceFilesystemWrite,
-        scalaJsExecutor
+        scalaJsExecutor,
+        bloodTools
       )
     } yield instances
 
@@ -586,7 +592,8 @@ object AgentCatalog {
       scalaCodeExecutor: ScalaExecutor = ScalaCodeExecutors.make(),
       workspaceFilesystem: Option[FsRead] = None,
       workspaceFilesystemWrite: Option[FsWrite] = None,
-      scalaJsExecutor: Option[ScalaExecutor] = None
+      scalaJsExecutor: Option[ScalaExecutor] = None,
+      bloodTools: Map[BloodExecutionTarget, BloodCodeTool] = Map.empty
   ): IO[YallmoError, AgentCatalog[R]] =
     for {
       definitions <- configuration.agents
@@ -603,7 +610,8 @@ object AgentCatalog {
       scalaCodeExecutor,
       workspaceFilesystem,
       workspaceFilesystemWrite,
-      scalaJsExecutor
+      scalaJsExecutor,
+      bloodTools
     )
 
   private def validateAgentIds[R](configuredIds: Set[AgentId], agents: Chunk[Agent[R]]): Either[YallmoError, Unit] = {

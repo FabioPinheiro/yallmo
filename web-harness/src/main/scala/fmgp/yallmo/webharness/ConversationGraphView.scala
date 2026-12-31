@@ -214,7 +214,16 @@ private[webharness] object ConversationGraphView {
                 child <-- EventStream
                   .fromFuture(
                     getMessage(messageId)
-                      .map(value => App.messageCard(value, Val(value), client, speech, conversation = Val(id)))
+                      .map(value =>
+                        App.messageCard(
+                          value,
+                          Val(value),
+                          client,
+                          speech,
+                          getMessage = Some(getMessage),
+                          conversation = Val(id)
+                        )
+                      )
                       .recover { case NonFatal(error) => p(cls := "error", role := "alert", error.getMessage) }
                   )
                   .startWith(p(role := "status", "Loading message…"))
@@ -260,7 +269,7 @@ private[webharness] object ConversationGraphView {
         if confirmed then
           getMessage(message.id).onComplete {
             case Success(value) if active =>
-              content.set(App.messageCard(value, Val(value), client, speech))
+              content.set(App.messageCard(value, Val(value), client, speech, getMessage = Some(getMessage)))
             case Failure(error) if active => content.set(p(cls := "error", role := "alert", error.getMessage))
             case _                        => ()
           }

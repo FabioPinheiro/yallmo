@@ -2,7 +2,7 @@ package fmgp.yallmo.orchestration
 
 import fmgp.yallmo.model.*
 import fmgp.yallmo.model.MessagePayload.Directive
-import fmgp.yallmo.tool.BloodCodeOutput
+import fmgp.yallmo.tool.{BloodCodeOutput, FileEdited}
 import fmgp.yallmo.tool.scalamode.execution.ScalaExecutor
 import fmgp.yallmo.model.llm.{AgentTurnRequest, AgentTurnResponse}
 import fmgp.yallmo.orchestration.storage.{StorageFS, StorageEvents, StorageInMemory, StoreageUtils}
@@ -36,7 +36,7 @@ final class OrchestratorLive[-R] private[orchestration] (
 
   @deprecated("Use submit for session-aware agent execution and persistence.", "2.0.0")
   override def turn(id: AgentId, request: AgentTurnRequest): ZIO[R, YallmoError, AgentTurnResponse] =
-    ZIO.foreachDiscard(request.input)(AgentRunner.rejectExternalArtifact) *>
+    ZIO.foreachDiscard(request.input)(AgentRunner.rejectExternalToolResult) *>
       getAgent(id).flatMap(
         _.turn(
           request.copy(
@@ -579,6 +579,9 @@ final class OrchestratorLive[-R] private[orchestration] (
 
   private def validateInvocationOutput(input: MessagePayload, output: MessagePayload): IO[YallmoError, Unit] =
     (input, output) match {
+      case (MessagePayload.ToolCall(call), MessagePayload.ToolOutput(result: FileEdited))
+          if call.name == result.name && call.id == result.callId && call.workspace == result.workspace =>
+        ZIO.fromEither(result.validate.left.map(YallmoError.InvalidMessage.apply)).unit
       case (MessagePayload.ToolCall(call), MessagePayload.ToolOutput(result: BloodCodeOutput))
           if call.name == result.name && call.id == result.callId && call.workspace == result.workspace =>
         ZIO.unit

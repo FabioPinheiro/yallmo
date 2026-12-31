@@ -5,7 +5,7 @@ import fmgp.yallmo.model.YallmoError
 import fmgp.yallmo.tool.FilesystemToolDefinition.ReadArguments
 import zio.*
 
-final class ReadTool extends WorkspaceFileTool[ReadArguments](FilesystemToolDefinition.read) {
+final class ReadTool extends WorkspaceFileTool[ReadArguments, String](FilesystemToolDefinition.read) {
   import ReadTool.*
 
   protected def run(args: ReadArguments): ZIO[WorkspaceFiles, YallmoError, String] =

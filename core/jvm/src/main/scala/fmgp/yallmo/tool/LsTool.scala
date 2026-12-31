@@ -5,7 +5,7 @@ import fmgp.yallmo.tool.FilesystemToolDefinition.LsArguments
 import java.nio.charset.StandardCharsets.UTF_8
 import zio.*
 
-final class LsTool extends WorkspaceFileTool[LsArguments](FilesystemToolDefinition.ls) {
+final class LsTool extends WorkspaceFileTool[LsArguments, String](FilesystemToolDefinition.ls) {
   protected def run(args: LsArguments): ZIO[WorkspaceFiles, YallmoError, String] =
     withFile(args.directory) { file =>
       val listing = new LsTool.Listing(args.entryLimit)

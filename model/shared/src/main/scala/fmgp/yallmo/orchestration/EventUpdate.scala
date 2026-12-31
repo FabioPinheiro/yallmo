@@ -3,7 +3,7 @@ package fmgp.yallmo.orchestration
 import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 
 import fmgp.yallmo.model.{AgentId, AssistantPhase, BlobId, Message, InferenceMetadata, MessageId, MessagePayload}
-import fmgp.yallmo.tool.{FunctionCallId, FunctionKey, WasmArtifact}
+import fmgp.yallmo.tool.{AppliedEdit, FileEdited, FunctionCallId, FunctionKey, WasmArtifact}
 import java.time.Instant
 import zio.Chunk
 
@@ -71,7 +71,8 @@ final case class EventMessage(
     inference: Option[InferenceMetadata] = None,
     phase: Option[AssistantPhase] = None,
     artifact: Option[WasmArtifact] = None,
-    toolCallId: Option[FunctionCallId] = None
+    toolCallId: Option[FunctionCallId] = None,
+    appliedEdits: Option[Vector[AppliedEdit]] = None
 )
 
 object EventMessage {
@@ -110,6 +111,10 @@ object EventMessage {
       case MessagePayload.ToolCall(call)     => Some(call.id)
       case MessagePayload.ToolOutput(output) => Some(output.callId)
       case _                                 => None
+    },
+    appliedEdits = message.payload match {
+      case MessagePayload.ToolOutput(output: FileEdited) if FileEdited.validEdits(output.edits) => Some(output.edits)
+      case _                                                                                    => None
     }
   )
 }

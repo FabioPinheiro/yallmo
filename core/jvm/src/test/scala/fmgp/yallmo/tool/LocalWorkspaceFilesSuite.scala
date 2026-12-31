@@ -222,7 +222,7 @@ final class LocalWorkspaceFilesSuite extends ZSuite {
 
   testZ("read-only rooted tools list directories and map invalid file access to tool failures") {
     withDirectories { (root, other) =>
-      def invoke(files: WorkspaceFiles, tool: WorkspaceFileTool[?], path: String) =
+      def invoke(files: WorkspaceFiles, tool: WorkspaceFileTool[?, ?], path: String) =
         tool
           .execute(ExternalFunctionCall(tool.definition.name, ujson.Obj("path" -> path).render()))
           .provideEnvironment(ZEnvironment(files))

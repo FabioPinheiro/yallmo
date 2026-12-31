@@ -258,6 +258,10 @@ time { color: var(--text-muted); margin-left: auto; }
 pre { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: .9rem; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 details { margin-top: 1rem; color: var(--text-muted); font-size: .75rem; }
 summary { cursor: pointer; }
+.file-edit-diff ol { padding-inline-start: 1.5rem; }
+.file-edit-diff pre { max-block-size: 24rem; overflow: auto; margin-block: .35rem; padding: .5rem; background: var(--background); color: var(--text); border-inline-start: 3px solid; }
+.file-edit-removed pre { border-color: var(--error-text); }
+.file-edit-added pre { border-color: var(--success); }
 .message-raw-toggle[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--surface-selected); }
 .message-raw { max-width: 100%; margin: .75rem 0 0; padding: .75rem; border: 1px solid var(--border); border-radius: 8px; background: var(--background); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 @media (pointer: coarse) {

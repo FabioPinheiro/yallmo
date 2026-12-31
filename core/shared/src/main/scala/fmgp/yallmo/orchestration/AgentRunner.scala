@@ -5,6 +5,8 @@ import fmgp.yallmo.tool.scalamode.execution.{ScalaExecutor}
 import fmgp.yallmo.tool.scalamode.{ScalamodeFunction, ScalaExecutionEnvironment}
 import fmgp.yallmo.tool.{
   BloodCodeOutput,
+  FileEdited,
+  FilesystemWriteToolDefinition,
   FunctionCall,
   FunctionCallId,
   FunctionGenericOutput,
@@ -484,6 +486,15 @@ final class AgentRunner[R](
         case _ => ZIO.unit
       }
       .flatMap {
+        case value: ExternalFunctionResult.FileEdited if call.functionKey == FilesystemWriteToolDefinition.Edit =>
+          ZIO
+            .fromEither(FileEdited(functionCall.id, value.path, value.edits, functionCall.workspace).validate)
+            .mapError(YallmoError.InvalidAgentDecision.apply)
+            .as(value)
+        case _: ExternalFunctionResult.FileEdited =>
+          ZIO.fail(YallmoError.InvalidAgentDecision("Only edit may return a FileEdited result"))
+        case _ if call.functionKey == FilesystemWriteToolDefinition.Edit =>
+          ZIO.fail(YallmoError.InvalidAgentDecision("A successful edit must return a FileEdited result"))
         case _: ExternalFunctionResult.BloodCode if call.functionKey != FunctionKey.bloodcode =>
           ZIO.fail(YallmoError.InvalidAgentDecision("Only BloodCode may return a Blood build"))
         case _: ExternalFunctionResult.WorkspaceChanged if !RemoteToolDefinition.changesWorkspace(call.functionKey) =>
@@ -546,6 +557,8 @@ final class AgentRunner[R](
         BloodCodeOutput(call.id, other.text, call.workspace, artifact = None)
       case (SkillsToolDefinition.ReadSkill, ExternalFunctionResult.SkillsLoaded(skills)) =>
         SkillLoaded(call.id, skills)
+      case (FilesystemWriteToolDefinition.Edit, ExternalFunctionResult.FileEdited(path, edits)) =>
+        FileEdited(call.id, path, edits, call.workspace)
       case (_, other) => FunctionGenericOutput(call.id, call.name, other.text, workspace = call.workspace)
     }
     MessagePayload.ToolOutput(output)
@@ -566,11 +579,13 @@ object AgentRunner {
       case _: MessagePayload.Workspace =>
         ZIO.fail(YallmoError.InvalidMessage("Workspace changes are runner-owned"))
       case _: MessagePayload.Directive => ZIO.fail(YallmoError.InvalidMessage("Directives are application-owned"))
-      case _                           => rejectExternalArtifact(payload)
+      case _                           => rejectExternalToolResult(payload)
     }
 
-  private[orchestration] def rejectExternalArtifact(payload: MessagePayload): IO[YallmoError, Unit] =
+  private[orchestration] def rejectExternalToolResult(payload: MessagePayload): IO[YallmoError, Unit] =
     payload match {
+      case MessagePayload.ToolOutput(_: FileEdited) =>
+        ZIO.fail(YallmoError.InvalidMessage("FileEdited results are runner-owned"))
       case MessagePayload.ToolOutput(output: BloodCodeOutput) if output.artifact.nonEmpty =>
         ZIO.fail(YallmoError.InvalidMessage("Blood build artifacts are runner-owned"))
       case _ => ZIO.unit

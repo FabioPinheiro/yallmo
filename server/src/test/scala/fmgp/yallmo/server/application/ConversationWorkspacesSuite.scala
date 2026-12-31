@@ -332,7 +332,7 @@ final class ConversationWorkspacesSuite extends FunSuite {
 
   private def assertOperations(outputs: List[String], directory: Path): Unit = {
     assert(outputs.head.startsWith("Wrote "), outputs.toString)
-    assert(outputs(1).contains("+ after"), outputs.toString)
+    assertEquals(outputs(1), "Applied 1 edit.")
     assertEquals(outputs(2), "after")
     assertEquals(ujson.read(outputs(3))("output").str.trim, directory.toString)
     assertEquals(Files.readString(directory.resolve("note")), "first\nafter")
@@ -440,6 +440,8 @@ final class ConversationWorkspacesSuite extends FunSuite {
             )
           )
           assertEquals(results.map(o => (o.callId, o.workspace)), calls.map(c => (c.id, c.workspace)))
+          val editCall = calls.takeRight(4)(1)
+          assertEquals(results.takeRight(4)(1), FileEdited(editCall.id, "note", Vector(AppliedEdit(2, 1)), moved))
           assertEquals(results.count(_.output.contains("Skipped after attempted workspace change")), 2)
           assert(!Files.exists(root.resolve("note")) && !Files.exists(base.resolve("note")))
           assertOperations(results.takeRight(4).map(_.output).toList, child)

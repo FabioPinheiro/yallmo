@@ -3,7 +3,8 @@ package fmgp.yallmo.orchestration
 import fmgp.yallmo.tool.scalamode.ScalamodeToolDefinition
 import fmgp.yallmo.tool.scalamode.execution.ScalaExecutor
 
-import fmgp.yallmo.tool.{FunctionCall, FunctionCallId, FunctionGenericOutput, FunctionKey, FunctionToolDefinition}
+import fmgp.yallmo.tool.*
+import fmgp.yallmo.tool.FilesystemWriteToolDefinition.{Edit, EditArguments, Replacement}
 
 import fmgp.yallmo.model.*
 import fmgp.yallmo.model.llm.{AgentTurnRequest, AgentTurnResponse, ProviderContinuation, ProviderId}
@@ -301,6 +302,155 @@ final class OrchestratorInvokeSuite extends FunSuite {
       }
     }
 
+  }
+
+  test(
+    "FileEdited survives direct invocation and session replay while failed or externally submitted results stay untyped"
+  ) {
+    directory { root =>
+      val edits = Vector(Replacement("tail", "end"), Replacement("head", "first\nsecond"))
+      val positions = Vector(AppliedEdit(2, 1), AppliedEdit(1, 1))
+      val directPath = "./direct.txt"
+      val sessionPath = "./session.txt"
+      val directWorkspace = WorkspaceContext.Local(root.toString)
+      val arguments = FilesystemWriteToolDefinition.edit.encode(EditArguments(sessionPath, edits))
+      val directArgs = FilesystemWriteToolDefinition.edit.encode(EditArguments(directPath, edits))
+      val call = FunctionCall(FunctionCallId.unsafe("direct-edit"), Edit, directArgs, workspace = directWorkspace)
+      val sessionCallId = FunctionCallId.unsafe("session-edit")
+      val direct = FileEdited(call.id, directPath, positions, call.workspace)
+      val managed = FileEdited(sessionCallId, sessionPath, positions, WorkspaceContext.Here)
+      val request = Message(input.data.copy(payload = Message.ToolCall(call)))
+      val forged = Message(input.data.copy(payload = Message.ToolOutput(direct)))
+      val binding = WorkspaceFunction.localOnly(
+        AgentFunction.provideEnvironment(new EditTool, ZEnvironment[WorkspaceFiles](LocalWorkspaceFiles.at(root)))
+      )
+      val runner = new AgentRunner[Any](Map(Edit -> binding))
+      val context = StaticContext[Any]("Test", functions = Chunk(binding.definition))
+      val program = new AgentInstance[Any] {
+        val id = assistant
+        def next(task: AgentTask, context: StaticContext[Any], current: RunContext): IO[YallmoError, AgentTurn] =
+          if current.messages.contains(Message.ToolOutput(managed)) then
+            ZIO.succeed(AgentTurn(Some(Message.Assistant("done")), AgentDecision.FinalAnswer("done")))
+          else
+            ZIO.succeed(
+              AgentTurn(
+                None,
+                AgentDecision.Actions(
+                  Chunk(
+                    LlmAction.CallExternalFunction(ExternalFunctionCall(Edit, arguments, Some(sessionCallId)))
+                  )
+                )
+              )
+            )
+      }
+      val invocation = runner.invocation(program, context)
+      val execution = runner.execution(program, context)
+      val session = SessionId.unsafe("file-edited")
+      run(for {
+        _ <- ZIO.attempt {
+          Files.writeString(root.resolve(directPath), "head\ntail")
+          Files.writeString(root.resolve(sessionPath), "head\ntail")
+        }
+        live <- open(root, true)
+        output <- live.invoke(request, invocation)
+        failedCall = call.copy(id = FunctionCallId.unsafe("missing-match"))
+        failed <- live.invoke(Message(request.data.copy(payload = Message.ToolCall(failedCall))), invocation)
+        rejectedInput <- live.invoke(forged, invocation).either
+        _ <- live.createSession(session, Chunk(human, assistant))
+        rejectedAppend <- live.append(session, human, Chunk(forged.payload)).either
+        compatibility <- (live.turn(
+          assistant,
+          AgentTurnRequest("model", Chunk(forged.payload))
+        ): @scala.annotation.nowarn("cat=deprecation")).either
+        submitted <- live.submit(session, human, AgentTask("edit session"), execution)
+        reopened <- open(root, true)
+        savedDirect <- reopened.getMessage(output.id)
+        savedForged <- reopened.getMessage(forged.id)
+        savedSession <- reopened.loadSession(session)
+        resumed <- reopened.submit(session, human, AgentTask("continue"), execution)
+      } yield {
+        assertEquals(output.parentId, Some(request.id))
+        assertEquals(output.payload, Message.ToolOutput(direct))
+        assertEquals(savedDirect, Some(output))
+        failed.payload match {
+          case MessagePayload.ToolOutput(value: FunctionGenericOutput) =>
+            assertEquals(value.callId, failedCall.id)
+            assertEquals(value.name, Edit)
+            assert(value.output.contains("oldText not found"))
+          case other => fail(s"Expected generic edit failure, got $other")
+        }
+        val rejection = Left(YallmoError.InvalidMessage("FileEdited results are runner-owned"))
+        assertEquals(rejectedInput, rejection)
+        assertEquals(rejectedAppend, rejection)
+        assertEquals(compatibility, rejection)
+        assertEquals(savedForged, None)
+        assertEquals(savedSession, submitted.session)
+        assert(
+          savedSession.messages.exists(
+            _.payload == Message.ToolCall(
+              FunctionCall(sessionCallId, Edit, arguments, workspace = WorkspaceContext.Here)
+            )
+          )
+        )
+        assert(savedSession.messages.exists(_.payload == Message.ToolOutput(managed)))
+        assertEquals(resumed.result.text, "done")
+        assertEquals(resumed.session.messages.count(_.payload == Message.ToolOutput(managed)), 1)
+        assertEquals(Files.readString(root.resolve(directPath)), "first\nsecond\nend")
+        assertEquals(Files.readString(root.resolve(sessionPath)), "first\nsecond\nend")
+      })
+    }
+  }
+
+  test("the runner rejects mismatched FileEdited and edit result types, including mismatched direct output identity") {
+    directory { root =>
+      val callId = FunctionCallId.unsafe("wrong-type")
+      val read = FilesystemToolDefinition.ReadDefinition
+      val edit = FilesystemWriteToolDefinition.EditDefinition
+      val changed = ExternalFunctionResult.FileEdited("file", Vector(AppliedEdit(1, 1)))
+      val args = FilesystemWriteToolDefinition.edit.encode(EditArguments("file", Vector(Replacement("old", "new"))))
+      val program = new AgentInstance[Any] {
+        val id = assistant
+        def next(task: AgentTask, context: StaticContext[Any], current: RunContext) = ZIO.dieMessage("Unexpected next")
+      }
+      run(for {
+        live <- open(root, false)
+        failed <- ZIO.foreach(
+          List((read, """{"path":"file"}""", changed), (edit, args, ExternalFunctionResult("generic")))
+        ) { (definitionValue, arguments, result) =>
+          val tool = new AgentFunction[Any] {
+            val definition = definitionValue
+            def execute(call: ExternalFunctionCall) = ZIO.succeed(result)
+          }
+          val invocation = new AgentRunner[Any](Map(definitionValue.name -> tool))
+            .invocation(program, StaticContext[Any]("Test", functions = Chunk(definitionValue)))
+          val call = FunctionCall(callId, definitionValue.name, arguments, workspace = WorkspaceContext.Here)
+          live.invoke(Message(input.data.copy(payload = Message.ToolCall(call))), invocation)
+        }
+        call = FunctionCall(callId, Edit, args, workspace = WorkspaceContext.Here)
+        output = FileEdited(call.id, changed.path, changed.edits, call.workspace)
+        mismatched <- ZIO.foreach(
+          List(
+            output.copy(callId = FunctionCallId.unsafe("different")),
+            output.copy(workspace = WorkspaceContext.Local(root.toString))
+          )
+        ) { result =>
+          val invocation = new AgentInvocation[Any] {
+            val agentId = assistant
+            def invoke(input: MessagePayload) = ZIO.succeed(InvocationOutput(Message.ToolOutput(result)))
+          }
+          live.invoke(Message(input.data.copy(payload = Message.ToolCall(call))), invocation).either
+        }
+      } yield {
+        failed.foreach { message =>
+          message.payload match {
+            case MessagePayload.ToolOutput(value: FunctionGenericOutput) =>
+              assert(value.output.contains("InvalidAgentDecision"))
+            case other => fail(s"Expected a generic result-type failure, got $other")
+          }
+        }
+        assert(mismatched.forall(_.isLeft))
+      })
+    }
   }
 
   test("a failed input persistence never starts execution") {

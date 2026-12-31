@@ -234,7 +234,8 @@ object OrchestrationEvents {
         message.agentId.toString.getBytes(UTF_8).length.toLong * 6L + message.blobIds.size.toLong * 256L +
         message.toolName.fold(0L)(_.toString.getBytes(UTF_8).length.toLong * 6L) +
         message.toolCallId.fold(0L)(id => FunctionCallId.value(id).getBytes(UTF_8).length.toLong * 6L) +
-        message.artifact.fold(0L)(_.toJson.getBytes(UTF_8).length.toLong)
+        message.artifact.fold(0L)(_.toJson.getBytes(UTF_8).length.toLong) +
+        message.appliedEdits.fold(0L)(_.toJson.length.toLong) // JSON keys and integer coordinates are ASCII.
     }
 
   final class Subscription private[OrchestrationEvents] (

@@ -2,7 +2,7 @@ package fmgp.yallmo.tool
 
 import fmgp.yallmo.fs.FsError
 import fmgp.yallmo.model.{MachineId, WorkspaceContext, YallmoError}
-import fmgp.yallmo.orchestration.{AgentFunction, ExternalFunctionCall}
+import fmgp.yallmo.orchestration.{AgentFunction, ExternalFunctionCall, ExternalFunctionResult}
 import java.nio.charset.StandardCharsets.UTF_8
 import munit.FunSuite
 import zio.*
@@ -21,7 +21,7 @@ final class WorkspaceFileToolsSuite extends FunSuite {
       val host = new Memory("host")
       val selected = new Memory("selected")
       val captured = CapturedWorkspace(context, files = Some(selected))
-      def invoke(tool: WorkspaceFileTool[?], json: String) = run(execute(tool.inWorkspace(captured), host, json))
+      def invoke(tool: WorkspaceFileTool[?, ?], json: String) = run(execute(tool.inWorkspace(captured), host, json))
       assertEquals(invoke(read, """{"path":"../file"}"""), "selected")
       assertEquals(invoke(write, """{"path":"/new/child/file","content":"π"}"""), "Wrote 2 bytes.")
       assertEquals(selected.content, "π")
@@ -157,18 +157,22 @@ final class WorkspaceFileToolsSuite extends FunSuite {
   }
 
   test("edit validates all matches on the original, applies out of order adjacent edits, preserves BOM and CRLF") {
-    val fs = new Memory("\ufeffa\r\nb\r\ncde\r\n")
-    val diff = run(execute(edit, fs, edits("de" -> "", "a\nb\n" -> "c\nnew\n", "c" -> "ok")))
-    assertEquals(fs.content, "\ufeffc\r\nnew\r\nok\r\n")
+    val fs = new Memory("\ufeff🚀a\r\nb\r\ncde\r\n")
+    val result = run(executeResult(edit, fs, edits("de" -> "", "a\nb\n" -> "c\nnew\n", "c" -> "ok")))
+    assertEquals(fs.content, "\ufeff🚀c\r\nnew\r\nok\r\n")
     assertEquals(fs.replacements, Vector(false))
-    assert(diff.contains("@@ line 1 @@") && diff.contains("- a") && diff.contains("+ new"))
-    assert(diff.contains("@@ line 3 @@"))
+    assertEquals(
+      result,
+      ExternalFunctionResult.FileEdited("file", Vector(AppliedEdit(3, 2), AppliedEdit(1, 3), AppliedEdit(3, 1)))
+    )
+    assertEquals(result.text, "Applied 3 edits.")
   }
 
   test("a mixed-ending source matches literal regions and preserves the other line endings") {
     val fs = new Memory("same\r\nuntouched\nsame\n")
-    run(execute(edit, fs, edits("same\n" -> "new\n")))
+    val result = run(executeResult(edit, fs, edits("same\n" -> "new\n")))
     assertEquals(fs.content, "same\r\nuntouched\nnew\n")
+    assertEquals(result, ExternalFunctionResult.FileEdited("file", Vector(AppliedEdit(3, 1))))
   }
 
   test("missing, ambiguous (including self-overlap), nested and overlapping edits never replace the file") {
@@ -200,12 +204,24 @@ final class WorkspaceFileToolsSuite extends FunSuite {
     assertEquals(large.replacements, Vector.empty)
   }
 
-  test("the edit preview is bounded independently of replacement size") {
-    val fs = new Memory("before")
+  test("a large Unicode replacement returns only its location and the singular summary") {
+    val fs = new Memory("\ufeffbefore")
     val after = "🚀" * 10000
-    val diff = run(execute(edit, fs, edits("before" -> after)))
-    assert(diff.length < 1024 && diff.contains("- before") && diff.contains("+ 🚀") && diff.contains("…"))
-    assertEquals(fs.content, after)
+    val result = run(executeResult(edit, fs, edits("before" -> after)))
+    assertEquals(result, ExternalFunctionResult.FileEdited("file", Vector(AppliedEdit(1, 1))))
+    assertEquals(result.text, "Applied 1 edit.")
+    assertEquals(fs.content, "\ufeff" + after)
+  }
+
+  test("edit records all positions, including identical replacements, without changing later coordinates") {
+    val lines = (1 to 12).map(i => s"[$i]").toVector
+    val fs = new Memory(lines.mkString("\n"))
+    val result =
+      run(executeResult(edit, fs, edits(lines.reverse.map(line => line -> (if line == "[1]" then "a\nb" else line))*)))
+    assertEquals(result, ExternalFunctionResult.FileEdited("file", (1 to 12).reverse.map(AppliedEdit(_, 1)).toVector))
+    assertEquals(result.text, "Applied 12 edits.")
+    assertEquals(fs.content, (Vector("a", "b") ++ lines.tail).mkString("\n"))
+    assertEquals(fs.replacements, Vector(false))
   }
 
   test("concurrent edits from independent tool instances never overwrite each other's changes") {
@@ -247,7 +263,10 @@ final class WorkspaceFileToolsSuite extends FunSuite {
   )
 
   private def execute(tool: AgentFunction[WorkspaceFiles], files: WorkspaceFiles, json: String) =
-    tool.execute(ExternalFunctionCall(tool.definition.name, json)).provideEnvironment(ZEnvironment(files)).map(_.text)
+    executeResult(tool, files, json).map(_.text)
+
+  private def executeResult(tool: AgentFunction[WorkspaceFiles], files: WorkspaceFiles, json: String) =
+    tool.execute(ExternalFunctionCall(tool.definition.name, json)).provideEnvironment(ZEnvironment(files))
 
   private class Memory(initial: String) extends WorkspaceFiles with WorkspaceFiles.File {
     @volatile var content = initial

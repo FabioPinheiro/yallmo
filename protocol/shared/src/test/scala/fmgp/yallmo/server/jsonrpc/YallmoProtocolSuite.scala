@@ -17,9 +17,13 @@ import fmgp.yallmo.orchestration.{
 import fmgp.yallmo.server.protocol.YallmoProtocol.*
 import fmgp.yallmo.server.protocol.YallmoProtocol.given
 import fmgp.yallmo.tool.{
+  AppliedEdit,
   BloodCodeOutput,
+  FileEdited,
+  FilesystemWriteToolDefinition,
   FunctionCall,
   FunctionCallId,
+  FunctionGenericOutput,
   FunctionKey,
   FunctionToolDefinition,
   ScalamodeApi,
@@ -74,6 +78,35 @@ final class YallmoProtocolSuite extends FunSuite {
     val old = MessageSnapshot.from(sibling)
     assert(!old.toJson.contains("artifact") && !old.toJson.contains("toolCallId"))
     assertEquals(old.toJson.fromJson[MessageSnapshot], Right(old))
+  }
+
+  test("FileEdited projects ordered positions in event and saved headers, without a second copy of path or text") {
+    val positions = (FilesystemWriteToolDefinition.MaxEdits to 1 by -1).map(AppliedEdit(_, 1)).toVector
+    val result = FileEdited(FunctionCallId.unsafe("edit-1"), "not-in-header.txt", positions, WorkspaceContext.Here)
+    val saved = Message(MessageData(agentId, None, Instant.EPOCH, MessagePayload.ToolOutput(result)))
+    val event = EventMessage.from(saved)
+    val header = MessageSnapshot.from(event)
+    assertEquals(event.appliedEdits, Some(positions))
+    assertEquals(header, MessageSnapshot.from(saved))
+    assertEquals(header.appliedEdits, Some(positions))
+    assertEquals(header.toolCallId, Some(result.callId))
+    assertEquals(header.content, None)
+    assert(!header.toJson.contains(result.path) && !header.toJson.contains(result.output))
+    assertEquals(header.toJson.fromJson[MessageSnapshot], Right(header))
+    assertEquals(MessageSnapshot.complete(saved), header.copy(content = Some("Applied 128 edits.")))
+
+    val legacy = FunctionGenericOutput(result.callId, result.name, "historical preview", result.workspace)
+    val old = Message(saved.data.copy(payload = MessagePayload.ToolOutput(legacy)))
+    assertEquals(MessageSnapshot.complete(old).content, Some(legacy.output))
+    val oldHeader = MessageSnapshot.from(old)
+    assert(!oldHeader.toJson.contains("appliedEdits"))
+    assertEquals(oldHeader.toJson.fromJson[MessageSnapshot], Right(oldHeader))
+
+    val oversized = result.copy(edits = positions :+ AppliedEdit(1, 2))
+    assertEquals(
+      EventMessage.from(Message(saved.data.copy(payload = MessagePayload.ToolOutput(oversized)))).appliedEdits,
+      None
+    )
   }
 
   test("session activity is an explicit opt-in with backward-compatible absent wire fields") {

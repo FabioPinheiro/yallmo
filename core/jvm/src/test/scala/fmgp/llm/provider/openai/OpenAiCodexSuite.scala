@@ -1,12 +1,13 @@
 package fmgp.yallmo.provider.openai
 
-import fmgp.yallmo.tool.{FunctionCall, FunctionCallId, FunctionGenericOutput, FunctionKey, FunctionToolDefinition}
+import fmgp.yallmo.tool.*
 
 import fmgp.yallmo.model.MessagePayload.AudioAttachment
 import fmgp.yallmo.model.*
 import fmgp.yallmo.model.llm.*
 import munit.FunSuite
 import zio.*
+import zio.json.*
 
 import java.nio.charset.StandardCharsets
 import java.util.Base64
@@ -355,6 +356,27 @@ final class OpenAiCodexSuite extends FunSuite:
     assert(!body.obj.contains("tool_choice"))
     assert(body("parallel_tool_calls").bool)
 
+  }
+
+  test("Codex replays FileEdited as only the summary alongside the original call") {
+    import FilesystemWriteToolDefinition.{Edit, EditArguments, Replacement}
+    val path = "src/fixture.txt"
+    val edits = Vector(Replacement("second", "🚀" * 10000), Replacement("first", ""))
+    val arguments = FilesystemWriteToolDefinition.edit.encode(EditArguments(path, edits))
+    val call =
+      FunctionCall(FunctionCallId.unsafe("edit-codex"), Edit, arguments, Some("fc-edit"), WorkspaceContext.Here)
+    val output: MessagePayload =
+      MessagePayload.ToolOutput(FileEdited(call.id, path, Vector(AppliedEdit(2, 1), AppliedEdit(1, 1)), call.workspace))
+    val reloaded = output.toJson.fromJson[MessagePayload].fold(fail(_), identity)
+    val request =
+      AgentTurnRequest("test", Chunk(MessagePayload.ToolCall(call), reloaded, MessagePayload.Instructions("Edit")))
+    val items = OpenAiCodexTurnMapper.requestBody(request).fold(error => fail(error.toString), identity)("input")
+    assertEquals(items(0)("call_id").str, "edit-codex")
+    assertEquals(items(0)("arguments").str, arguments)
+    assertEquals(
+      items(1),
+      ujson.Obj("type" -> "function_call_output", "call_id" -> "edit-codex", "output" -> "Applied 2 edits.")
+    )
   }
 
   test("legacy request honors explicit models and always includes nonblank instructions and reasoning replay") {

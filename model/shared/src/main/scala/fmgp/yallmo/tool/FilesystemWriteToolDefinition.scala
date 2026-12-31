@@ -1,6 +1,7 @@
 package fmgp.yallmo.tool
 
 import fmgp.yallmo.model.llm.JsonSchema
+import fmgp.yallmo.orchestration.ExternalFunctionResult
 import zio.json.JsonCodec
 
 /** File mutations are a separate capability from workspace reads. */
@@ -61,8 +62,9 @@ object FilesystemWriteToolDefinition extends ToolDefinition {
     )
   )
 
-  val edit = FunctionContract.text[EditArguments](
+  val edit = new FunctionContract[EditArguments, ExternalFunctionResult.FileEdited](
     EditDefinition,
+    identity,
     args =>
       for {
         _ <- FunctionContract.validatePath(args.path)

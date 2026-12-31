@@ -28,7 +28,15 @@ import fmgp.yallmo.orchestration.{
   SessionMetadata,
   SessionSummary
 }
-import fmgp.yallmo.tool.{FunctionCallId, FunctionKey, FunctionToolDefinition, ToolDefinition, ToolKey, WasmArtifact}
+import fmgp.yallmo.tool.{
+  AppliedEdit,
+  FunctionCallId,
+  FunctionKey,
+  FunctionToolDefinition,
+  ToolDefinition,
+  ToolKey,
+  WasmArtifact
+}
 import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 
 import java.time.Instant
@@ -68,7 +76,8 @@ object YallmoProtocol {
       inference: Option[fmgp.yallmo.model.InferenceMetadata] = None,
       phase: Option[AssistantPhase] = None,
       artifact: Option[WasmArtifact] = None,
-      toolCallId: Option[FunctionCallId] = None
+      toolCallId: Option[FunctionCallId] = None,
+      appliedEdits: Option[Vector[AppliedEdit]] = None
   ) derives JsonCodec
 
   object MessageSnapshot {
@@ -86,7 +95,8 @@ object YallmoProtocol {
       message.inference,
       Option.when(message.role == "assistant")(message.phase).flatten,
       artifact = message.artifact,
-      toolCallId = message.toolCallId
+      toolCallId = message.toolCallId,
+      appliedEdits = message.appliedEdits
     )
 
     def from(message: Message): MessageSnapshot = from(EventMessage.from(message))

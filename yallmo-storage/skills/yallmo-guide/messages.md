@@ -20,6 +20,8 @@
 
 `bloodcode` builds are `ToolOutput` messages, **not** user attachments. A successful browser build references an already-stored Wasm blob; its bounded manifest is visible to the Harness, not the model. The output message ID selects the exact build. Running it is a local viewer action and creates no messages. [Protocol and access](../../../server/PROTOCOL.md#bloodcode-and-webassembly-artifacts).
 
+A successful built-in `edit` persists a runner-owned `FileEdited` tool result: the call ID, requested path, workspace and original start positions in argument order. Lines and UTF-16 columns are one-based, excluding an initial BOM. Providers receive only `Applied 1 edit.` or `Applied N edits.` The original call remains unchanged and is the only stored copy of the replacement text. Live and saved message headers expose only the bounded positions for this result; on demand, the Web Harness pairs them with the exact ancestral tool call to show the requested replacements, not a byte-exact patch. If that call is unavailable, the summary still renders. Historical generic previews and edit errors keep their text.
+
 `TtsAgent` deliberately reuses `AudioAttachment` for generated WAV responses. Its response is authored by the configured narrator and parented to the accepted `User` input; that does not change the payload's global User role or the provider projections above. Web Harness Read is ephemeral `speech.synthesize` and creates no messages or blobs. Legacy `SpeechRequest`/`SpeechClip` payloads are retired; affected stores require [offline migration](../../../server/PROTOCOL.md#legacy-speech-stores) before cutover.
 
 ### Bedrock Converse and DeepSeek role mappings

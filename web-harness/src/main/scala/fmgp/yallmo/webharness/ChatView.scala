@@ -522,7 +522,9 @@ private[webharness] object ChatView {
                 onClick.mapTo(Some(initial.id -> action)) --> requested.writer
               )
           }
-        )
+        ),
+        knownMessages =
+          () => model.state.now().current.snapshot.toList.flatMap(_.messages).iterator.map(m => m.id -> m).toMap
       )
     val inputRow = form()
     val composer = new ChatComposer(inputRow.ref, editor.ref)

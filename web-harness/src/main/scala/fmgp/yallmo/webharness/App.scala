@@ -704,14 +704,18 @@ object App {
       pending: Signal[Boolean] = Val(false),
       getMessage: Option[MessageId => Future[MessageSnapshot]] = None,
       conversation: Signal[String] = Val(""),
-      beforeRead: Modifier[HtmlElement] = emptyMod
+      beforeRead: Modifier[HtmlElement] = emptyMod,
+      knownMessages: () => Map[MessageId, MessageSnapshot] = () => Map.empty
   ): HtmlElement = {
     val loaded = Var(Option.empty[MessageSnapshot])
     val message = updates.combineWith(loaded.signal).map { (header, full) => full.getOrElse(header) }
-    val readAloud = speech.forCard(message, pending, conversation)
+    val readable =
+      message.map(value => FileEditedView.summary(value).fold(value)(text => value.copy(content = Some(text))))
+    val readAloud = speech.forCard(readable, pending, conversation)
     val collapsed = Var(
-      (initial.role != "assistant" && initial.role != "user" && initial.content.isEmpty) ||
-        MessageText.startsCollapsed(initial.role, initial.content.getOrElse(""))
+      FileEditedView.positions(initial).isEmpty &&
+        ((initial.role != "assistant" && initial.role != "user" && initial.content.isEmpty) ||
+          MessageText.startsCollapsed(initial.role, initial.content.getOrElse("")))
     )
     val raw = Var(false)
     val loadError = Var(Option.empty[String])
@@ -733,7 +737,7 @@ object App {
       onUnmountCallback(_ => active = false),
       collapsed.signal.combineWith(pending, message).distinct --> { (closed, provisional, value) =>
         isPending = provisional
-        if !closed && value.content.isEmpty then load()
+        if !closed && value.content.isEmpty && FileEditedView.positions(value).isEmpty then load()
       },
       cls <-- message.map(value =>
         value.role match {
@@ -797,23 +801,29 @@ object App {
               value.toolName,
               value.content,
               value.executionEnvironment,
+              value.appliedEdits,
               raw,
-              Option.when(value.content.isEmpty)(provisional -> error)
+              Option.when(value.content.isEmpty || value.appliedEdits.nonEmpty)(provisional -> error)
             )
           }
           .map { (value, provisional, error, raw) =>
-            if value.content.nonEmpty then {
-              val body = if raw then MessageBodyView.raw(value.content.getOrElse("")) else messageBody(value)
-              MarkdownView.withSpeechHighlight(body, readAloud.current)
-            } else if provisional || getMessage.isEmpty then
-              p(role := "status", "Content not delivered; pending publication.")
-            else
-              error.fold[HtmlElement](p(role := "status", "Loading message…"))(reason =>
-                div(
-                  p(cls := "error", role := "alert", reason),
-                  button(typ := "button", "Retry content", onClick --> (_ => load()))
+            FileEditedView.summary(value) match {
+              case Some(summary) =>
+                if raw then MessageBodyView.raw(summary)
+                else FileEditedView(value, summary, knownMessages, getMessage.filterNot(_ => provisional))
+              case None if value.content.nonEmpty =>
+                val body = if raw then MessageBodyView.raw(value.content.getOrElse("")) else messageBody(value)
+                MarkdownView.withSpeechHighlight(body, readAloud.current)
+              case None if provisional || getMessage.isEmpty =>
+                p(role := "status", "Content not delivered; pending publication.")
+              case None =>
+                error.fold[HtmlElement](p(role := "status", "Loading message…"))(reason =>
+                  div(
+                    p(cls := "error", role := "alert", reason),
+                    button(typ := "button", "Retry content", onClick --> (_ => load()))
+                  )
                 )
-              )
+            }
           },
         div(
           cls := "attachments",

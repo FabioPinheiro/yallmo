@@ -52,6 +52,50 @@ final case class FunctionGenericOutput(
     workspace: WorkspaceContext
 ) extends FunctionCallOutput
 
+/** One-based position in the original file, with UTF-16 columns and an initial BOM excluded. */
+final case class AppliedEdit(startLine: Int, startColumn: Int) derives JsonCodec
+
+/** Successful edit locations in argument order. Replacement text remains in the original call. */
+final case class FileEdited(
+    callId: FunctionCallId,
+    path: String,
+    edits: Vector[AppliedEdit],
+    workspace: WorkspaceContext
+) extends FunctionCallOutput {
+  def name: FunctionKey = FilesystemWriteToolDefinition.Edit
+  def output: String = FileEdited.summary(edits.size)
+
+  override def validate: Either[String, FileEdited] =
+    for {
+      _ <- FunctionContract.validatePath(path)
+      _ <- Either.cond(FileEdited.validEdits(edits), (), "Invalid edit locations")
+    } yield this
+}
+
+object FileEdited {
+  def summary(count: Int): String = if count == 1 then "Applied 1 edit." else s"Applied $count edits."
+
+  private[yallmo] def validEdits(edits: Vector[AppliedEdit]): Boolean =
+    edits.nonEmpty && edits.size <= FilesystemWriteToolDefinition.MaxEdits &&
+      edits.forall(edit => edit.startLine > 0 && edit.startColumn > 0)
+
+  private case class Fields(
+      callId: FunctionCallId,
+      name: FunctionKey,
+      path: String,
+      edits: Vector[AppliedEdit],
+      workspace: WorkspaceContext
+  ) derives JsonCodec
+
+  given JsonCodec[FileEdited] = summon[JsonCodec[Fields]].transformOrFail(
+    fields =>
+      if fields.name == FilesystemWriteToolDefinition.Edit then
+        FileEdited(fields.callId, fields.path, fields.edits, fields.workspace).validate
+      else Left("FileEdited requires name=edit"),
+    output => Fields(output.callId, output.name, output.path, output.edits, output.workspace)
+  )
+}
+
 /** Successful full skill/section reads carried by this conversation message. Search excerpts and failures are not
   * loaded skills. The model-facing text is derived from these contents, never persisted a second time.
   */
@@ -255,7 +299,7 @@ object FunctionCallOutput {
   }
 
   // Blood/skill fields distinguish typed results from older generic results with the same key.
-  // Once a typed result is identified, malformed data never falls back to generic output.
+  // Unlike Blood/skill results, an edit can fall back to the legacy generic format if typed parsing fails.
   given JsonCodec[FunctionCallOutput] = summon[JsonCodec[Json]].transformOrFail(
     json =>
       json.as[Discriminator].flatMap { discriminator =>
@@ -263,10 +307,13 @@ object FunctionCallOutput {
         else if discriminator.name == FunctionKey.bloodcode && hasField(json, "artifact") then json.as[BloodCodeOutput]
         else if discriminator.name == SkillsToolDefinition.ReadSkill && hasField(json, "skills") then
           json.as[SkillLoaded]
+        else if discriminator.name == FilesystemWriteToolDefinition.Edit then
+          json.as[FileEdited].orElse(json.as[FunctionGenericOutput])
         else json.as[FunctionGenericOutput]
       },
     output =>
       (output match {
+        case value: FileEdited            => value.toJsonAST
         case value: SkillLoaded           => value.toJsonAST
         case value: ScalaModeOutput       => value.toJsonAST
         case value: BloodCodeOutput       => value.toJsonAST

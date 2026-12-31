@@ -259,6 +259,9 @@ final class ApplicationToolsSuite extends FunSuite {
         } yield (results, calls)
       }
       assertEquals(results(0).text, "workspace content")
+      assertEquals(results(1).text, "Wrote 5 bytes.")
+      assertEquals(results(2), ExternalFunctionResult.FileEdited("src/example.txt", Vector(AppliedEdit(1, 1))))
+      assertEquals(results(2).text, "Applied 1 edit.")
       assertEquals(results(3).text, "second")
       assertEquals(calls, Vector(s"bash:$workspace", s"git.status:$workspace"))
     }

@@ -188,7 +188,7 @@ object ApplicationTools {
     tool match {
       case bound: WorkspaceFunction.Bound[?] if filesystem.nonEmpty || filesystemWrite.nonEmpty =>
         bound.original match {
-          case stock: WorkspaceFileTool[?] =>
+          case stock: WorkspaceFileTool[?, ?] =>
             WorkspaceFunction.localOnly(bindFilesystem(stock, LocalWorkspaceFiles.rooted(filesystem, filesystemWrite)))
           case _ => tool
         }
@@ -212,6 +212,6 @@ object ApplicationTools {
     case other => other
   }
 
-  private def bindFilesystem(tool: WorkspaceFileTool[?], files: WorkspaceFiles): AgentFunction[Any] =
+  private def bindFilesystem(tool: WorkspaceFileTool[?, ?], files: WorkspaceFiles): AgentFunction[Any] =
     AgentFunction.provideEnvironment(tool, ZEnvironment(files))
 }

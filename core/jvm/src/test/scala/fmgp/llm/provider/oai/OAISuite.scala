@@ -10,6 +10,7 @@ import fmgp.yallmo.model.llm.ProviderGenerateOptions
 import fmgp.yallmo.model.llm.*
 import munit.FunSuite
 import zio.Chunk
+import zio.json.*
 
 final class OAISuite extends FunSuite:
   test("raw Chat Completions mapping omits persisted workspace events") {
@@ -182,6 +183,24 @@ final class OAISuite extends FunSuite:
     assert(!body.obj.contains("tool_choice"))
     assertEquals(body("parallel_tool_calls").bool, true)
     assertEquals(body("tools")(0)("function")("parameters")("required")(0).str, "timezone")
+  }
+
+  test("Chat Completions replays FileEdited as only the summary alongside the original call") {
+    import FilesystemWriteToolDefinition.{Edit, EditArguments, Replacement}
+    val path = "src/fixture.txt"
+    val arguments =
+      FilesystemWriteToolDefinition.edit.encode(EditArguments(path, Vector(Replacement("old", "🚀" * 10000))))
+    val call = FunctionCall(FunctionCallId.unsafe("edit-cc"), Edit, arguments, workspace = WorkspaceContext.Here)
+    val output: MessagePayload =
+      MessagePayload.ToolOutput(FileEdited(call.id, path, Vector(AppliedEdit(1, 1)), call.workspace))
+    val reloaded = output.toJson.fromJson[MessagePayload].fold(fail(_), identity)
+    val request =
+      AgentTurnRequest("test", Chunk(MessagePayload.ToolCall(call), reloaded, MessagePayload.Instructions("Edit")))
+    val messages = OAIChatCompletionsMapper.turnRequestBody(request.model, request)("messages")
+    val original = messages(0)("tool_calls")(0)
+    assertEquals(original("id").str, "edit-cc")
+    assertEquals(original("function")("arguments").str, arguments)
+    assertEquals(messages(1), ujson.Obj("role" -> "tool", "tool_call_id" -> "edit-cc", "content" -> "Applied 1 edit."))
   }
 
   test("requests without functions omit tool definitions and disable parallel calls") {

@@ -3,6 +3,7 @@ package fmgp.yallmo.orchestration
 import fmgp.yallmo.tool.scalamode.ScalaExecutionEnvironment
 
 import fmgp.yallmo.tool.{
+  AppliedEdit,
   FunctionCall,
   FunctionCallId,
   FunctionKey,
@@ -139,6 +140,10 @@ object ExternalFunctionResult {
   final case class Generic(
       override val text: String
   ) extends ExternalFunctionResult
+
+  final case class FileEdited(path: String, edits: Vector[AppliedEdit]) extends ExternalFunctionResult {
+    override def text: String = fmgp.yallmo.tool.FileEdited.summary(edits.size)
+  }
 
   /** Successful skill reads retain their references until the runner attaches the recorded call ID. */
   final case class SkillsLoaded(skills: Map[SkillRef, SkillContent]) extends ExternalFunctionResult {

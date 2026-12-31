@@ -14,8 +14,8 @@ import zio.*
   *   The tool's argument type (e.g. `ReadArguments`). The contract decodes and validates the JSON before passing an
   *   instance of `A` to `run`.
   */
-abstract class WorkspaceFileTool[A] private[tool] (val contract: FunctionContract[A, String])
-    extends TypedAgentFunction[WorkspaceFiles, A, String]
+abstract class WorkspaceFileTool[A, B] private[tool] (val contract: FunctionContract[A, B])
+    extends TypedAgentFunction[WorkspaceFiles, A, B]
     with WorkspaceFunction[WorkspaceFiles] {
   final def inWorkspace(captured: CapturedWorkspace): AgentFunction[WorkspaceFiles] = captured.files match {
     case Some(files) => AgentFunction.provideEnvironment(this, ZEnvironment(files))
@@ -31,8 +31,8 @@ abstract class WorkspaceFileTool[A] private[tool] (val contract: FunctionContrac
   }
 
   protected final def withFile(path: String, mutate: Boolean = false)(
-      use: WorkspaceFiles.File => IO[FsError, String]
-  ): ZIO[WorkspaceFiles, YallmoError, String] =
+      use: WorkspaceFiles.File => IO[FsError, B]
+  ): ZIO[WorkspaceFiles, YallmoError, B] =
     ZIO.serviceWithZIO[WorkspaceFiles] { files =>
       val operation = ZIO.suspendSucceed(files.withFile(path)(use))
       (if mutate then WorkspaceFileTool.mutations.withPermit(operation) else operation)

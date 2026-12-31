@@ -1,7 +1,10 @@
 package fmgp.yallmo.orchestration
 
 import fmgp.yallmo.tool.{
+  AppliedEdit,
   BloodCodeOutput,
+  FileEdited,
+  FilesystemWriteToolDefinition,
   FunctionCall,
   FunctionCallId,
   FunctionGenericOutput,
@@ -344,6 +347,36 @@ final class OrchestrationEventsSuite extends FunSuite {
     } yield {
       assertEquals(delivered.change, single)
       assertEquals(header.artifact, Some(artifact))
+      assert(bootstrap.left.exists(_.contains("capacity")))
+      assert(control.change.isInstanceOf[EventUpdate.Pending])
+      assert(failure.left.exists(_.contains("overflow")))
+    })
+  }
+
+  test("FileEdited positions count toward both pending and subscriber byte budgets") {
+    val positions = Vector.tabulate(FilesystemWriteToolDefinition.MaxEdits)(i => AppliedEdit(Int.MaxValue - i, 1))
+    val output = FileEdited(FunctionCallId.unsafe("edit-1"), "file", positions, WorkspaceContext.Here)
+    val result = Message(root.data.copy(payload = MessagePayload.ToolOutput(output)))
+    val header = EventMessage.from(result)
+    run(for {
+      events <- OrchestrationEvents.make
+      subscriber <- events.subscribe
+      single <- events.begin(Seq(result))
+      _ <- events.pending(single)
+      delivered <- subscriber.take
+      _ <- events.complete(single, confirmed = false, Chunk.empty)
+      _ <- subscriber.take
+      batch <- events.begin(Seq.fill(512)(result))
+      bootstrap <- events.subscribe.either
+      _ <- events.pending(batch.copy(messages = Seq.fill(batch.messages.size)(header.copy(appliedEdits = None))))
+      control <- subscriber.take
+      _ <- events.pending(batch)
+      failure <- subscriber.check.either
+      _ <- events.complete(batch, confirmed = false, Chunk.empty)
+      _ <- subscriber.close
+    } yield {
+      assertEquals(delivered.change, single)
+      assertEquals(header.appliedEdits, Some(positions))
       assert(bootstrap.left.exists(_.contains("capacity")))
       assert(control.change.isInstanceOf[EventUpdate.Pending])
       assert(failure.left.exists(_.contains("overflow")))

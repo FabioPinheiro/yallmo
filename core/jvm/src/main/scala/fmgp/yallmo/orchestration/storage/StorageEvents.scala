@@ -2,6 +2,7 @@ package fmgp.yallmo.orchestration.storage
 
 import fmgp.yallmo.model.*
 import fmgp.yallmo.orchestration.*
+import java.time.Instant
 import zio.*
 
 /** All orchestration mutation paths share this decoration, including CAS and acknowledgement recovery. */
@@ -63,6 +64,22 @@ private[orchestration] final class StorageEvents(base: Storage, updates: Orchest
 
   override def getMessage(id: MessageId) = base.getMessage(id)
   override def listMessages = base.listMessages
+  override def pageMessages(before: Option[(Instant, MessageId)], limit: Int): IO[YallmoError, Chunk[Message]] =
+    base.pageMessages(before, limit)
+  override def pageChildren(
+      parent: MessageId,
+      before: Option[(Instant, MessageId)],
+      limit: Int
+  ): IO[YallmoError, Chunk[Message]] =
+    base.pageChildren(parent, before, limit)
+  override def childCounts(ids: Chunk[MessageId]): IO[YallmoError, Chunk[Int]] = base.childCounts(ids)
+  override def sessionHeads(
+      ids: Chunk[MessageId],
+      perHead: Int
+  ): IO[YallmoError, Chunk[Chunk[(SessionId, Option[String])]]] =
+    base.sessionHeads(ids, perHead)
+  override def pageSessionPointers(after: Option[SessionId], limit: Int): IO[YallmoError, Chunk[SessionPointer]] =
+    base.pageSessionPointers(after, limit)
   override def listBlobIds = base.listBlobIds
   override def listSessions = base.listSessions
   override def loadSession(id: SessionId) = base.loadSession(id)

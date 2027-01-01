@@ -50,7 +50,7 @@ coordinated replacement: omitted subscription scope now means inventory, subscri
 one another, and turn/rename replies return metadata instead of transcripts. Rebuild and deploy server and clients together.
 `OrchestratorWSClient.connect` initializes once before returning; `capabilities` reads that cached result without another request.
 
-Viewer methods: `initialize`, `sessions.list`, `sessions.state`, `sessions.get`, `messages.list`, `messages.ancestors`, `agents.list`, `tools.list`, `skills.list`, `skills.read`, `agents.skills`, `skills.availability`, `blobs.list`, `blobs.read`, `events.subscribe`, `events.subscriptions`, `events.unsubscribe`.
+Viewer methods: `initialize`, `sessions.list`, `sessions.page`, `sessions.state`, `sessions.get`, `messages.list`, `messages.page`, `messages.ancestors`, `agents.list`, `tools.list`, `skills.list`, `skills.read`, `agents.skills`, `skills.availability`, `blobs.list`, `blobs.read`, `events.subscribe`, `events.subscriptions`, `events.unsubscribe`.
 Operator additionally advertises `turn.submit`, `turn.generate`, the read-only `turn.recover`, `sessions.rename`, `sessions.moveHead`, `sessions.create`, `branches.submit`, `agents.invoke`, the ephemeral `speech.synthesize`, `blobs.upload` and the read-only `diagnostics.request`, plus `providers.list`, `providers.login.start`, `providers.login.complete` and
 `providers.login.cancel`. The implemented notification is `events.update` (only after subscribing).
 The server requires a configured backend; standalone startup requires `--config`. There is no viewer-only server mode.
@@ -198,11 +198,21 @@ include connection ID, subscription ID, nonce and the active count; registration
 bodies. Visible Chat normally owns one inventory and one selected-session feed; Graph owns one global feed instead.
 See [the event/update audit](../docs/EVENT_UPDATE_AUDIT.md) for measured producer amplification versus subscription leaks.
 
-`events.subscribe` accepts `{nonce, scope?}`. Omitted scope is metadata-only `{"kind":"inventory"}`.
+`events.subscribe` accepts `{nonce, scope?, activity?}`. Omitted scope is metadata-only `{"kind":"inventory"}`.
 `{"kind":"all"}` explicitly selects the graph/global inventory; `{"kind":"session","sessionId":"known-id"}`
-selects one session. Scope products are strict: unknown
-fields/kinds, invalid IDs, an ID on `all`/`inventory`, or a missing ID on `session` are InvalidParams. This is selection under the
-existing trusted-host read authorization, not a new security/ownership boundary.
+selects one session; `{"kind":"messages"}` selects live message headers only; `{"kind":"graph"}` selects live message
+headers and session updates. Scope products are strict: unknown fields/kinds, invalid IDs, an ID on
+`all`/`inventory`/`messages`/`graph`, or a missing ID on `session` are InvalidParams.
+This is selection under the existing trusted-host read authorization, not a new security/ownership boundary.
+
+The `messages` scope does not scan storage or activity for a baseline: `messages`, `sessions`, and `pending` are
+empty and there is no `next` page. It delivers confirmed public message headers (including detached messages),
+without session records or pending events, and forwards `uncertain` for reconciliation via `messages.page`.
+`activity: true` and use of this scope on `sessions.activity` are InvalidParams.
+
+The `graph` scope has the same empty, scan-free baseline and activity restrictions. It forwards `uncertain` and
+confirmed updates with both public message headers (including detached messages) and session records. Pointer and
+metadata updates are delivered even with no new messages; the stream does not backfill ancestry or deliver pending events.
 
 `events.subscriptions` accepts `{}` (or omitted params) and returns an array of
 `{subscriptionId, streamId, nonce, scope, startSequence}` descriptors, sorted by `subscriptionId`.
@@ -313,8 +323,8 @@ Never compare these two counters. Sequence gaps, overflow, uncertainty, or a new
 baseline, not replay.
 
 Per-master bounds: **128** subscriptions; retained pending observations **128 events / 2 MiB**. If pending retention
-capacity is exceeded, new history subscriptions fail Busy until untracked in-flight writes settle; metadata-only
-inventory subscriptions do not retain pending observations and may still register. Storage is never dropped or rejected
+capacity is exceeded, new history subscriptions fail Busy until untracked in-flight writes settle; `inventory` and
+`messages` do not retain pending observations and may still register. Storage is never dropped or rejected
 by this policy. Per-subscription buffers allow **128 events / 2 MiB**, conservatively counting all public message
 fields (including origin metadata, scoped ancestry, tool names and JSON escaping), with explicit overflow failure
 rather than sliding/dropping loss.
@@ -394,6 +404,25 @@ shares duplicate reads, serializes different IDs, and keeps header and complete 
 Graph search is metadata-only (ID, role, author, session title), not implicit full-text downloading. The Messages page
 uses a temporary paged All subscription; legacy `messages.list` is still an explicit unpaged header result.
 
+`messages.page {before?: {timestamp: Instant, id: MessageId}, limit?: 32, graph?: Boolean, parent?: MessageId, head?: MessageId}`
+returns `{messages: [MessageSnapshot], next?: {timestamp: Instant, id: MessageId}, graph?: [Detail]}`. It uses the
+same initialized viewer authorization as `messages.list` and returns persisted public headers (`content` omitted),
+including detached but not pending messages. `limit` must be 1–32. By default it browses all messages; `parent`
+restricts the page to direct children. Both use descending timestamp and then descending ID, and seek at most
+`limit + 1` candidates. When more remain, pass `next` as the exclusive `before` cursor with the same scope.
+An absent `next` in these modes indicates exhaustion at query time, not a fixed inventory snapshot.
+
+`head` instead walks stored parent IDs starting at the head, without an inventory scan. It cannot be combined with
+`parent` or `before` and never returns `next`; continue with the last header's `parentId` as the new `head`.
+An unloaded parent is not a root. A missing message on the requested ancestry is NotFound.
+
+`graph: true` adds details in message order: `{id, childCount, sessions: [{id, title?}], moreSessions, pairedWithParent}`.
+`childCount` counts persisted direct children; `sessions` contains up to eight current head pointers sorted by session ID,
+with `moreSessions` indicating overflow. `pairedWithParent` is true only for a tool result that matches its immediate
+parent tool call by ID, name and workspace. No bodies or additional private fields are returned. The encoded response,
+including graph details, cursor and JSON-RPC envelope, is capped at 256 KiB. If the first entry cannot fit, the
+request is Rejected rather than skipping it.
+
 ### Bounded terminal-result transport
 
 `turn.submit`, `turn.generate` and `branches.submit` preserve their domain results, including complete `AgentResult.text`.
@@ -435,6 +464,7 @@ watch, or persistence-format migration. Direct external-process writes are outsi
 | --- | --- | --- |
 | `initialize` | `{clientName: String, userId?: UserId}` | `{serverInstanceId: String, identity: Identity, methods: [String], notifications: [String], maxBlobChunkBytes: Int, configuredAgentIds?: [AgentId], defaultAgentId?: AgentId, speech: [SpeechSettings], defaultTTS?: {voiceId?: String, autoRead: Boolean}}` |
 | `sessions.list` | `{}` | `[SessionSummary]` |
+| `sessions.page` | `{after?: SessionId, limit?: Int}` | `{sessions: [{id, head?, title?, archived}], next?: SessionId}` |
 | `sessions.get` | `{sessionId: SessionId}` | `SessionSnapshot` (may defer large history) |
 | `sessions.state` | `{sessionId: SessionId}` | `SessionState` (metadata/head only) |
 | `sessions.rename` | `{sessionId, expectedRevision, title: String or null}` | `SessionState` |
@@ -442,6 +472,7 @@ watch, or persistence-format migration. Direct external-process writes are outsi
 | `sessions.create` | `{name: SessionId, head: MessageId}` | `SessionState` |
 | `messages.ancestors` | `{head, stopBefore?, maxMessages?, maxBytes?}` | `{messages, next?}` (bounded immutable page) |
 | `messages.list` | `{}` | `[MessageSnapshot]` (headers; legacy unpaged) |
+| `messages.page` | `{before?: {timestamp, id}, limit?: Int, graph?: Boolean, parent?: MessageId, head?: MessageId}` | `{messages, next?, graph?}` (bounded headers) |
 | `messages.read` | `{id: MessageId, offset?: Int}` | `{header: MessageSnapshot, offset, text, total, eof}` |
 | `events.read` | `{token: String, offset?: Int}` | `{offset, text, total, eof}` (complete JSON continuation) |
 | `sessions.activity` | `{scope?: SubscriptionScope}` | `{streamId, activity: {revision, running: [SessionId]}}` |
@@ -524,6 +555,14 @@ independent inventory subscription. Terminal replies, failures and background tu
 Explicit refresh/reconnect renews the appropriate read subscriptions. If publication lags a successful terminal reply,
 Chat first waits up to two seconds for the ordered live feed. Only a genuinely stalled/unpublished outcome triggers one
 fresh scoped baseline, not a whole-inventory read. Normal reply-before-event ordering does not reload history.
+
+`sessions.page` is an initialized, read-only seek over all persisted session pointers, including empty and archived
+sessions. It returns only the ID, current head if present, stored title if present, and archive flag; it reads no
+message history or full inventory. IDs are ascending, strictly after `after` (the cursor need not identify a stored
+session). `limit` defaults to 32 and must be 1–32; unknown parameters are invalid. The UTF-8 encoded JSON-RPC
+response, including its envelope and cursor, is capped at 256 KiB. When more pointers remain, `next` is the last
+returned ID; pass it as `after` to continue. An exhausted page has no `next`. If the first pointer cannot fit, the
+request returns Rejected instead of skipping it. Pages reflect current pointers, not a frozen inventory snapshot.
 
 Snapshots expose public text/attachment references, not opaque `ProviderContinuation`. They never fabricate stored
 messages or change persisted history. Listing order remains sessions/agents/blobs by ID, all messages by timestamp

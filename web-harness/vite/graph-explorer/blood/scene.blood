@@ -1,0 +1,101 @@
+namespace explorer
+
+priv const CAPACITY: u64 = 25000
+priv const ROOT: i32 = -1
+
+@repr(C)
+priv struct Section { parent: i32, messages: i32, tip: i32, recency: i64, label_group: i32 }
+
+@repr(C)
+priv struct SemanticExchange {
+    raw_count: u32
+    kind: i32
+    turn: i32
+    raw_ids: [i32; 8]
+    pair_starts: u32
+}
+
+@repr(C)
+priv struct Scene {
+    width: f32
+    height: f32
+    camera_x: f64
+    camera_y: f64
+    zoom: f32
+    mode: u32
+    zoom_target: i32
+    zoom_pair_target: i32
+    zoom_turn: i32
+    initial_turn: bool
+    reduced: u32
+    dirty: u32
+    focus: i32
+    message: i32
+    jump_reveal: bool
+    anchor: i32
+    reflow: u32
+    animating: u32
+    expanded: u32
+    count: u32
+    handle_limit: u64
+    latest: i32
+    latest_turn: i32
+    max_level: u64
+    sections: [Section; 25000]
+    levels: [u32; 25000]
+    forks: [u32; 25000]
+    turn_tails: [u32; 25000]
+    // Stable raw member choices and their resolved value by current turn leader.
+    // Zero follows zoom, +1 opens, -1 folds.
+    turn_member_overrides: [i32; 25000]
+    turn_overrides: [i32; 25000]
+    lanes: [u64; 25000]
+    overrides: [i32; 25000]
+    shown: [u32; 25000]
+    xs: [f32; 25000]
+    ys: [f32; 25000]
+    heights: [f32; 25000]
+    target_y: [f32; 25000]
+    target_h: [f32; 25000]
+    handles: [u32; 25000]
+    // Large reusable workspaces belong in the heap-allocated scene, not the Wasm stack.
+    parents: [i32; 25000]
+    staged: [i32; 25000]
+    staged_child_counts: [u32; 25000]
+    seen: [u32; 25000]
+    children: [i32; 25000]
+    siblings: [i32; 25000]
+    queue: [u32; 25000]
+    row_heights: [f32; 25000]
+    tops: [f32; 25000]
+    sortable: [u32; 25000]
+    offsets: [u32; 25000]
+    spatial_handles: [u32; 25000]
+    spatial_base: u64
+    spatial_count: u64
+    spatial_motion: bool
+    spatial_bounds: [Bounds; 8192]
+    spatial_targets: [Bounds; 8192]
+    visible: [u32; 25000]
+    semantic: u32
+    // Indexed by terminal handle; rows here are always raw ancestry order.
+    semantic_exchanges: [SemanticExchange; 25000]
+    // Indexed by raw call ID; zero follows zoom, +1 opens, -1 folds.
+    semantic_pair_overrides: [i32; 25000]
+    raw_owners: [i32; 25000]
+    load_request: i32
+    motion: f32
+    motion_distance: f32
+}
+
+priv fn abs(v: f32) -> f32 { if v < 0.0 { -v } else { v } }
+priv fn min(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+priv fn max(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+priv fn clamp(v: f32, lo: f32, hi: f32) -> f32 { if v < lo { lo } else if v > hi { hi } else { v } }
+
+priv fn loaded(s: Scene, i: u64) -> bool { s.sections[i].messages > 0 }
+
+priv fn screen_x(s: Scene, x: f32) -> f32 { (x.to_f64() * s.zoom.to_f64() + s.camera_x).to_f32() }
+priv fn screen_y(s: Scene, y: f32) -> f32 { (y.to_f64() * s.zoom.to_f64() + s.camera_y).to_f32() }
+priv fn world_x(s: Scene, x: f32) -> f32 { ((x.to_f64() - s.camera_x) / s.zoom.to_f64()).to_f32() }
+priv fn world_y(s: Scene, y: f32) -> f32 { ((y.to_f64() - s.camera_y) / s.zoom.to_f64()).to_f32() }

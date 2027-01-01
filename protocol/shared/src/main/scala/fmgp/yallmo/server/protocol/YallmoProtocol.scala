@@ -252,6 +252,12 @@ object YallmoProtocol {
     final case class All() extends SubscriptionScope {
       def domain: EventScope = EventScope.All
     }
+    final case class Messages() extends SubscriptionScope {
+      def domain: EventScope = EventScope.Messages
+    }
+    final case class Graph() extends SubscriptionScope {
+      def domain: EventScope = EventScope.Graph
+    }
     final case class Sessions() extends SubscriptionScope {
       def domain: EventScope = EventScope.Sessions
     }
@@ -265,12 +271,16 @@ object YallmoProtocol {
     given JsonCodec[SubscriptionScope] = summon[JsonCodec[Wire]].transformOrFail(
       {
         case Wire("all", None)         => Right(All())
+        case Wire("messages", None)    => Right(Messages())
+        case Wire("graph", None)       => Right(Graph())
         case Wire("inventory", None)   => Right(Sessions())
         case Wire("session", Some(id)) => Right(Session(id))
-        case _                         => Left("Expected all, inventory or session subscription scope")
+        case _                         => Left("Expected all, messages, graph, inventory or session subscription scope")
       },
       {
         case All()       => Wire("all")
+        case Messages()  => Wire("messages")
+        case Graph()     => Wire("graph")
         case Sessions()  => Wire("inventory")
         case Session(id) => Wire("session", Some(id))
       }
@@ -650,6 +660,19 @@ object YallmoProtocol {
     type Result = Chunk[SessionSummary]
   }
 
+  /** Bounded page of current session pointers in ascending ID order, including empty and archived sessions. */
+  object SessionsPage {
+    val method = "sessions.page"
+    val MaxSessions = 32
+    val MaxBytes = 256 * 1024
+
+    @jsonNoExtraFields
+    final case class Params(after: Option[SessionId] = None, limit: Int = MaxSessions) derives JsonCodec
+    final case class Pointer(id: SessionId, head: Option[MessageId], title: Option[String], archived: Boolean)
+        derives JsonCodec
+    final case class Result(sessions: Chunk[Pointer], next: Option[SessionId]) derives JsonCodec
+  }
+
   /** Read one session's metadata/head without loading history onto the wire. */
   object SessionsState {
     val method = "sessions.state"
@@ -744,6 +767,41 @@ object YallmoProtocol {
         maxBytes: Int = MaxBytes
     ) derives JsonCodec
     final case class Result(messages: Chunk[MessageSnapshot], next: Option[MessageId]) derives JsonCodec
+  }
+
+  /** Authenticated, read-only page of persisted public headers (content = None), including detached messages. */
+  object MessagesPage {
+    val method = "messages.page"
+    val MaxMessages = 32
+    val TargetMaxBytes = 256 * 1024
+
+    /** Exclusive seek key: continue with messages strictly older in the timestamp/ID order. */
+    final case class Cursor(timestamp: Instant, id: MessageId) derives JsonCodec
+
+    @jsonNoExtraFields
+    final case class Params(
+        before: Option[Cursor] = None,
+        limit: Int = MaxMessages,
+        graph: Boolean = false,
+        parent: Option[MessageId] = None,
+        head: Option[MessageId] = None
+    ) derives JsonCodec
+
+    final case class Pointer(id: SessionId, title: Option[String]) derives JsonCodec
+    final case class Detail(
+        id: MessageId,
+        childCount: Int,
+        sessions: Chunk[Pointer],
+        moreSessions: Boolean,
+        pairedWithParent: Boolean
+    ) derives JsonCodec
+
+    /** Graph details, when requested, are parallel to messages. Ancestry pages never have a next cursor. */
+    final case class Result(
+        messages: Chunk[MessageSnapshot],
+        next: Option[Cursor],
+        graph: Option[Chunk[Detail]] = None
+    ) derives JsonCodec
   }
 
   object MessagesList {

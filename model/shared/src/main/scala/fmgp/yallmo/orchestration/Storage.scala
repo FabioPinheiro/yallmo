@@ -1,7 +1,9 @@
 package fmgp.yallmo.orchestration
 
 import fmgp.yallmo.model.{AgentId, Blob, BlobId, Message, MessageId, YallmoError}
-import zio.{Chunk, IO}
+import java.time.Instant
+import scala.annotation.unused
+import zio.{Chunk, IO, ZIO}
 
 /** Lightweight session inventory, including optional descriptions and audit dates without loading history. */
 final case class SessionSummary(
@@ -12,6 +14,8 @@ final case class SessionSummary(
     info: Option[SessionInfo] = None
 )
 
+final case class SessionPointer(id: SessionId, head: Option[MessageId], title: Option[String], archived: Boolean)
+
 /** Storage for immutable messages, conversation sessions and binary blobs.
   *
   * Storage records session membership as agent IDs only; it neither resolves nor executes agents. Application code must
@@ -21,6 +25,50 @@ private[orchestration] trait Storage extends BlobOps {
   def getMessage(id: MessageId): IO[YallmoError, Option[Message]]
 
   def listMessages: IO[YallmoError, Chunk[Message]]
+
+  /** Up to `limit` persisted messages, including detached messages, newest first by timestamp and then ID (both
+    * descending). `before` is an exclusive timestamp/ID boundary, whether or not that key exists.
+    */
+  def pageMessages(@unused before: Option[(Instant, MessageId)], @unused limit: Int): IO[YallmoError, Chunk[Message]] =
+    ZIO.fail(
+      YallmoError.StorageFailure("Message paging is not supported", new UnsupportedOperationException("pageMessages"))
+    )
+
+  /** Persisted direct children, including detached messages, with the same ordering and cursor as [[pageMessages]]. */
+  def pageChildren(
+      @unused parent: MessageId,
+      @unused before: Option[(Instant, MessageId)],
+      @unused limit: Int
+  ): IO[YallmoError, Chunk[Message]] =
+    ZIO.fail(
+      YallmoError.StorageFailure("Child paging is not supported", new UnsupportedOperationException("pageChildren"))
+    )
+
+  /** Counts persisted direct children for each ID in input order. Missing IDs have zero children. */
+  def childCounts(@unused ids: Chunk[MessageId]): IO[YallmoError, Chunk[Int]] =
+    ZIO.fail(
+      YallmoError.StorageFailure("Child counts are not supported", new UnsupportedOperationException("childCounts"))
+    )
+
+  /** Up to `perHead` session IDs and titles per message ID in input order. Each group is sorted by session ID. */
+  def sessionHeads(
+      @unused ids: Chunk[MessageId],
+      @unused perHead: Int
+  ): IO[YallmoError, Chunk[Chunk[(SessionId, Option[String])]]] =
+    ZIO.fail(
+      YallmoError.StorageFailure("Session heads are not supported", new UnsupportedOperationException("sessionHeads"))
+    )
+
+  /** Up to `limit` pointers, including empty and archived sessions, ascending by session ID. `after` is an exclusive
+    * boundary, even if the ID does not exist.
+    */
+  def pageSessionPointers(@unused after: Option[SessionId], @unused limit: Int): IO[YallmoError, Chunk[SessionPointer]] =
+    ZIO.fail(
+      YallmoError.StorageFailure(
+        "Session pointer paging is not supported",
+        new UnsupportedOperationException("pageSessionPointers")
+      )
+    )
 
   /** Stores an immutable, content-addressed message without creating or advancing a session. Identical writes are
     * idempotent; the content address and any parent reference must be valid. The first stored outer envelope wins:

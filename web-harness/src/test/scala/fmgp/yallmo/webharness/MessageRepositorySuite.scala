@@ -76,6 +76,37 @@ final class MessageRepositorySuite extends FunSuite {
     })
   }
 
+  test("rememberPage rejects retired versions and routes without admitting headers") {
+    val firstHeader = first.copy(content = None)
+    val secondHeader = second.copy(content = None)
+    var active = true
+    run(for {
+      rpc <- fixture()
+      repository <- MessageRepository.make(rpc)
+      _ <- repository.rememberPage(0L, Chunk(firstHeader), () => true)
+      _ <- rpc.context.set(1L)
+      stale <- repository.rememberPage(0L, Chunk(firstHeader, secondHeader), () => true).either
+      baseline <- repository.revision
+      admission = repository.rememberPage(1L, Chunk(firstHeader, secondHeader), () => active)
+      _ <- ZIO.succeed { active = false }
+      inactive <- admission.either
+      rejectedIds <- repository.knownIds
+      afterRejected <- repository.revision
+      _ <- repository.rememberPage(1L, Chunk(secondHeader), () => true)
+      acceptedIds <- repository.knownIds
+      header <- repository.getHeader(second.id)
+      body <- repository.cached(second.id)
+    } yield {
+      assertEquals(stale, Left(Error.Invalidated))
+      assertEquals(inactive, Left(Error.Invalidated))
+      assertEquals(rejectedIds, Chunk.empty)
+      assertEquals(afterRejected, baseline)
+      assertEquals(acceptedIds, Chunk(second.id))
+      assertEquals(header, Some(secondHeader))
+      assertEquals(body, None)
+    })
+  }
+
   test("a header and a full body in the same batch cache the complete value regardless of arrival order") {
     run(for {
       rpc <- fixture()

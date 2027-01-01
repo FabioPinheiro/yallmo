@@ -690,6 +690,157 @@ final class OrchestratorWSClientSuite extends FunSuite {
     }
   }
 
+  test("messagePage accepts descending headers but never passively observes them") {
+    val h = new Harness()
+    val ids = List(MessageId.sha256("page-a"), MessageId.sha256("page-b")).sortBy(MessageId.value)
+    val tied = MessageSnapshot(ids.head, AgentId("author"), None, Instant.EPOCH, "user", None, Chunk.empty)
+    val older = tied.copy(id = ids.last, timestamp = Instant.EPOCH.minusNanos(1))
+    val before = MessagesPage.Cursor(tied.timestamp, ids.last)
+    val params = MessagesPage.Params(Some(before), limit = 2)
+    val page = MessagesPage.Result(Chunk(tied, older), Some(MessagesPage.Cursor(older.timestamp, older.id)))
+    val observed = mutable.ArrayBuffer.empty[MessageSnapshot]
+    for {
+      _ <- h.initialize()
+      remove = h.client.observeMessages((_, messages) => observed ++= messages)
+      reading = h.client.messagePage(params, () => false)
+      request <- h.awaitRequest(MessagesPage.method)
+      _ = assertEquals(decode[MessagesPage.Params](request.params.toJson), params)
+      _ = h.reply(request, page)
+      result <- reading
+    } yield {
+      assertEquals(result, page)
+      assert(observed.isEmpty)
+      remove()
+      h.client.close()
+    }
+  }
+
+  test("messagePage rejects invalid content, bounds, order, duplicates and cursors") {
+    val h = new Harness()
+    val ids = List(MessageId.sha256("page-a"), MessageId.sha256("page-b")).sortBy(MessageId.value)
+    val first = MessageSnapshot(ids.last, AgentId("author"), None, Instant.EPOCH, "user", None, Chunk.empty)
+    val second = first.copy(id = ids.head)
+    val older = second.copy(id = MessageId.sha256("page-older"), timestamp = Instant.EPOCH.minusNanos(1))
+    val params = MessagesPage.Params(Some(MessagesPage.Cursor(first.timestamp.plusNanos(1), first.id)), limit = 2)
+    val cursor = MessagesPage.Cursor(first.timestamp, first.id)
+    val invalid = List(
+      MessagesPage.Result(Chunk(first.copy(content = Some(""))), None),
+      MessagesPage.Result(Chunk(first, second, older), None),
+      MessagesPage.Result(Chunk(older, first), None),
+      MessagesPage.Result(Chunk(second, first), None),
+      MessagesPage.Result(Chunk(first, older.copy(id = first.id)), None),
+      MessagesPage.Result(Chunk(first.copy(timestamp = params.before.get.timestamp)), None),
+      MessagesPage.Result(Chunk(first, second), Some(cursor)),
+      MessagesPage.Result(Chunk.empty, Some(cursor))
+    )
+    for {
+      _ <- h.initialize()
+      _ <- invalid.zipWithIndex.foldLeft(Future.successful(())) { case (done, (page, index)) =>
+        done.flatMap { _ =>
+          val reading = h.client.messagePage(params, () => false)
+          h.awaitRequest(MessagesPage.method, index).flatMap { request =>
+            h.reply(request, page)
+            reading.failed.map(error => assertEquals(error.getMessage, "Invalid message page"))
+          }
+        }
+      }
+    } yield h.client.close()
+  }
+
+  test("messagePage validates graph details, head ancestry, and direct-child cursors") {
+    val h = new Harness()
+    val parentId = MessageId.sha256("graph-parent")
+    val headId = MessageId.sha256("graph-head")
+    val olderId = MessageId.sha256("graph-older")
+    val parent =
+      MessageSnapshot(parentId, AgentId("author"), None, Instant.EPOCH.plusSeconds(1), "user", None, Chunk.empty)
+    val head = parent.copy(id = headId, parentId = Some(parentId), timestamp = Instant.EPOCH)
+    val older = head.copy(id = olderId, timestamp = Instant.EPOCH.minusSeconds(1))
+    val pointer = MessagesPage.Pointer(SessionId.unsafe("review"), Some("Review"))
+    val parentDetail = MessagesPage.Detail(parentId, 2, Chunk.empty, false, false)
+    val headDetail = MessagesPage.Detail(headId, 0, Chunk(pointer), false, false)
+    val olderDetail = headDetail.copy(id = olderId, sessions = Chunk.empty)
+    val headParams = MessagesPage.Params(graph = true, head = Some(headId))
+    val headPage = MessagesPage.Result(Chunk(head, parent), None, Some(Chunk(headDetail, parentDetail)))
+    val headCursor = MessagesPage.Cursor(head.timestamp, headId)
+    val olderCursor = MessagesPage.Cursor(older.timestamp, olderId)
+    val childParams = MessagesPage.Params(before = Some(headCursor), graph = true, parent = Some(parentId))
+    val childPage = MessagesPage.Result(Chunk(older), Some(olderCursor), Some(Chunk(olderDetail)))
+    val invalid = List(
+      headParams -> headPage.copy(graph = None),
+      headParams -> headPage.copy(graph = Some(Chunk(headDetail))),
+      headParams -> headPage.copy(graph = Some(Chunk(parentDetail, headDetail))),
+      headParams -> headPage.copy(graph = Some(Chunk(headDetail.copy(childCount = -1), parentDetail))),
+      headParams -> headPage.copy(graph = Some(Chunk(headDetail.copy(sessions = Chunk(pointer, pointer)), parentDetail))),
+      headParams -> headPage.copy(graph = Some(Chunk(headDetail.copy(moreSessions = true), parentDetail))),
+      headParams -> headPage.copy(messages = Chunk(parent, head), graph = Some(Chunk(parentDetail, headDetail))),
+      headParams -> headPage.copy(messages = Chunk(head.copy(parentId = None), parent)),
+      headParams -> headPage.copy(messages = Chunk(head, parent.copy(parentId = Some(headId)))),
+      headParams -> headPage.copy(next = Some(headCursor)),
+      childParams -> childPage.copy(messages = Chunk(older.copy(parentId = Some(headId)))),
+      childParams -> childPage.copy(messages = Chunk(head), graph = Some(Chunk(headDetail))),
+      childParams -> childPage.copy(next = Some(headCursor))
+    )
+    val valid = List(
+      headParams -> headPage,
+      childParams -> childPage,
+      headParams -> headPage.copy(messages = Chunk(head), graph = Some(Chunk(headDetail)))
+    )
+    for {
+      _ <- h.initialize()
+      _ <- (valid ++ invalid).zipWithIndex.foldLeft(Future.successful(())) { case (done, ((params, page), index)) =>
+        done.flatMap { _ =>
+          val reading = h.client.messagePage(params, () => false)
+          h.awaitRequest(MessagesPage.method, index).flatMap { request =>
+            assertEquals(decode[MessagesPage.Params](request.params.toJson), params)
+            h.reply(request, page)
+            if index < valid.size then reading.map(assertEquals(_, page))
+            else reading.failed.map(error => assertEquals(error.getMessage, "Invalid message page"))
+          }
+        }
+      }
+    } yield h.client.close()
+  }
+
+  test("messagePage guards send and completion against route cancellation and connection retirement") {
+    val callbacks = mutable.Queue.empty[Runnable]
+    val queued = new ExecutionContext {
+      def execute(value: Runnable): Unit = callbacks.enqueue(value)
+      def reportFailure(error: Throwable): Unit = throw error
+    }
+    def drain(): Unit = while callbacks.nonEmpty do callbacks.dequeue().run()
+    val h = new Harness()(using queued)
+    h.initialize()
+    drain()
+    var cancelled = true
+    def read() = h.client.messagePage(MessagesPage.Params(), () => cancelled)
+    val page = MessagesPage.Result(Chunk.empty, None)
+
+    assert(read().value.get.isFailure)
+    cancelled = false
+    val queuedBeforeSend = read()
+    cancelled = true
+    drain()
+    assert(queuedBeforeSend.value.get.isFailure)
+    assertEquals(h.sent.count(_.method == MessagesPage.method), 0)
+
+    cancelled = false
+    val cancelledAfterReply = read()
+    drain()
+    h.reply(h.sent.last, page)
+    cancelled = true
+    drain()
+    assert(cancelledAfterReply.value.get.isFailure)
+
+    cancelled = false
+    val retiredAfterReply = read()
+    drain()
+    h.reply(h.sent.last, page)
+    h.client.close()
+    drain()
+    assert(retiredAfterReply.value.get.isFailure)
+  }
+
   test("queued terminal callbacks cannot publish old headers into a replacement connection generation") {
     val callbacks = mutable.Queue.empty[Runnable]
     val queued = new ExecutionContext {

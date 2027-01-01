@@ -1,0 +1,173 @@
+namespace explorer
+
+// Eight rank/lane-ordered sections per leaf. CAPACITY must fit in the tree.
+priv const LEAF_SECTIONS: u64 = 8
+priv const EMPTY_BOUNDS: Bounds = Bounds { left: 1.0, right: 0.0, top: 0.0, bottom: 0.0 }
+
+@repr(C)
+@derive(Copy)
+priv struct Bounds { left: f32, right: f32, top: f32, bottom: f32 }
+
+priv fn section_bounds(s: Scene, i: u64, target: bool) -> Bounds {
+    let x = if target { lane_x(s.lanes[i]) } else { section_x(s, i) }
+    let y = if target { s.target_y[i] } else { section_y(s, i) }
+    let h = if target { s.target_h[i] } else { section_height(s, i) }
+    let left = x - CARD * 0.5 - 2.0
+    let right = x + CARD * 0.5 + 2.0
+    let top = y
+    let p = display_parent(s, i)
+    if p >= 0 {
+        let parent = p.to_u64()
+        if loaded(s, parent) {
+            // Include the full horizontal elbow, even with both cards offscreen.
+            let px = if target { lane_x(s.lanes[parent]) } else { section_x(s, parent) }
+            let end = if target { s.target_y[parent] + s.target_h[parent] }
+                else { section_y(s, parent) + section_height(s, parent) }
+            left = min(left, px - 6.0)
+            right = max(right, px + 6.0)
+            top = min(top, end)
+        } else { top = top - 23.0 }
+    }
+    Bounds { left, right, top, bottom: y + h + 6.0 }
+}
+
+priv fn union(a: Bounds, b: Bounds) -> Bounds {
+    if a.left > a.right { return b }
+    if b.left > b.right { return a }
+    Bounds { left: min(a.left, b.left), right: max(a.right, b.right),
+        top: min(a.top, b.top), bottom: max(a.bottom, b.bottom) }
+}
+
+priv fn prefix_offsets(mut s: Scene, keys: u64) {
+    let start: u32 = 0
+    for k in 0..keys {
+        let n = s.offsets[k]
+        s.offsets[k] = start
+        start = start + n
+    }
+}
+
+priv fn lane_key(lane: u64, count: u64) -> u64 {
+    if lane % 2 == 0 { count / 2 + lane / 2 } else { count / 2 - (lane + 1) / 2 }
+}
+
+priv fn rebuild_spatial_index(mut s: Scene) {
+    let total = s.count.to_u64()
+    let count: u64 = 0
+    // Index only displayed cards. Keep the real lane range for the sort.
+    // Stable counting sort: first by signed lane, then by rank. Adjacent
+    // leaves cover nearby rows or run left-to-right within a wide row.
+    for i in 0..total { s.offsets[i] = 0 }
+    for slot in 0..total {
+        let h = s.handles[slot]
+        if hidden_member(s, h.to_u64()) { continue }
+        s.spatial_handles[count] = h
+        count = count + 1
+        let k = lane_key(s.lanes[h.to_u64()], total)
+        s.offsets[k] = s.offsets[k] + 1
+    }
+    prefix_offsets(mut s, total)
+    for slot in 0..count {
+        let h = s.spatial_handles[slot]
+        let k = lane_key(s.lanes[h.to_u64()], total)
+        s.sortable[s.offsets[k].to_u64()] = h
+        s.offsets[k] = s.offsets[k] + 1
+    }
+    for k in 0..(s.max_level + 1) { s.offsets[k] = 0 }
+    for slot in 0..count {
+        let k = s.levels[s.sortable[slot].to_u64()].to_u64()
+        s.offsets[k] = s.offsets[k] + 1
+    }
+    prefix_offsets(mut s, s.max_level + 1)
+    for slot in 0..count {
+        let h = s.sortable[slot]
+        let k = s.levels[h.to_u64()].to_u64()
+        s.spatial_handles[s.offsets[k].to_u64()] = h
+        s.offsets[k] = s.offsets[k] + 1
+    }
+
+    let base: u64 = 1
+    while base * LEAF_SECTIONS < count { base = base * 2 }
+    s.spatial_base = base
+    s.spatial_count = count
+    s.spatial_motion = s.semantic == LIVE && s.animating != 0
+    for leaf in 0..base {
+        let bounds = EMPTY_BOUNDS
+        let targets = EMPTY_BOUNDS
+        for offset in 0..LEAF_SECTIONS {
+            let slot = leaf * LEAF_SECTIONS + offset
+            if slot >= count { break }
+            let i = s.spatial_handles[slot].to_u64()
+            bounds = union(bounds, section_bounds(s, i, false))
+            if s.spatial_motion { targets = union(targets, section_bounds(s, i, true)) }
+        }
+        s.spatial_bounds[base + leaf] = bounds
+        if s.spatial_motion { s.spatial_targets[base + leaf] = targets }
+    }
+    for step in 1..base {
+        let node = base - step
+        s.spatial_bounds[node] = union(s.spatial_bounds[node * 2], s.spatial_bounds[node * 2 + 1])
+        if s.spatial_motion {
+            s.spatial_targets[node] = union(s.spatial_targets[node * 2], s.spatial_targets[node * 2 + 1])
+        }
+    }
+}
+
+priv fn motion_bounds(s: Scene, node: u64) -> Bounds {
+    let from = s.spatial_bounds[node]
+    if !s.spatial_motion { return from }
+    let target = s.spatial_targets[node]
+    let t = s.motion
+    // Interpolating both endpoints' union bounds encloses each moving card
+    // and connector while avoiding a scan of all cards swept past the viewport.
+    Bounds { left: interpolate(from.left, target.left, t), right: interpolate(from.right, target.right, t),
+        top: interpolate(from.top, target.top, t), bottom: interpolate(from.bottom, target.bottom, t) }
+}
+
+priv fn collect_visible(mut s: Scene, node: u64, start: u64) -> u64 {
+    let bounds = motion_bounds(s, node)
+    // A few CSS pixels of latitude cover independent rounding in individual
+    // instance positions/sizes. Actual clipping still happens in the painter.
+    if bounds.left > bounds.right || screen_x(s, bounds.right) < -8.0 || screen_x(s, bounds.left) > s.width + 8.0 ||
+        screen_y(s, bounds.bottom) < -8.0 || screen_y(s, bounds.top) > s.height + 8.0 { return start }
+    if node < s.spatial_base {
+        let end = collect_visible(mut s, node * 2, start)
+        return collect_visible(mut s, node * 2 + 1, end)
+    }
+    let end = start
+    for offset in 0..LEAF_SECTIONS {
+        let slot = (node - s.spatial_base) * LEAF_SECTIONS + offset
+        if slot >= s.spatial_count { break }
+        s.visible[end] = s.spatial_handles[slot]
+        end = end + 1
+    }
+    end
+}
+
+priv fn sift_visible(mut s: Scene, first: u64, end: u64) {
+    let root = first
+    while root * 2 + 1 < end {
+        let child = root * 2 + 1
+        if child + 1 < end && s.visible[child] < s.visible[child + 1] { child = child + 1 }
+        if s.visible[root] >= s.visible[child] { break }
+        let swap = s.visible[root]
+        s.visible[root] = s.visible[child]
+        s.visible[child] = swap
+        root = child
+    }
+}
+
+priv fn visible_handles(mut s: Scene) -> u64 {
+    let count = collect_visible(mut s, 1, 0)
+    // Keep historical paint order (connectors then cards, ascending handle
+    // within each pass) without scanning all handles after the spatial query.
+    for step in 0..(count / 2) { sift_visible(mut s, count / 2 - 1 - step, count) }
+    for step in 1..count {
+        let end = count - step
+        let swap = s.visible[end]
+        s.visible[end] = s.visible[0]
+        s.visible[0] = swap
+        sift_visible(mut s, 0, end)
+    }
+    count
+}

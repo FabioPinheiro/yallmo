@@ -1,0 +1,66 @@
+namespace explorer
+
+@export("scene_bytes")
+pub fn scene_bytes() -> u32 { std.mem.size_of<Scene>().to_u32() }
+
+@export("init")
+pub fn init(mut s: Scene, width: f32, height: f32, reduced: u32) {
+    s.width = width
+    s.height = height
+    s.reduced = reduced
+    s.count = 0
+    s.handle_limit = 0
+    s.latest = -1
+    s.max_level = 0
+    for i in 0..CAPACITY { s.sections[i].messages = 0 }
+    s.semantic = 0
+    reset(mut s)
+}
+
+@export("apply_delta")
+pub fn apply_delta(mut s: Scene, records: [i32], replace: u32) -> i32 {
+    ingest_delta(mut s, records, replace)
+}
+
+// View coordinates are in CSS pixels; jump takes a raw message handle.
+// Returns true only for activation of an individual row.
+@export("input")
+pub fn input(mut s: Scene, action: u32, a: f32, b: f32, c: f32) -> bool {
+    handle_input(mut s, action, a, b, c)
+}
+
+@export("take_load")
+pub fn take_load(mut s: Scene) -> i32 {
+    let handle = s.load_request
+    s.load_request = -1
+    handle
+}
+
+// Frame result: 0 idle, 1 present and stop, 2 present and request another frame,
+// 3 resize the output buffers to the reported counts and retry this same frame.
+// Status: shape count, label count, zoom, mode, expanded count, focused section, focused message.
+@export("frame")
+pub fn frame(mut s: Scene, elapsed_ms: f32, mut shapes: [f32], mut labels: [f32], mut status: [f32]) -> u32 {
+    if s.dirty == 0 { return 0 }
+    if s.dirty != 2 && s.animating != 0 { advance_layout(mut s, elapsed_ms) }
+    let (n, l) = draw_batches(mut s, mut shapes, mut labels)
+    status[0] = n.to_f32()
+    status[1] = l.to_f32()
+    status[2] = s.zoom
+    status[3] = s.mode.to_f32()
+    status[4] = s.expanded.to_f32()
+    status[5] = s.focus.to_f32()
+    status[6] = s.message.to_f32()
+    if n.to_u64() * 9 > shapes.len() || l.to_u64() * 9 > labels.len() {
+        s.dirty = 2
+        return 3
+    }
+    s.dirty = s.animating
+    s.animating + 1
+}
+
+priv fn reset(mut s: Scene) {
+    s.load_request = -1
+    let (bottom, has_unknown) = reset_layout(mut s)
+    frame_latest(mut s, bottom, has_unknown)
+}

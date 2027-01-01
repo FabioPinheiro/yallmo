@@ -1,0 +1,85 @@
+namespace explorer
+
+// Live cards interpolate from one frozen layout with shared progress, so frames
+// can query interpolated spatial bounds without walking the scene.
+priv fn interpolate(from: f32, target: f32, motion: f32) -> f32 {
+    if motion == 1.0 { from } else { target + (from - target) * motion }
+}
+priv fn section_x(s: Scene, i: u64) -> f32 {
+    if s.semantic != LIVE { return s.xs[i] }
+    interpolate(s.xs[i], lane_x(s.lanes[i]), s.motion)
+}
+
+priv fn section_y(s: Scene, i: u64) -> f32 {
+    if s.semantic != LIVE { return s.ys[i] }
+    interpolate(s.ys[i], s.target_y[i], s.motion)
+}
+
+priv fn section_height(s: Scene, i: u64) -> f32 {
+    if s.semantic != LIVE { return s.heights[i] }
+    interpolate(s.heights[i], s.target_h[i], s.motion)
+}
+
+priv fn freeze_live_layout(mut s: Scene) {
+    for slot in 0..s.count.to_u64() {
+        let i = s.handles[slot].to_u64()
+        s.xs[i] = section_x(s, i)
+        s.ys[i] = section_y(s, i)
+        s.heights[i] = section_height(s, i)
+    }
+}
+
+priv fn reflow_live_layout(mut s: Scene, anchor: i32, x: f32, y: f32, selected_row: i32) {
+    s.anchor = anchor
+    s.reflow = 1
+    layout_targets(mut s)
+    for slot in 0..s.count.to_u64() {
+        let i = s.handles[slot].to_u64()
+        if s.staged[i] >= 0 { snap_section(mut s, i) }
+        if header_only(s, i) { s.heights[i] = HEADER }
+    }
+    if anchor >= 0 {
+        let i = anchor.to_u64()
+        s.xs[i] = x
+        s.ys[i] = y
+        keep_selected_row(mut s, selected_row)
+    }
+    start_live_layout(mut s)
+}
+
+priv fn start_live_layout(mut s: Scene) {
+    let distance: f32 = 0.0
+    for slot in 0..s.count.to_u64() {
+        let i = s.handles[slot].to_u64()
+        if hidden_member(s, i) { continue }
+        distance = max(distance, abs(s.xs[i] - lane_x(s.lanes[i])))
+        distance = max(distance, abs(s.ys[i] - s.target_y[i]))
+        distance = max(distance, abs(s.heights[i] - s.target_h[i]))
+    }
+    s.motion_distance = distance
+    if distance == 0.0 { finish_live_layout(mut s) }
+    else { s.motion = 1.0; s.animating = 1 }
+    rebuild_spatial_index(mut s)
+}
+
+priv fn finish_live_layout(mut s: Scene) {
+    s.motion = 0.0
+    s.animating = 0
+    s.anchor = -1
+    s.reflow = 0
+}
+
+priv fn advance_live_layout(mut s: Scene, elapsed_ms: f32) {
+    let factor = if s.reduced != 0 { 1.0 } else { clamp(elapsed_ms / 95.0, 0.10, 0.8) }
+    let next = s.motion * (1.0 - factor)
+    let movement = if next * s.motion_distance < 0.25 { 0.0 } else { next }
+    if s.anchor >= 0 {
+        let i = s.anchor.to_u64()
+        let change = (s.motion - movement).to_f64() * s.zoom.to_f64()
+        // Compensate only this frame's anchor motion, against the current camera.
+        s.camera_x = s.camera_x + (s.xs[i] - lane_x(s.lanes[i])).to_f64() * change
+        s.camera_y = s.camera_y + (s.ys[i] - s.target_y[i]).to_f64() * change
+    }
+    s.motion = movement
+    if movement == 0.0 { finish_live_layout(mut s) }
+}

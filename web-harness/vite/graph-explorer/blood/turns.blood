@@ -1,0 +1,110 @@
+namespace explorer
+
+priv const TURN_GUTTER: f32 = 30.0
+
+priv fn section_turn(s: Scene, section: i32) -> i32 {
+    if section >= 0 { s.semantic_exchanges[section.to_u64()].turn } else { -1 }
+}
+
+priv fn turn_leader(s: Scene, i: u64) -> bool {
+    s.semantic == LIVE && section_turn(s, i.to_i32()) == i.to_i32()
+}
+
+priv fn toggle_turn(mut s: Scene, section: i32) {
+    if s.semantic != LIVE { return }
+    let leader = section_turn(s, section)
+    if leader < 0 { return }
+    let choice = if turn_folded(s, leader.to_u64()) { 1 } else { -1 }
+    // A new turn-wide choice supersedes contrary choices from its current members.
+    let member = leader
+    while member >= 0 && section_turn(s, member) == leader {
+        let i = member.to_u64()
+        let raw = s.semantic_exchanges[i]
+        for row in 0..raw.raw_count.to_u64() {
+            let id = raw.raw_ids[row].to_u64()
+            if s.turn_member_overrides[id] == -choice { s.turn_member_overrides[id] = 0 }
+        }
+        member = s.children[i]
+    }
+    s.turn_member_overrides[section.to_u64()] = choice
+    s.turn_overrides[leader.to_u64()] = choice
+    s.focus = leader
+    s.anchor = section
+    s.message = -1
+    s.mode = 1
+    layout(mut s)
+}
+
+priv fn keep_turn_open(mut s: Scene, i: u64) {
+    if s.semantic != LIVE { return }
+    let leader = section_turn(s, i.to_i32())
+    if leader >= 0 {
+        s.turn_member_overrides[i] = 1
+        s.turn_overrides[leader.to_u64()] = 1
+    }
+}
+
+priv fn resolve_turn_overrides(mut s: Scene) {
+    for id in 0..CAPACITY {
+        let choice = s.turn_member_overrides[id]
+        if choice == 0 { continue }
+        let leader = section_turn(s, s.raw_owners[id])
+        if leader < 0 { continue }
+        let i = leader.to_u64()
+        // If a regroup joins conflicting choices, expansion wins.
+        if choice > 0 || s.turn_overrides[i] == 0 { s.turn_overrides[i] = choice }
+    }
+}
+
+priv fn turn_zoom_target(s: Scene) -> i32 {
+    if s.initial_turn { s.latest_turn } else { s.zoom_turn }
+}
+
+priv fn turn_folded(s: Scene, i: u64) -> bool {
+    if s.semantic != LIVE || s.mode == 2 { return false }
+    let leader = s.semantic_exchanges[i].turn
+    if leader < 0 { return false }
+    if s.mode == 0 { return true }
+    let selected = s.message >= 0 && section_turn(s, s.focus) == leader
+    if selected && s.jump_reveal { return false }
+    let choice = s.turn_overrides[leader.to_u64()]
+    if choice != 0 { return choice < 0 }
+    if selected { return false }
+    leader != turn_zoom_target(s)
+}
+
+priv fn display_handle(s: Scene, i: i32) -> i32 {
+    if i >= 0 && turn_folded(s, i.to_u64()) { s.semantic_exchanges[i.to_u64()].turn } else { i }
+}
+
+priv fn hidden_member(s: Scene, i: u64) -> bool {
+    display_handle(s, i.to_i32()) != i.to_i32()
+}
+
+priv fn display_parent(s: Scene, i: u64) -> i32 {
+    let p = s.sections[i].parent
+    if p >= 0 && loaded(s, p.to_u64()) { display_handle(s, p) } else { p }
+}
+
+priv fn display_forks(s: Scene, i: u64) -> u32 {
+    let tail = if turn_folded(s, i) { s.turn_tails[i].to_u64() } else { i }
+    s.forks[tail]
+}
+
+priv fn layout_display_ranks(mut s: Scene) {
+    s.max_level = 0
+    // Topology's BFS visits parents first. A turn is a single chain with
+    // outgoing edges only at its tail, so contracting it preserves the lanes.
+    for slot in 0..s.count.to_u64() {
+        let i = s.queue[slot].to_u64()
+        let leader = display_handle(s, i.to_i32()).to_u64()
+        if turn_folded(s, i) { s.turn_tails[leader] = i.to_u32() }
+        if leader != i { s.levels[i] = s.levels[leader] }
+        else {
+            let p = display_parent(s, i)
+            let rank = if p >= 0 && loaded(s, p.to_u64()) { s.levels[p.to_u64()] + 1 } else { 0 }
+            s.levels[i] = rank
+            if rank.to_u64() > s.max_level { s.max_level = rank.to_u64() }
+        }
+    }
+}

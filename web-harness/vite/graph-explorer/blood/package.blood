@@ -1,0 +1,4 @@
+Package {
+    name: "explorer"
+    ffi: Ffi { symbols: ["scene_bytes", "init", "apply_delta", "apply_projection", "apply_live_projection", "input", "take_load", "frame"] }
+}

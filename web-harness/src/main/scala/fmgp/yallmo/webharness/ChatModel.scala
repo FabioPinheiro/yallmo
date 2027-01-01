@@ -260,7 +260,8 @@ private[webharness] final class ChatModel(
   val sessionSnapshots = new EventBus[(SessionSnapshot, Long)]
   private var initializedIdentity = Option.empty[AgentId]
   private var inventory = Option.empty[SessionInventoryFeed]
-  // Application-owned, including Graph with Live paused and while a Chat view is unmounted.
+  // Application-owned, including Graph with Live paused; the read-only Explorer opts out.
+  private var activityEnabled = true
   private var activityFeed = Option.empty[SessionInventoryFeed]
   private var summaryRevisions = Map.empty[SessionId, Long]
   private var liveSummaries = Map.empty[SessionId, SessionSummary]
@@ -576,13 +577,18 @@ private[webharness] final class ChatModel(
     state.update(_.copy(sessions = SessionPresentation.sorted(summaries), listError = ""))
   }
 
+  def setActivityEnabled(enabled: Boolean): Unit = if activityEnabled != enabled then {
+    activityEnabled = enabled
+    if enabled then startActivity() else stopActivity()
+  }
+
   private def stopActivity(): Unit = {
     activityFeed.foreach(_.stop())
     activityFeed = None
     state.update(_.copy(activityReady = false, running = Set.empty, activityError = ""))
   }
 
-  private def startActivity(): Unit = if connected && state.now().activitySupported && activityFeed.isEmpty then {
+  private def startActivity(): Unit = if activityEnabled && connected && state.now().activitySupported && activityFeed.isEmpty then {
     val next = new SessionInventoryFeed(
       callback => client.subscribeEvents(callback, SubscriptionScope.Sessions(), activity = true),
       _ => (),

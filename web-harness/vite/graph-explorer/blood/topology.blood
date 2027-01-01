@@ -1,0 +1,168 @@
+namespace explorer
+
+priv const DELTA_CAPACITY: u64 = 512
+priv const DELTA_STRIDE: u64 = 6
+priv const ABSENT: i32 = -2
+
+// A child with an unloaded parent starts its own provisional component. Only
+// actual loaded edges build rank and forks; recency never participates.
+priv fn rebuild_topology(mut s: Scene) {
+    let end: u64 = 0
+    let lanes: u64 = 0
+    s.latest = -1
+    let newest_turn_member: i32 = -1
+    let newest_pointer: i32 = -1
+    s.max_level = 0
+    let count: u64 = 0
+    for i in 0..s.handle_limit {
+        if !loaded(s, i) { continue }
+        s.handles[count] = i.to_u32()
+        count = count + 1
+        s.forks[i] = 0
+        s.children[i] = -1
+        s.siblings[i] = -1
+    }
+    // Prepending in reverse handle order makes the lowest handle the same-lane
+    // continuation. Roots and siblings have the same ordering on every replay.
+    for step in 0..count {
+        let i = s.handles[count - 1 - step].to_u64()
+        let p = s.sections[i].parent
+        if p >= 0 && loaded(s, p.to_u64()) {
+            let parent = p.to_u64()
+            s.siblings[i] = s.children[parent]
+            s.children[parent] = i.to_i32()
+            s.forks[parent] = s.forks[parent] + 1
+        }
+    }
+    for slot in 0..count {
+        let i = s.handles[slot].to_u64()
+        if header_only(s, i) {
+            if newer(s, i, newest_pointer) { newest_pointer = i.to_i32() }
+        } else if newer(s, i, s.latest) { s.latest = i.to_i32() }
+        if s.semantic == LIVE && section_turn(s, i.to_i32()) >= 0 && newer(s, i, newest_turn_member) {
+            newest_turn_member = i.to_i32()
+        }
+        let p = s.sections[i].parent
+        if p < 0 || !loaded(s, p.to_u64()) {
+            s.levels[i] = 0
+            s.lanes[i] = lanes
+            lanes = lanes + 1
+            s.queue[end] = i.to_u32()
+            end = end + 1
+        }
+    }
+    if s.latest < 0 { s.latest = newest_pointer }
+    s.latest_turn = section_turn(s, newest_turn_member)
+    for start in 0..s.count.to_u64() {
+        let p = s.queue[start].to_u64()
+        let child = s.children[p]
+        let lane = s.lanes[p]
+        while child >= 0 {
+            let i = child.to_u64()
+            s.lanes[i] = lane
+            s.levels[i] = s.levels[p] + 1
+            if s.levels[i].to_u64() > s.max_level { s.max_level = s.levels[i].to_u64() }
+            s.queue[end] = i.to_u32()
+            end = end + 1
+            child = s.siblings[i]
+            lane = lanes
+            if child >= 0 { lanes = lanes + 1 }
+        }
+    }
+}
+
+priv fn newer(s: Scene, i: u64, previous: i32) -> bool {
+    previous < 0 || s.sections[i].recency > s.sections[previous.to_u64()].recency
+}
+
+priv fn acyclic(mut s: Scene, limit: u64) -> bool {
+    // 0 = unseen, 1 = this walk, 2 = checked. Walking back over the current
+    // path avoids recursion (including for a deep history or a late cycle).
+    for i in 0..limit { s.seen[i] = 0 }
+    for i in 0..limit {
+        let p = i.to_i32()
+        while p >= 0 && p.to_u64() < limit && s.parents[p.to_u64()] != ABSENT && s.seen[p.to_u64()] == 0 {
+            s.seen[p.to_u64()] = 1
+            p = s.parents[p.to_u64()]
+        }
+        if p >= 0 && p.to_u64() < limit && s.seen[p.to_u64()] == 1 { return false }
+        p = i.to_i32()
+        while p >= 0 && p.to_u64() < limit && s.seen[p.to_u64()] == 1 {
+            s.seen[p.to_u64()] = 2
+            p = s.parents[p.to_u64()]
+        }
+    }
+    true
+}
+
+priv fn read_section(records: [i32], i: u64) -> Section {
+    Section {
+        parent: records[i + 1], messages: records[i + 2], tip: records[i + 3],
+        recency: records[i + 4].to_i64(), label_group: records[i + 5],
+    }
+}
+
+priv fn same_section(a: Section, b: Section) -> bool {
+    a.parent == b.parent && a.messages == b.messages && a.tip == b.tip && a.recency == b.recency && a.label_group == b.label_group
+}
+
+// Records are [handle, parent, message count, tip flag, recency, atlas group].
+// Validate the whole candidate before touching the scene, including on restart.
+priv fn ingest_delta(mut s: Scene, records: [i32], replace: u32) -> i32 {
+    if records.len() > DELTA_CAPACITY * DELTA_STRIDE || records.len() % DELTA_STRIDE != 0 { return -1 }
+    if s.semantic != 0 && replace == 0 { return if records.len() == 0 { 0 } else { -5 } }
+    let previous_limit = if replace == 0 { s.handle_limit } else { 0 }
+    let limit = previous_limit
+    // Only the handles in this candidate need clearing/validation, including
+    // holes; unloaded parents above the limit terminate an ancestry walk.
+    for r in 0..(records.len() / DELTA_STRIDE) {
+        let handle = records[r * DELTA_STRIDE]
+        if handle < 0 || handle >= CAPACITY.to_i32() { return -2 }
+        if handle.to_u64() >= limit { limit = handle.to_u64() + 1 }
+    }
+    for i in 0..limit {
+        s.parents[i] = if i < previous_limit && loaded(s, i) { s.sections[i].parent } else { ABSENT }
+        s.staged[i] = -1
+    }
+    let added: i32 = 0
+    for r in 0..(records.len() / DELTA_STRIDE) {
+        let offset = r * DELTA_STRIDE
+        let handle = records[offset]
+        let group = read_section(records, offset)
+        if group.parent < ROOT || group.parent >= CAPACITY.to_i32() ||
+            group.messages < 1 || group.messages > 4 || group.tip < 0 || group.tip > 1 || group.recency < 0 ||
+            group.label_group < 0 || group.label_group >= CAPACITY.to_i32() { return -2 }
+        let i = handle.to_u64()
+        if s.staged[i] >= 0 {
+            if !same_section(group, read_section(records, s.staged[i].to_u64())) { return -3 }
+        } else if s.parents[i] != ABSENT {
+            if !same_section(group, s.sections[i]) { return -3 }
+        } else {
+            s.staged[i] = offset.to_i32()
+            s.parents[i] = group.parent
+            added = added + 1
+        }
+    }
+    if replace == 0 && added == 0 { return 0 }
+    if !acyclic(mut s, limit) { return -4 }
+
+    let fresh = replace != 0 || s.count == 0
+    let anchor = if fresh { -1 } else { delta_anchor(s) }
+    if replace != 0 {
+        for i in 0..s.count.to_u64() { s.sections[s.handles[i].to_u64()].messages = 0 }
+        s.semantic = 0
+        s.count = 0
+    }
+    s.handle_limit = limit
+    for i in 0..limit {
+        if s.staged[i] >= 0 {
+            s.sections[i] = read_section(records, s.staged[i].to_u64())
+            s.overrides[i] = 0
+        }
+    }
+    s.count = s.count + added.to_u32()
+    rebuild_topology(mut s)
+    if fresh { reset(mut s) }
+    else { reflow_layout(mut s, anchor) }
+    added
+}

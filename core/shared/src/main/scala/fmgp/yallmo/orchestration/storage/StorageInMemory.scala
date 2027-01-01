@@ -2,15 +2,16 @@ package fmgp.yallmo.orchestration.storage
 
 import fmgp.yallmo.model.*
 import fmgp.yallmo.orchestration.*
+import java.time.Instant
 import zio.*
 
 /** Process-local [[Storage]] implementation for callers that do not need durable filesystem state.
   *
-  * A short publication gate keeps session commits and their direct-ID index consistent for readers.
+  * A short publication gate keeps session commits and their message indexes consistent for readers.
   */
 private[orchestration] final class StorageInMemory private (
-    sessions: Ref[Map[SessionId, Session]],
-    standalone: Ref[Map[MessageId, Message]],
+    sessions: Ref[StorageInMemory.SessionInventory],
+    standalone: Ref[StorageInMemory.MessageInventory],
     blobs: Ref[Map[BlobId, Blob]],
     uploads: BlobOpsUtils.Registry,
     publication: Semaphore
@@ -22,15 +23,36 @@ private[orchestration] final class StorageInMemory private (
     BlobOpsUtils.begin(this, uploads, blobId, totalBytes)
 
   override def getMessage(id: MessageId): IO[YallmoError, Option[Message]] =
-    publication.withPermit(standalone.get.map(_.get(id)))
+    publication.withPermit(standalone.get.map(_.byId.get(id)))
 
   override def listMessages: IO[YallmoError, Chunk[Message]] =
-    publication.withPermit(sessions.get.zip(standalone.get)).map { (values, independent) =>
+    publication.withPermit(standalone.get).map { inventory =>
       Chunk
-        .fromIterable(values.valuesIterator.flatMap(_.messages).toList ++ independent.values)
-        .distinctBy(_.id)
+        .fromIterable(inventory.byId.values)
         .sortBy(message => (message.timestamp.getEpochSecond, message.timestamp.getNano, MessageId.value(message.id)))
     }
+
+  override def pageMessages(before: Option[(Instant, MessageId)], limit: Int): IO[YallmoError, Chunk[Message]] =
+    publication.withPermit(standalone.get).map(_.pages.page(before, limit))
+
+  override def pageChildren(
+      parent: MessageId,
+      before: Option[(Instant, MessageId)],
+      limit: Int
+  ): IO[YallmoError, Chunk[Message]] =
+    publication.withPermit(standalone.get).map(_.pages.pageChildren(parent, before, limit))
+
+  override def childCounts(ids: Chunk[MessageId]): IO[YallmoError, Chunk[Int]] =
+    publication.withPermit(standalone.get).map(_.pages.childCounts(ids))
+
+  override def sessionHeads(
+      ids: Chunk[MessageId],
+      perHead: Int
+  ): IO[YallmoError, Chunk[Chunk[(SessionId, Option[String])]]] =
+    publication.withPermit(sessions.get).map(_.heads.lookup(ids, perHead))
+
+  override def pageSessionPointers(after: Option[SessionId], limit: Int): IO[YallmoError, Chunk[SessionPointer]] =
+    publication.withPermit(sessions.get).map(_.heads.page(after, limit))
 
   override def putMessage(message: Message): IO[YallmoError, Message] = publication.withPermit {
     for {
@@ -38,16 +60,14 @@ private[orchestration] final class StorageInMemory private (
         .fail(YallmoError.InvalidMessage("Message id does not match data"))
         .unless(message.id == MessageId.from(message.data))
       // Messages are append-only: a validated parent cannot disappear while publishing this child.
-      existing <- standalone.get.map(_.values.toVector)
+      inventory <- standalone.get
       _ <- ZIO
         .fail(YallmoError.InvalidMessage("Message parent is missing"))
-        .unless(message.parentId.forall(parent => existing.exists(_.id == parent)))
-      _ <- ZIO
-        .fail(YallmoError.InvalidMessage("Conflicting message id"))
-        .when(existing.exists(stored => stored.id == message.id && stored.data != message.data))
-      canonical = existing.find(_.id == message.id).getOrElse(message)
+        .unless(message.parentId.forall(inventory.byId.contains))
+      canonical = inventory.byId.getOrElse(message.id, message)
+      _ <- ZIO.fail(YallmoError.InvalidMessage("Conflicting message id")).when(canonical.data != message.data)
       _ <- InferenceMetadata.logUnstored(message.inference.filterNot(canonical.inference.contains))
-      _ <- standalone.update(_.updated(message.id, canonical))
+      _ <- standalone.set(inventory.insert(canonical))
     } yield canonical
   }
 
@@ -55,9 +75,9 @@ private[orchestration] final class StorageInMemory private (
     blobs.get.map(values => Chunk.fromIterable(values.keys.toList.sortBy(_.value)))
 
   override def listSessions: IO[YallmoError, Chunk[SessionSummary]] =
-    publication.withPermit(sessions.get).map { values =>
+    publication.withPermit(sessions.get).map { inventory =>
       Chunk.fromIterable(
-        values.values.toList
+        inventory.byId.values.toList
           .sortBy(_.id.value)
           .map(session =>
             SessionSummary(session.id, session.messages.size, session.agentIds, session.meta, session.info)
@@ -79,18 +99,18 @@ private[orchestration] final class StorageInMemory private (
       saved <- sessions
         .modify { current =>
           val result = for {
-            _ <- Either.cond(!current.contains(id), (), YallmoError.SessionAlreadyExists(id))
+            _ <- Either.cond(!current.byId.contains(id), (), YallmoError.SessionAlreadyExists(id))
             _ <- info.flatMap(_.parentSessionId) match {
               case Some(parent) if parent == id =>
                 Left(YallmoError.InvalidSessionInfo(id, "a session cannot be its own parent"))
-              case Some(parent) if !current.contains(parent) => Left(YallmoError.SessionNotFound(parent))
-              case _                                         => Right(())
+              case Some(parent) if !current.byId.contains(parent) => Left(YallmoError.SessionNotFound(parent))
+              case _                                              => Right(())
             }
           } yield {
             val ref = SessionRecords.created(agentIds, info, now)
             Session(id, ref.agentIds, Seq.empty, ref.meta, ref.info)
           }
-          (result, result.fold(_ => current, session => current.updated(id, session)))
+          (result, result.fold(_ => current, current.updated))
         }
         .flatMap(ZIO.fromEither)
     } yield saved
@@ -110,27 +130,27 @@ private[orchestration] final class StorageInMemory private (
   )(change: SessionRef => Either[YallmoError, SessionRef]): IO[YallmoError, Session] =
     sessions
       .modify { current =>
-        val result = current.get(id).toRight(YallmoError.SessionNotFound(id)).flatMap { session =>
+        val result = current.byId.get(id).toRight(YallmoError.SessionNotFound(id)).flatMap { session =>
           change(session.ref).map(ref => session.copy(meta = ref.meta, info = ref.info))
         }
-        (result, result.fold(_ => current, session => current.updated(id, session)))
+        (result, result.fold(_ => current, current.updated))
       }
       .flatMap(ZIO.fromEither)
 
   override def loadSession(id: SessionId): IO[YallmoError, Session] =
     publication
       .withPermit(sessions.get)
-      .flatMap(values => ZIO.fromOption(values.get(id)).orElseFail(YallmoError.SessionNotFound(id)))
+      .flatMap(inventory => ZIO.fromOption(inventory.byId.get(id)).orElseFail(YallmoError.SessionNotFound(id)))
 
   override def addSessionAgent(id: SessionId, agentId: AgentId): IO[YallmoError, Session] =
     sessions
       .modify { current =>
-        current.get(id) match {
+        current.byId.get(id) match {
           case None          => (Left(YallmoError.SessionNotFound(id)), current)
           case Some(session) =>
             val updated = if session.agentIds.contains(agentId) then session
             else session.copy(agentIds = session.agentIds :+ agentId)
-            (Right(updated), current.updated(id, updated))
+            (Right(updated), current.updated(updated))
         }
       }
       .flatMap(ZIO.fromEither)
@@ -144,20 +164,18 @@ private[orchestration] final class StorageInMemory private (
       (standalone.get.flatMap { inventory =>
         sessions
           .modify { current =>
-            current.get(id).toRight(YallmoError.SessionNotFound(id)).flatMap { session =>
+            current.byId.get(id).toRight(YallmoError.SessionNotFound(id)).flatMap { session =>
               StoreageUtils
                 .validateMessageBatch(id, expectedHead, session.messages.lastOption.map(_.id), messages)
                 .map { _ =>
-                  session.copy(messages = session.messages ++ messages.map(m => inventory.getOrElse(m.id, m)))
+                  session.copy(messages = session.messages ++ messages.map(m => inventory.byId.getOrElse(m.id, m)))
                 }
             } match
               case Left(error)    => (Left(error), current)
-              case Right(updated) => (Right(updated), current.updated(id, updated))
+              case Right(updated) => (Right(updated), current.updated(updated))
           }
           .flatMap(ZIO.fromEither)
-          .tap(saved =>
-            standalone.update(current => current ++ saved.messages.map(m => m.id -> current.getOrElse(m.id, m)))
-          )
+          .tap(_ => standalone.set(messages.foldLeft(inventory)(_.insert(_))))
       }).uninterruptible
     )
 
@@ -167,20 +185,19 @@ private[orchestration] final class StorageInMemory private (
       newHead: Option[MessageId]
   ): IO[YallmoError, Session] =
     for {
-      // Retain session-only originals independently BEFORE changing any references.
-      originals <- loadSession(id)
-      _ <- standalone.update(_ ++ originals.messages.map(m => m.id -> m))
-      inventory <- listMessages.map(_.map(m => m.id -> m).toMap)
-      chain <- StoreageUtils.ancestry(inventory, newHead)
+      _ <- loadSession(id)
+      // Appends already retain every message independently of the session head.
+      inventory <- publication.withPermit(standalone.get)
+      chain <- StoreageUtils.ancestry(inventory.byId, newHead)
       saved <- sessions
         .modify { current =>
-          current.get(id).toRight(YallmoError.SessionNotFound(id)).flatMap { session =>
+          current.byId.get(id).toRight(YallmoError.SessionNotFound(id)).flatMap { session =>
             val actual = session.messages.lastOption.map(_.id)
             if actual != expectedHead then Left(YallmoError.SessionHeadConflict(id, expectedHead, actual))
             else Right(session.copy(messages = chain))
           } match {
             case Left(error)    => (Left(error), current)
-            case Right(updated) => (Right(updated), current.updated(id, updated))
+            case Right(updated) => (Right(updated), current.updated(updated))
           }
         }
         .flatMap(ZIO.fromEither)
@@ -200,16 +217,16 @@ private[orchestration] final class StorageInMemory private (
   override def fork(at: MessageId, target: SessionId): IO[YallmoError, Session] =
     publication.withPermit {
       for {
-        exists <- sessions.get.map(_.contains(target))
+        exists <- sessions.get.map(_.byId.contains(target))
         _ <- ZIO.fail(YallmoError.SessionAlreadyExists(target)).when(exists)
         inventory <- standalone.get
-        messages <- StoreageUtils.ancestry(inventory, Some(at))
+        messages <- StoreageUtils.ancestry(inventory.byId, Some(at))
         now <- Clock.instant
         forked = SessionRecords.fork(target, messages, now)
         saved <- sessions
           .modify { current =>
-            if current.contains(target) then (Left(YallmoError.SessionAlreadyExists(target)), current)
-            else (Right(forked), current.updated(target, forked))
+            if current.byId.contains(target) then (Left(YallmoError.SessionAlreadyExists(target)), current)
+            else (Right(forked), current.updated(forked))
           }
           .flatMap(ZIO.fromEither)
       } yield saved
@@ -226,9 +243,23 @@ private[orchestration] final class StorageInMemory private (
 }
 
 object StorageInMemory {
+  private final case class SessionInventory(byId: Map[SessionId, Session], heads: SessionHeadIndex) {
+    def updated(session: Session): SessionInventory =
+      SessionInventory(
+        byId.updated(session.id, session),
+        heads.updated(session.id, byId.get(session.id).map(_.ref), session.ref)
+      )
+  }
+
+  private final case class MessageInventory(byId: Map[MessageId, Message], pages: MessagePageIndex) {
+    def insert(message: Message): MessageInventory =
+      if byId.contains(message.id) then this
+      else MessageInventory(byId.updated(message.id, message), pages.updated(message))
+  }
+
   def make: UIO[StorageInMemory] = for {
-    sessions <- Ref.make(Map.empty[SessionId, Session])
-    standalone <- Ref.make(Map.empty[MessageId, Message])
+    sessions <- Ref.make(SessionInventory(Map.empty, SessionHeadIndex.empty))
+    standalone <- Ref.make(MessageInventory(Map.empty, MessagePageIndex.empty))
     blobs <- Ref.make(Map.empty[BlobId, Blob])
     uploads <- BlobOpsUtils.registry
     publication <- Semaphore.make(1)

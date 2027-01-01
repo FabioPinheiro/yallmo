@@ -7,6 +7,7 @@ import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
 import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.{Files, Path, StandardOpenOption}
+import java.time.Instant
 import scala.jdk.CollectionConverters.*
 import zio.*
 
@@ -17,6 +18,9 @@ import zio.*
   */
 private[storage] trait StorageStore {
   def listMessages: UIO[Chunk[Message]]
+  def pageMessages(before: Option[(Instant, MessageId)], limit: Int): UIO[Chunk[Message]]
+  def pageChildren(parent: MessageId, before: Option[(Instant, MessageId)], limit: Int): UIO[Chunk[Message]]
+  def childCounts(ids: Chunk[MessageId]): UIO[Chunk[Int]]
   def get(id: MessageId): UIO[Option[DecodedArtifact]]
   def put(message: Message): IO[YallmoError, StoredArtifact[MessageData]]
 }
@@ -31,38 +35,60 @@ private[storage] object StorageStore {
       ref <- Ref.make(index)
     } yield LiveStorageStore(root, ref)
 
-  private final case class LiveStorageStore(root: Path, index: Ref[Map[MessageId, DecodedArtifact]])
-      extends StorageStore {
+  private final case class ObjectIndex(byId: Map[MessageId, DecodedArtifact], pages: MessagePageIndex) {
+    def insert(artifact: DecodedArtifact): ObjectIndex = artifact match
+      case DecodedArtifact.Msg(stored) =>
+        if byId.contains(stored.id) then this
+        else
+          val message = Message(stored.id, stored.value, stored.inference)
+          ObjectIndex(byId.updated(stored.id, artifact), pages.updated(message))
+  }
+
+  private final case class LiveStorageStore(root: Path, index: Ref[ObjectIndex]) extends StorageStore {
     override def listMessages: UIO[Chunk[Message]] =
       index.get.map { values =>
         Chunk
-          .fromIterable(values.values)
+          .fromIterable(values.byId.values)
           .map { case DecodedArtifact.Msg(stored) =>
             Message(stored.id, stored.value, stored.inference)
           }
           .sortBy(message => (message.timestamp.getEpochSecond, message.timestamp.getNano, MessageId.value(message.id)))
       }
 
-    override def get(id: MessageId): UIO[Option[DecodedArtifact]] = index.get.map(_.get(id))
+    override def pageMessages(before: Option[(Instant, MessageId)], limit: Int): UIO[Chunk[Message]] =
+      index.get.map(_.pages.page(before, limit))
+
+    override def pageChildren(
+        parent: MessageId,
+        before: Option[(Instant, MessageId)],
+        limit: Int
+    ): UIO[Chunk[Message]] =
+      index.get.map(_.pages.pageChildren(parent, before, limit))
+
+    override def childCounts(ids: Chunk[MessageId]): UIO[Chunk[Int]] =
+      index.get.map(_.pages.childCounts(ids))
+
+    override def get(id: MessageId): UIO[Option[DecodedArtifact]] = index.get.map(_.byId.get(id))
 
     override def put(message: Message): IO[YallmoError, StoredArtifact[MessageData]] = {
       val stored = CanonicalArtifactHash.store(message.data).copy(inference = message.inference)
+      val artifact = DecodedArtifact.Msg(stored)
       withWriterChannel(root) { channel =>
         for {
           loaded <- load(root)
-          _ <- validateInsert(loaded, DecodedArtifact.Msg(stored))
-          _ <- loaded.get(stored.id) match
+          _ <- validateInsert(loaded.byId, artifact)
+          canonical <- loaded.byId.get(stored.id) match
             case Some(DecodedArtifact.Msg(existing)) =>
-              index.set(loaded) *> InferenceMetadata.logUnstored(
+              (index.set(loaded) *> InferenceMetadata.logUnstored(
                 stored.inference.filterNot(existing.inference.contains)
-              )
+              )).as(existing)
             case None =>
               for {
-                line <- ZIO.fromEither(StorageJson.envelopeJson(DecodedArtifact.Msg(stored)).left.map(invalid))
+                line <- ZIO.fromEither(StorageJson.envelopeJson(artifact).left.map(invalid))
                 _ <- appendLine(channel, line, objectsPath(root))
-                _ <- index.set(loaded.updated(stored.id, DecodedArtifact.Msg(stored)))
-              } yield ()
-        } yield loaded.get(stored.id).map { case DecodedArtifact.Msg(existing) => existing }.getOrElse(stored)
+                _ <- index.set(loaded.insert(artifact))
+              } yield stored
+        } yield canonical
       }
     }
   }
@@ -81,12 +107,12 @@ private[storage] object StorageStore {
   /** Fails at the first invalid record, identifying its physical JSONL line and message ID when decodable. Diagnostics
     * describe integrity failures without including message payloads.
     */
-  private def load(root: Path): IO[YallmoError, Map[MessageId, DecodedArtifact]] =
+  private def load(root: Path): IO[YallmoError, ObjectIndex] =
     ZIO
       .attemptBlocking(Files.readAllLines(objectsPath(root), StandardCharsets.UTF_8))
       .mapError(error => failed("read storage objects", error))
       .flatMap { lines =>
-        ZIO.foldLeft(lines.asScala.zipWithIndex)(Map.empty[MessageId, DecodedArtifact]) {
+        ZIO.foldLeft(lines.asScala.zipWithIndex)(ObjectIndex(Map.empty, MessagePageIndex.empty)) {
           case (index, (line, offset)) =>
             if line.isBlank then ZIO.succeed(index)
             else
@@ -108,9 +134,9 @@ private[storage] object StorageStore {
                         )
                       )
                     case Right(_) =>
-                      validateInsert(index, artifact)
+                      validateInsert(index.byId, artifact)
                         .mapError(error => YallmoError.StorageFailure(s"$location: ${error.getMessage}", error))
-                        .as(if index.contains(artifact.id) then index else index.updated(artifact.id, artifact))
+                        .map(_ => index.insert(artifact))
                 }
         }
       }

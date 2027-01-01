@@ -11,6 +11,7 @@ Current behavior belongs in the user and architecture guides, not historical tas
 
 | Plan | Disposition |
 | --- | --- |
+| [Graph Explorer](GRAPH_EXPLORER_PLAN.md#restart-here) | The read-only `#/graph-explorer` route is implemented and verified through 7.6a/b; not deployed. Next: 7.6 **Find** (reviewed, not implemented), then the 7.7 code/example cleanup gate before Phase 8 release QA. |
 | [OpenAI usage persistence and cache UI](OPENAI_USAGE_IMPLEMENTATION_PLAN.md) | Phase 1 implemented. [Behavior/UI reference](OPENAI_PROMPT_CACHE_AND_USAGE.md). |
 | [Scalamode backend parity](tools/SCALAMODE-BACKEND-PARITY-PLAN.md) | Implemented in working tree; independent code-level review accepted after transport-ordering fixes. Minimum-Node and opt-in production-route tests passed. Deployment/manual acceptance, complete selected-agent runtime matrix and broad-core SDLC failures remain open. |
 | [Debug by message ID](transcriber/DEBUG_BY_MESSAGE_ID_PLAN.md) | Future work. `/debug message <hash>` is not implemented; connected `/debug request` is a different delivered feature. |

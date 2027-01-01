@@ -19,7 +19,7 @@ final class OrchestrationEvents private (
 
   val streamId: String = UUID.randomUUID().toString
 
-  /** Register before reading inventory. Pending writes that began before registration are included explicitly. */
+  /** Register before reading inventory. History scopes retain pending writes begun before registration. */
   def subscribe: IO[String, Subscription] = subscribe(EventScope.All)
 
   def subscribe(scope: EventScope, includeActivity: Boolean = false): IO[String, Subscription] =
@@ -29,10 +29,16 @@ final class OrchestrationEvents private (
       bytes <- Ref.Synchronized.make(0L)
       bootstrap <- Ref.make(Chunk.empty[PendingObservation])
       subscription <- state.modifyZIO { current =>
-        val pending = Chunk.fromIterable(current.pending.values).filter(p => accepts(scope, p.origin))
-        if current.subscribers.size >= MaxSubscribers || (scope != EventScope.Sessions && current.untrackedPending > 0)
+        val includePending = scope match {
+          case EventScope.All | EventScope.Session(_)                       => true
+          case EventScope.Messages | EventScope.Graph | EventScope.Sessions => false
+        }
+        if current.subscribers.size >= MaxSubscribers || (includePending && current.untrackedPending > 0)
         then ZIO.fail("Event capacity exceeded; resubscribe")
         else {
+          val pending =
+            if includePending then Chunk.fromIterable(current.pending.values).filter(p => accepts(scope, p.origin))
+            else Chunk.empty
           val id = UUID.randomUUID().toString
           val subscription =
             new Subscription(id, current.sequence, scope, includeActivity, bootstrap, queue, failed, bytes, this)
@@ -140,8 +146,9 @@ final class OrchestrationEvents private (
       val selected = event.change match {
         case EventUpdate.Activity(ids, running, revision) =>
           val selectedIds = subscriber.scope match {
-            case EventScope.Session(id) => ids.filter(_ == id)
-            case _                      => ids
+            case EventScope.Messages | EventScope.Graph => Seq.empty
+            case EventScope.Session(id)                 => ids.filter(_ == id)
+            case _                                      => ids
           }
           Option.when(subscriber.includeActivity && selectedIds.nonEmpty)(
             event.copy(change = EventUpdate.Activity(selectedIds, running, revision))
@@ -149,6 +156,18 @@ final class OrchestrationEvents private (
         case _ =>
           subscriber.scope match {
             case EventScope.All      => Some(event)
+            case EventScope.Messages =>
+              event.change match {
+                case EventUpdate.Confirmed(operation, messages, _) if messages.nonEmpty =>
+                  Some(event.copy(change = EventUpdate.Confirmed(operation, messages, Chunk.empty)))
+                case _: EventUpdate.Uncertain => Some(event)
+                case _                        => None
+              }
+            case EventScope.Graph =>
+              event.change match {
+                case _: EventUpdate.Confirmed | _: EventUpdate.Uncertain => Some(event)
+                case _                                                   => None
+              }
             case EventScope.Sessions =>
               event.change match {
                 case EventUpdate.Confirmed(operation, _, metadata) if metadata.nonEmpty =>
@@ -203,9 +222,9 @@ object OrchestrationEvents {
   final case class PendingObservation(change: EventUpdate.Pending, origin: Option[EventOrigin])
 
   private def accepts(scope: EventScope, origin: Option[EventOrigin]): Boolean = scope match {
-    case EventScope.All         => true
-    case EventScope.Sessions    => false
-    case EventScope.Session(id) => origin.exists(_.sessionId == id)
+    case EventScope.All                                               => true
+    case EventScope.Messages | EventScope.Graph | EventScope.Sessions => false
+    case EventScope.Session(id)                                       => origin.exists(_.sessionId == id)
   }
 
   private def originBytes(origin: Option[EventOrigin]): Long =
@@ -292,6 +311,8 @@ object OrchestrationEvents {
           }
           val (eventScope, sessionId) = scope match {
             case EventScope.All         => ("all", Option.empty[String])
+            case EventScope.Messages    => ("messages", Option.empty[String])
+            case EventScope.Graph       => ("graph", Option.empty[String])
             case EventScope.Sessions    => ("inventory", Option.empty[String])
             case EventScope.Session(id) => ("session", Some(id.value))
           }

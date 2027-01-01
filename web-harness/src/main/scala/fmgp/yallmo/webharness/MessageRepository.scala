@@ -21,6 +21,9 @@ private[webharness] trait MessageRepository {
   /** Merge confirmed messages from the current source context; conflicting identities reject the whole batch. */
   def remember(batch: Chunk[MessageSnapshot]): IO[Error, Unit]
 
+  /** Admit a validated page only while its connection version and requesting route are current. */
+  def rememberPage(version: Long, batch: Chunk[MessageSnapshot], active: () => Boolean): IO[Error, Unit]
+
   /** Return a cached message or share a store-owned RPC read. Different IDs load sequentially. Interrupting one caller
     * does not cancel other callers' shared work; failures are not cached and may be explicitly retried.
     */
@@ -124,38 +127,42 @@ private[webharness] object MessageRepository {
         }
         .unit
 
-    // Called with lock held. Validate every value before committing any part of the batch.
-    private def merge(batch: Chunk[MessageSnapshot]): IO[Error, Unit] =
+    // Keep admission, validation and commit in one synchronous step with lock held.
+    private def merge(batch: Chunk[MessageSnapshot], admitted: => Boolean = true): IO[Error, Unit] =
       for {
-        _ <- ensureOpen
-        normalized <- ZIO.fromEither {
-          val seen = mutable.HashMap.empty[MessageId, MessageSnapshot]
-          val validation = batch.foldLeft[Either[Error, Unit]](Right(())) { (result, value) =>
-            result.flatMap { _ =>
-              val previous = seen.get(value.id).orElse(messagesById.get(value.id)).orElse(headersById.get(value.id))
-              if previous.exists(p =>
-                  p.copy(content = None) != value.copy(content = None) ||
-                    (p.content.nonEmpty && value.content.nonEmpty && p.content != value.content)
-                )
-              then Left(Error.ConflictingMessage(value.id))
-              else {
-                seen.update(value.id, if value.content.isEmpty then previous.getOrElse(value) else value)
-                Right(())
+        added <- ZIO.fromEither {
+          if !admitted then Left(Error.Invalidated)
+          else if closed then Left(Error.Closed)
+          else {
+            val seen = mutable.HashMap.empty[MessageId, MessageSnapshot]
+            val validation = batch.foldLeft[Either[Error, Unit]](Right(())) { (result, value) =>
+              result.flatMap { _ =>
+                val previous = seen.get(value.id).orElse(messagesById.get(value.id)).orElse(headersById.get(value.id))
+                if previous.exists(p =>
+                    p.copy(content = None) != value.copy(content = None) ||
+                      (p.content.nonEmpty && value.content.nonEmpty && p.content != value.content)
+                  )
+                then Left(Error.ConflictingMessage(value.id))
+                else {
+                  seen.update(value.id, if value.content.isEmpty then previous.getOrElse(value) else value)
+                  Right(())
+                }
               }
             }
-          }
-          validation.map(_ => batch.distinctBy(_.id).map(value => seen(value.id)))
-        }
-        added <- ZIO.succeed {
-          normalized
-            .filter { value =>
-              val changed =
-                !headersById.contains(value.id) || (value.content.nonEmpty && !messagesById.contains(value.id))
-              headersById.update(value.id, value.copy(content = None))
-              if value.content.nonEmpty then messagesById.update(value.id, value)
-              changed
+            validation.map { _ =>
+              batch
+                .distinctBy(_.id)
+                .map(value => seen(value.id))
+                .filter { value =>
+                  val changed =
+                    !headersById.contains(value.id) || (value.content.nonEmpty && !messagesById.contains(value.id))
+                  headersById.update(value.id, value.copy(content = None))
+                  if value.content.nonEmpty then messagesById.update(value.id, value)
+                  changed
+                }
+                .map(_.id)
             }
-            .map(_.id)
+          }
         }
         _ <- publish(added)
         _ <- ZIO.foreachDiscard(batch.filter(_.content.nonEmpty)) { value =>
@@ -165,6 +172,9 @@ private[webharness] object MessageRepository {
 
     def remember(batch: Chunk[MessageSnapshot]): IO[Error, Unit] =
       lock.withPermit(synchronize *> merge(batch)).uninterruptible
+
+    def rememberPage(version: Long, batch: Chunk[MessageSnapshot], active: () => Boolean): IO[Error, Unit] =
+      lock.withPermit(synchronize *> merge(batch, version == currentVersion && active())).uninterruptible
 
     def observe(value: Observation): UIO[Unit] =
       lock

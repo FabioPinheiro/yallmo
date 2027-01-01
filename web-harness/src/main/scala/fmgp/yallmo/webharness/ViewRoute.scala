@@ -20,6 +20,7 @@ private[webharness] object WasmTarget {
 enum ViewRoute(val title: String) {
   case Chat extends ViewRoute("Chat")
   case Graph extends ViewRoute("Conversation graph")
+  case GraphExplorer extends ViewRoute("Graph Explorer")
   case Agents extends ViewRoute("Agents")
   case Skills extends ViewRoute("Skills")
   case Blobs extends ViewRoute("Blobs")
@@ -29,27 +30,29 @@ enum ViewRoute(val title: String) {
   case Providers extends ViewRoute("Providers")
 
   def command: ControlAction = this match {
-    case Chat      => ControlAction.Chat
-    case Graph     => ControlAction.Graph
-    case Agents    => ControlAction.AgentRegistry
-    case Skills    => ControlAction.Skills
-    case Blobs     => ControlAction.Blobs
-    case Wasm      => ControlAction.Wasm
-    case Scalamode => ControlAction.Scalamode
-    case Sdlc      => ControlAction.Sdlc
-    case Providers => ControlAction.Providers
+    case Chat          => ControlAction.Chat
+    case Graph         => ControlAction.Graph
+    case GraphExplorer => ControlAction.GraphExplorer
+    case Agents        => ControlAction.AgentRegistry
+    case Skills        => ControlAction.Skills
+    case Blobs         => ControlAction.Blobs
+    case Wasm          => ControlAction.Wasm
+    case Scalamode     => ControlAction.Scalamode
+    case Sdlc          => ControlAction.Sdlc
+    case Providers     => ControlAction.Providers
   }
 
   def href: String = this match {
-    case Chat      => "#/chat"
-    case Graph     => "#/graph"
-    case Agents    => "#/agents"
-    case Skills    => "#/skills"
-    case Blobs     => "#/blobs"
-    case Wasm      => "#/wasm"
-    case Scalamode => "#/scalamode"
-    case Sdlc      => "#/sdlc"
-    case Providers => "#/providers"
+    case Chat          => "#/chat"
+    case Graph         => "#/graph"
+    case GraphExplorer => "#/graph-explorer"
+    case Agents        => "#/agents"
+    case Skills        => "#/skills"
+    case Blobs         => "#/blobs"
+    case Wasm          => "#/wasm"
+    case Scalamode     => "#/scalamode"
+    case Sdlc          => "#/sdlc"
+    case Providers     => "#/providers"
   }
 }
 
@@ -58,6 +61,7 @@ object ViewRoute {
     List(
       ViewRoute.Chat,
       ViewRoute.Graph,
+      ViewRoute.GraphExplorer,
       ViewRoute.Agents,
       ViewRoute.Skills,
       ViewRoute.Providers,
@@ -70,6 +74,7 @@ object ViewRoute {
   def parse(hash: String): ViewRoute = hash match {
     case "#/chat"                                                      => ViewRoute.Chat
     case "#/graph"                                                     => ViewRoute.Graph
+    case "#/graph-explorer"                                            => ViewRoute.GraphExplorer
     case "#/agents"                                                    => ViewRoute.Agents
     case value if value == "#/skills" || value.startsWith("#/skills/") => ViewRoute.Skills
     case value if value == "#/wasm" || value.startsWith("#/wasm/")     => ViewRoute.Wasm

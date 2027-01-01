@@ -29,10 +29,19 @@ final class ViewWebSuite extends FunSuite {
     assertEquals(ViewRoute.tabs.toSet, ViewRoute.values.toSet)
   }
 
+  test("Graph Explorer is a separate tab next to Graph without a shortcut") {
+    assertEquals(ViewRoute.parse("#/graph"), ViewRoute.Graph)
+    assertEquals(ViewRoute.parse("#/graph-explorer"), ViewRoute.GraphExplorer)
+    assertEquals(ViewRoute.GraphExplorer.title, "Graph Explorer")
+    assertEquals(ViewRoute.tabs.take(3), List(ViewRoute.Chat, ViewRoute.Graph, ViewRoute.GraphExplorer))
+    assertEquals(ViewRoute.GraphExplorer.command.id, "graph-explorer")
+    assertEquals(ViewRoute.GraphExplorer.command.shortcut, None)
+  }
+
   test("navigation shortcuts come from typed catalog actions and preserve remaining bindings") {
     assertEquals(ViewRoute.tabs.flatMap(_.command.shortcut), List("1", "4", "5", "p", "6", "7", "8"))
     assertEquals(
-      ViewRoute.tabs.slice(2, 6),
+      ViewRoute.tabs.slice(3, 7),
       List(ViewRoute.Agents, ViewRoute.Skills, ViewRoute.Providers, ViewRoute.Blobs)
     )
     assertEquals(ViewRoute.Skills.command.shortcut, None)

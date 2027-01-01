@@ -7,6 +7,7 @@ import fmgp.yallmo.tool.scalamode.execution.ScalaExecutor
 import fmgp.yallmo.model.llm.{AgentTurnRequest, AgentTurnResponse}
 import fmgp.yallmo.orchestration.storage.{StorageFS, StorageEvents, StorageInMemory, StoreageUtils}
 import java.nio.file.Path
+import java.time.Instant
 import zio.*
 
 /** Default [[Orchestrator]] implementation backed by an internal [[Storage]]. */
@@ -27,6 +28,24 @@ final class OrchestratorLive[-R] private[orchestration] (
 
   def listMessages: IO[YallmoError, Chunk[Message]] =
     storage.listMessages.mapError(YallmoError.StorageFailed.apply)
+
+  def pageMessages(before: Option[(Instant, MessageId)], limit: Int): IO[YallmoError, Chunk[Message]] =
+    storage.pageMessages(before, limit).mapError(YallmoError.StorageFailed.apply)
+
+  def pageChildren(parent: MessageId, before: Option[(Instant, MessageId)], limit: Int): IO[YallmoError, Chunk[Message]] =
+    storage.pageChildren(parent, before, limit).mapError(YallmoError.StorageFailed.apply)
+
+  def childCounts(ids: Chunk[MessageId]): IO[YallmoError, Chunk[Int]] =
+    storage.childCounts(ids).mapError(YallmoError.StorageFailed.apply)
+
+  def sessionHeads(
+      ids: Chunk[MessageId],
+      perHead: Int
+  ): IO[YallmoError, Chunk[Chunk[(SessionId, Option[String])]]] =
+    storage.sessionHeads(ids, perHead).mapError(YallmoError.StorageFailed.apply)
+
+  def pageSessionPointers(after: Option[SessionId], limit: Int): IO[YallmoError, Chunk[SessionPointer]] =
+    storage.pageSessionPointers(after, limit).mapError(YallmoError.StorageFailed.apply)
 
   def listBlobIds: IO[YallmoError, Chunk[BlobId]] =
     storage.listBlobIds.mapError(YallmoError.StorageFailed.apply)

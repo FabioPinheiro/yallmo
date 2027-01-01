@@ -6,6 +6,7 @@ import fmgp.yallmo.orchestration.*
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.{FileAlreadyExistsException, Files, LinkOption, NoSuchFileException, Path, StandardOpenOption}
+import java.time.Instant
 import scala.jdk.CollectionConverters.*
 import zio.*
 
@@ -26,6 +27,8 @@ private[orchestration] final class StorageFS(
     lock: Semaphore,
     uploads: BlobOpsUtils.Registry
 ) extends Storage {
+  // Read and publish only under the root lock. None means the next lookup must rebuild from disk.
+  private var sessionHeadIndex: Option[SessionHeadIndex] = None
 
   override def readBlob(blobId: BlobId, awaitTimeout: Duration = Duration.Zero): IO[YallmoError, Blob] =
     BlobOpsUtils.read(this, uploads, blobId, awaitTimeout)
@@ -37,6 +40,42 @@ private[orchestration] final class StorageFS(
     store.get(id).map(_.map { case DecodedArtifact.Msg(stored) => Message(stored.id, stored.value, stored.inference) })
 
   override def listMessages: IO[YallmoError, Chunk[Message]] = lock.withPermit(store.listMessages)
+
+  override def pageMessages(before: Option[(Instant, MessageId)], limit: Int): IO[YallmoError, Chunk[Message]] =
+    lock.withPermit(store.pageMessages(before, limit))
+
+  override def pageChildren(
+      parent: MessageId,
+      before: Option[(Instant, MessageId)],
+      limit: Int
+  ): IO[YallmoError, Chunk[Message]] =
+    lock.withPermit(store.pageChildren(parent, before, limit))
+
+  override def childCounts(ids: Chunk[MessageId]): IO[YallmoError, Chunk[Int]] =
+    lock.withPermit(store.childCounts(ids))
+
+  override def sessionHeads(
+      ids: Chunk[MessageId],
+      perHead: Int
+  ): IO[YallmoError, Chunk[Chunk[(SessionId, Option[String])]]] =
+    if ids.isEmpty || perHead <= 0 then ZIO.succeed(ids.map(_ => Chunk.empty))
+    else lock.withPermit(loadSessionHeadIndex).map(_.lookup(ids, perHead))
+
+  override def pageSessionPointers(after: Option[SessionId], limit: Int): IO[YallmoError, Chunk[SessionPointer]] =
+    if limit <= 0 then ZIO.succeed(Chunk.empty)
+    else lock.withPermit(loadSessionHeadIndex).map(_.page(after, limit))
+
+  private def loadSessionHeadIndex: IO[YallmoError, SessionHeadIndex] = ZIO.suspendSucceed {
+    sessionHeadIndex match {
+      case Some(index) => ZIO.succeed(index)
+      case None =>
+        StorageFiles.list(root).flatMap { ids =>
+          ZIO.foldLeft(ids)(SessionHeadIndex.empty) { (index, id) =>
+            readState(id).map(index.updated(id, None, _))
+          }.tap(index => ZIO.succeed { sessionHeadIndex = Some(index) })
+        }
+    }
+  }
 
   override def putMessage(message: Message): IO[YallmoError, Message] =
     lock.withPermit {
@@ -93,7 +132,7 @@ private[orchestration] final class StorageFS(
         }
         now <- Clock.instant
         state = SessionRecords.created(agentIds, info, now)
-        _ <- StorageFiles.write(root, id, state).uninterruptible
+        _ <- writeState(id, None, state)
       } yield Session(id, state.agentIds, Seq.empty, state.meta, state.info)
     }
 
@@ -119,7 +158,7 @@ private[orchestration] final class StorageFS(
         for {
           previous <- readState(id)
           updated <- change(previous)
-          _ <- StorageFiles.write(root, id, updated).unless(updated == previous).uninterruptible
+          _ <- writeState(id, Some(previous), updated).unless(updated == previous)
         } yield updated
       }
       .flatMap(sessionFrom(id, _))
@@ -133,7 +172,7 @@ private[orchestration] final class StorageFS(
         for {
           state <- readState(id)
           updated = if state.agentIds.contains(agentId) then state else state.copy(agentIds = state.agentIds :+ agentId)
-          _ <- StorageFiles.write(root, id, updated).unless(updated == state).uninterruptible
+          _ <- writeState(id, Some(state), updated).unless(updated == state)
         } yield updated
       }
       .flatMap(sessionFrom(id, _))
@@ -153,9 +192,9 @@ private[orchestration] final class StorageFS(
           // masking is not rollback/crash recovery. Stale-head and invalid-chain rejections write nothing.
           updated <- (for {
             _ <- ZIO.foreachDiscard(messages)(message => store.put(message))
-            head = messages.lastOption.map(_.id)
-            _ <- StorageFiles.write(root, id, state.copy(head = head))
-          } yield state.copy(head = head)).uninterruptible
+            next = state.copy(head = messages.lastOption.map(_.id))
+            _ <- writeState(id, Some(state), next)
+          } yield next).uninterruptible
         } yield updated
       }
       .flatMap(sessionFrom(id, _))
@@ -174,8 +213,9 @@ private[orchestration] final class StorageFS(
             .unless(state.head == expectedHead)
           inventory <- store.listMessages.map(_.map(m => m.id -> m).toMap)
           _ <- StoreageUtils.ancestry(inventory, newHead)
-          _ <- StorageFiles.write(root, id, state.copy(head = newHead)).uninterruptible
-        } yield state.copy(head = newHead)
+          next = state.copy(head = newHead)
+          _ <- writeState(id, Some(state), next)
+        } yield next
       }
       .flatMap(sessionFrom(id, _))
 
@@ -236,7 +276,7 @@ private[orchestration] final class StorageFS(
         messages <- StoreageUtils.ancestry(inventory, Some(at))
         now <- Clock.instant
         forked = SessionRecords.fork(target, messages, now)
-        _ <- StorageFiles.write(root, target, forked.ref).uninterruptible
+        _ <- writeState(target, None, forked.ref)
       } yield forked
     }
 
@@ -244,6 +284,15 @@ private[orchestration] final class StorageFS(
     messagesFrom(state.head).map(messages => Session(id, state.agentIds, messages, state.meta, state.info))
 
   private def readState(id: SessionId): IO[YallmoError, SessionRef] = StorageFiles.read(root, id)
+
+  private def writeState(id: SessionId, previous: Option[SessionRef], next: SessionRef): IO[YallmoError, Unit] =
+    ZIO.suspendSucceed {
+      val cached = sessionHeadIndex
+      sessionHeadIndex = None
+      StorageFiles.write(root, id, next).map { _ =>
+        sessionHeadIndex = cached.map(_.updated(id, previous, next))
+      }
+    }.uninterruptible
 
   private def messagesFrom(head: Option[MessageId]): IO[YallmoError, Chunk[Message]] =
     head.fold[IO[YallmoError, Chunk[Message]]](ZIO.succeed(Chunk.empty)) { messageId =>

@@ -102,6 +102,29 @@ final class OrchestratorWSClient private[webharness] (
 
   def sessions(): Future[List[SessionSummary]] =
     request[Empty, SessionsList.Result](SessionsList.method, Empty()).map(_.toList)
+
+  private[webharness] def sessionPage(
+      params: SessionsPage.Params,
+      cancelled: () => Boolean
+  ): Future[SessionsPage.Result] = {
+    val context = generation
+    def active = !cancelled() && context == generation
+    def ascending(left: SessionId, right: SessionId): Boolean = left.value.compareTo(right.value) < 0
+
+    if !active then Future.failed(new RuntimeException("Session page retired"))
+    else
+      request[SessionsPage.Params, SessionsPage.Result](SessionsPage.method, params, () => active).transform { result =>
+        if !active then Failure(new RuntimeException("Session page retired"))
+        else result.flatMap { page =>
+          val ids = page.sessions.map(_.id)
+          val valid = ids.size <= math.min(params.limit, SessionsPage.MaxSessions) &&
+            params.after.forall(after => ids.headOption.forall(ascending(after, _))) &&
+            ids.zip(ids.drop(1)).forall(ascending) && page.next.forall(ids.lastOption.contains)
+          if valid then Success(page) else Failure(new RuntimeException("Invalid session page"))
+        }
+      }
+  }
+
   def session(id: String): Future[SessionSnapshot] =
     Future
       .fromTry(Try(SessionId.from(id).fold(reason => throw new IllegalArgumentException(reason), identity)))
@@ -135,6 +158,54 @@ final class OrchestratorWSClient private[webharness] (
             }
           }
     read(0, None, None)
+  }
+
+  /** Read public headers without publishing them: only the requesting route can admit the page. */
+  private[webharness] def messagePage(
+      params: MessagesPage.Params,
+      cancelled: () => Boolean
+  ): Future[MessagesPage.Result] = {
+    val context = generation
+    def active = !cancelled() && context == generation
+    def older(left: MessagesPage.Cursor, right: MessagesPage.Cursor): Boolean = {
+      val time = left.timestamp.compareTo(right.timestamp)
+      time < 0 || (time == 0 && MessageId.value(left.id).compareTo(MessageId.value(right.id)) < 0)
+    }
+
+    if !active then Future.failed(new RuntimeException("Message page retired"))
+    else
+      request[MessagesPage.Params, MessagesPage.Result](MessagesPage.method, params, () => active).transform { result =>
+        if !active then Failure(new RuntimeException("Message page retired"))
+        else result.flatMap { page =>
+          val messages = page.messages
+          val ids = messages.map(_.id)
+          def validOrder = params.head match {
+            case Some(head) =>
+              params.before.isEmpty && params.parent.isEmpty && ids.headOption.contains(head) && page.next.isEmpty &&
+              messages.zip(messages.drop(1)).forall { case (child, parent) => child.parentId.contains(parent.id) } &&
+              messages.lastOption.flatMap(_.parentId).forall(id => !ids.contains(id))
+            case None =>
+              val keys = messages.map(message => MessagesPage.Cursor(message.timestamp, message.id))
+              params.parent.forall(parent => messages.forall(m => m.id != parent && m.parentId.contains(parent))) &&
+              params.before.forall(before => keys.headOption.forall(older(_, before))) &&
+              keys.zip(keys.drop(1)).forall { case (newer, previous) => older(previous, newer) } &&
+              page.next.forall(keys.lastOption.contains)
+          }
+          def validGraph = if params.graph then
+            page.graph.exists { details =>
+              val pointers = details.flatMap(_.sessions).map(_.id)
+              val maxPointersPerHead = 8
+              details.map(_.id) == ids && pointers.distinct.size == pointers.size && details.forall { detail =>
+                detail.childCount >= 0 && detail.sessions.size <= maxPointersPerHead &&
+                (!detail.moreSessions || detail.sessions.size == maxPointersPerHead)
+              }
+            }
+          else page.graph.isEmpty
+          val valid = messages.size <= math.min(params.limit, MessagesPage.MaxMessages) &&
+            messages.forall(_.content.isEmpty) && ids.distinct.size == ids.size && validOrder && validGraph
+          if valid then Success(page) else Failure(new RuntimeException("Invalid message page"))
+        }
+      }
   }
 
   private def readEventText(token: String, cancelled: () => Boolean): Future[String] = {
@@ -407,10 +478,15 @@ final class OrchestratorWSClient private[webharness] (
     }
   }
 
-  private def request[P: JsonCodec, A: JsonDecoder](method: String, params: P): Future[A] = {
+  private def request[P: JsonCodec, A: JsonDecoder](
+      method: String,
+      params: P,
+      active: () => Boolean = () => true
+  ): Future[A] = {
     val handshake = ready
     handshake.future.flatMap { _ =>
       if handshake ne ready then Future.failed(new RuntimeException("Connection changed"))
+      else if !active() then Future.failed(new RuntimeException("Request retired"))
       else send[P, A](method, params)
     }
   }

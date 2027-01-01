@@ -3,7 +3,7 @@ package fmgp.yallmo.webharness
 import com.raquo.laminar.api.L.*
 import fmgp.yallmo.clientharness.ControlAction
 import fmgp.yallmo.model.{AgentId, BlobId, MessageId}
-import fmgp.yallmo.server.protocol.YallmoProtocol.{MessageSnapshot, SessionState}
+import fmgp.yallmo.server.protocol.YallmoProtocol.{MessageSnapshot, MessagesPage, SessionState}
 import org.scalajs.dom
 import scala.concurrent.Future
 import scala.concurrent.ExecutionContext.Implicits.global
@@ -69,6 +69,18 @@ object App {
           message
         }
     }
+    def loadPage(version: Long, params: MessagesPage.Params, active: () => Boolean): Future[MessagesPage.Result] =
+      for {
+        page <- client.messagePage(params, () => !active())
+        _ <- messageRepository.flatMap { case (_, repository) =>
+          if !active() then Future.successful(())
+          else
+            runRepository(
+              repository.rememberPage(version, page.messages, active).mapError(error => new RuntimeException(error.toString))
+            )
+        }
+      } yield page
+
     val providers = new ProvidersModel(
       () => client.providers(),
       client.startProviderLogin,
@@ -198,10 +210,10 @@ object App {
       () => { connecting.set(true); connection.set("Connecting…") },
       info => {
         connecting.set(false)
-        val graphOwnsInventory = route.now() == ViewRoute.Graph
+        val view = route.now()
         restart.configure(info)
         ownAuthors.set(info.identity.agentIds.toList.map(AgentId.value))
-        chat.configure(info, refreshSessions = !graphOwnsInventory)
+        chat.configure(info, refreshSessions = view != ViewRoute.Graph && view != ViewRoute.GraphExplorer)
         titles.configure(info)
         archives.configure(info)
         heads.configure(info)
@@ -212,6 +224,7 @@ object App {
         voice.configure(info)
         liveVoice.configure(info)
         providers.configure(info)
+        // Explorer loads on the transition below, or on this refresh if reconnect reused the open socket.
         refresh.emit(())
         connected.set(true)
         connection.set(if OrchestratorWSClient.canChat(info) then "" else "Read only")
@@ -281,6 +294,9 @@ object App {
       case (ViewRoute.Graph, _, selected) => selected
       case (_, active, _)                 => Option.when(active.nonEmpty)(active)
     }
+    val chatSidebar = ChatView.sidebar(chat, () => openChat(), sidebarSession, sessionNavigation.select)
+    val explorerSessions = new GraphExplorerSessions(() => sidebarOpen.set(false))
+    val explorerSidebar = explorerSessions.view()
     def unavailable(): Unit =
       notifications.publish(UiNotice("This control is not available right now.", "warn"))
     def focus(selector: String): Unit = if !WebKeyboard.focus(selector) then unavailable()
@@ -373,6 +389,7 @@ object App {
       restartView.confirmation,
       SessionCreateDialog(sessionCreations, () => settings.close()),
       route.signal.distinct.changes --> (_ => sessionCreations.cancel()),
+      route.signal.map(_ != ViewRoute.GraphExplorer).distinct --> chat.setActivityEnabled,
       sessionCreations.created.events --> { snapshot =>
         chat.acceptTitleInfo(snapshot)
         notifications.publish(UiNotice("Session created. Open it from the conversation list."))
@@ -526,7 +543,9 @@ object App {
               )
             }
           ),
-          ChatView.sidebar(chat, () => openChat(), sidebarSession, sessionNavigation.select)
+          child <-- route.signal.map(_ == ViewRoute.GraphExplorer).distinct.map {
+            if _ then explorerSidebar else chatSidebar
+          }
         ),
         topHidden.set
       ),
@@ -603,6 +622,20 @@ object App {
                   getMessage,
                   graphControls.ref,
                   () => settings.close()
+                )
+              case ViewRoute.GraphExplorer =>
+                GraphExplorerView(
+                  connected.signal,
+                  refresh.events,
+                  () => Option.when(
+                    connected.now() && !repositoryClosed && route.now() == ViewRoute.GraphExplorer &&
+                      ViewRoute.parse(dom.window.location.hash) == ViewRoute.GraphExplorer
+                  )(client.connectionVersion),
+                  client,
+                  loadPage,
+                  getMessage,
+                  explorerSessions,
+                  notifications.publish
                 )
               case ViewRoute.Agents =>
                 listPage(

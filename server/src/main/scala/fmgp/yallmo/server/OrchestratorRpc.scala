@@ -7,12 +7,15 @@ import fmgp.yallmo.model.{
   BlobUploadLimits,
   Message,
   MessageId,
+  MessagePayload,
+  ToolExchanges,
   User,
   UserId,
   YallmoError
 }
 import fmgp.yallmo.orchestration.{
   BlobUploader,
+  EventScope,
   EventSession,
   EventUpdate,
   OrchestrationEvents,
@@ -120,11 +123,13 @@ private[server] final class OrchestratorRpc(
   private val methods = List(
     Initialize.method,
     SessionsList.method,
+    SessionsPage.method,
     SessionsGet.method,
     SessionsState.method,
     MessagesRead.method,
     EventsRead.method,
     MessagesList.method,
+    MessagesPage.method,
     MessagesAncestors.method,
     AgentsList.method,
     ToolsList.method,
@@ -191,7 +196,7 @@ private[server] final class OrchestratorRpc(
       then invalidRequest
       else {
         val result = fields.getOrElse("params", Json.Obj()) match {
-          case params: Json.Obj => invoke(method.getOrElse(""), params, connection)
+          case params: Json.Obj => invoke(method.getOrElse(""), params, connection, id.getOrElse(Json.Null))
           case _                => ZIO.fail(JsonRpc.Error.InvalidParams)
         }
         ZIO.logAnnotate("rpcMethod", method.getOrElse("").take(80)) {
@@ -219,7 +224,12 @@ private[server] final class OrchestratorRpc(
   private def invalidRequest: UIO[Option[Reply]] =
     ZIO.some(Reply(JsonRpc.Failure(Json.Null, JsonRpc.Error.InvalidRequest).toJson, Json.Null))
 
-  private def invoke(method: String, params: Json.Obj, connection: Connection): IO[JsonRpc.Error, Json] =
+  private def invoke(
+      method: String,
+      params: Json.Obj,
+      connection: Connection,
+      responseId: Json
+  ): IO[JsonRpc.Error, Json] =
     if method == Initialize.method then
       decode[Initialize.Params](params).flatMap { request =>
         val userId = connection.principal.orElse(request.userId)
@@ -333,11 +343,12 @@ private[server] final class OrchestratorRpc(
           case EventsRead.method =>
             decode[EventsRead.Params](params).flatMap(connection.pages.read).flatMap(encode(_))
           case SessionsActivity.method =>
-            decode[SessionsActivity.Params](params).flatMap(request =>
-              master.events
-                .activitySnapshot(request.scope.domain)
-                .flatMap(activity => encode(SessionsActivity.Result(master.events.streamId, activity)))
-            )
+            decode[SessionsActivity.Params](params).flatMap { request =>
+              ZIO.fail(JsonRpc.Error.InvalidParams).unless(supportsActivity(request.scope.domain)) *>
+                master.events
+                  .activitySnapshot(request.scope.domain)
+                  .flatMap(activity => encode(SessionsActivity.Result(master.events.streamId, activity)))
+            }
           case EventsSubscribe.method =>
             decode[EventsSubscribe.Params](params).flatMap(subscribeEvents(_, connection))
           case EventsSubscriptions.method =>
@@ -358,6 +369,8 @@ private[server] final class OrchestratorRpc(
             )
           case SessionsList.method =>
             decode[Empty](params) *> domain(master.listSessions).flatMap(values => encode(values.sortBy(_.id.value)))
+          case SessionsPage.method =>
+            decode[SessionsPage.Params](params).flatMap(sessionPage(_, responseId))
           case SessionsState.method =>
             decode[SessionsState.Params](params)
               .flatMap(request => domain(master.loadSession(request.sessionId)))
@@ -441,6 +454,8 @@ private[server] final class OrchestratorRpc(
             decode[Empty](params) *> domain(master.listMessages).flatMap(values =>
               encode(values.map(MessageSnapshot.from))
             )
+          case MessagesPage.method =>
+            decode[MessagesPage.Params](params).flatMap(messagePage(_, responseId)).flatMap(encode(_))
           case AgentsList.method =>
             decode[Empty](params) *> domain(master.listAgentIds).flatMap { values =>
               encode((values ++ Chunk.fromIterable(humans.values).flatMap(actors)).distinct.sortBy(AgentId.value))
@@ -632,6 +647,11 @@ private[server] final class OrchestratorRpc(
         }
       } yield result
 
+  private def supportsActivity(scope: EventScope): Boolean = scope match {
+    case EventScope.Messages | EventScope.Graph => false
+    case _                                      => true
+  }
+
   private def subscribeEvents(request: EventsSubscribe.Params, connection: Connection): IO[JsonRpc.Error, Json] =
     ZIO.uninterruptibleMask { restore =>
       for {
@@ -640,6 +660,9 @@ private[server] final class OrchestratorRpc(
           .unless(
             request.nonce.nonEmpty && request.nonce.length <= 128 && request.nonce.forall(c => c >= '!' && c <= '~')
           )
+        _ <- ZIO
+          .fail(JsonRpc.Error.InvalidParams)
+          .when(!supportsActivity(request.scope.domain) && request.activity.contains(true))
         subscription <- connection.state.modifyZIO { current =>
           for {
             _ <- ZIO
@@ -688,32 +711,40 @@ private[server] final class OrchestratorRpc(
         }
         result <- restore {
           for {
-            snapshot <- domain(master.events.snapshot(request.scope match {
+            snapshot <- domain(request.scope match {
+              case SubscriptionScope.Messages() | SubscriptionScope.Graph() =>
+                ZIO.succeed(((Chunk.empty[Message], Chunk.empty[EventSession]), subscription.startSequence))
               case _: SubscriptionScope.All =>
-                for {
-                  messages <- master.listMessages
-                  summaries <- master.listSessions
-                  sessions <- ZIO.foreach(summaries)(summary =>
-                    master.loadSession(summary.id).either.map(outcome => eventSessionSnapshot(summary, outcome, 0L))
-                  )
-                } yield (messages, sessions)
+                master.events.snapshot {
+                  for {
+                    messages <- master.listMessages
+                    summaries <- master.listSessions
+                    sessions <- ZIO.foreach(summaries)(summary =>
+                      master.loadSession(summary.id).either.map(outcome => eventSessionSnapshot(summary, outcome, 0L))
+                    )
+                  } yield (messages, sessions)
+                }
               case _: SubscriptionScope.Sessions =>
-                master.listSessions.map(summaries =>
-                  (
-                    Chunk.empty[Message],
-                    summaries.map(s =>
-                      EventSession(s.id, s.agentIds, s.messageCount, None, 0L, meta = s.meta, info = s.info)
+                master.events.snapshot {
+                  master.listSessions.map(summaries =>
+                    (
+                      Chunk.empty[Message],
+                      summaries.map(s =>
+                        EventSession(s.id, s.agentIds, s.messageCount, None, 0L, meta = s.meta, info = s.info)
+                      )
                     )
                   )
-                )
+                }
               case SubscriptionScope.Session(id) =>
-                master
-                  .loadSession(id)
-                  .map(session => (Chunk.fromIterable(session.messages), Chunk(EventSession.from(session, 0L))))
-                  .catchSome { case YallmoError.StorageFailed(_: YallmoError.SessionNotFound) =>
-                    ZIO.succeed((Chunk.empty[Message], Chunk.empty[EventSession]))
-                  }
-            }))
+                master.events.snapshot {
+                  master
+                    .loadSession(id)
+                    .map(session => (Chunk.fromIterable(session.messages), Chunk(EventSession.from(session, 0L))))
+                    .catchSome { case YallmoError.StorageFailed(_: YallmoError.SessionNotFound) =>
+                      ZIO.succeed((Chunk.empty[Message], Chunk.empty[EventSession]))
+                    }
+                }
+            })
             ((messages, sessions), revision) = snapshot
             _ <- subscription.check.mapError(_ =>
               JsonRpc.Error(ErrorCode.Busy, "Event subscription invalidated; resubscribe")
@@ -820,6 +851,129 @@ private[server] final class OrchestratorRpc(
           RpcWire.size(JsonRpc.Success(Json.Str("\u0000" * 128), result).toJson) > RpcWire.MaxMessageBytes
         )
     } yield result
+
+  private def sessionPage(request: SessionsPage.Params, responseId: Json): IO[JsonRpc.Error, Json] =
+    for {
+      _ <- ZIO.fail(JsonRpc.Error.InvalidParams).unless(request.limit > 0 && request.limit <= SessionsPage.MaxSessions)
+      candidates <- domain(master.pageSessionPointers(request.after, request.limit + 1))
+      empty <- encode(SessionsPage.Result(Chunk.empty, None))
+      result <- {
+        def fit(sessions: Chunk[SessionsPage.Pointer], previous: Json): IO[JsonRpc.Error, Json] = {
+          val index = sessions.size
+          if index == request.limit || index == candidates.size then ZIO.succeed(previous)
+          else {
+            val entry = candidates(index)
+            val items = sessions :+ SessionsPage.Pointer(entry.id, entry.head, entry.title, entry.archived)
+            val next = Option.when(index + 1 < candidates.size)(entry.id)
+            encode(SessionsPage.Result(items, next)).flatMap { page =>
+              if RpcWire.size(JsonRpc.Success(responseId, page).toJson) <= SessionsPage.MaxBytes then fit(items, page)
+              else if index > 0 then ZIO.succeed(previous)
+              else ZIO.fail(JsonRpc.Error(ErrorCode.Rejected, "Session pointer exceeds page limit"))
+            }
+          }
+        }
+        fit(Chunk.empty, empty)
+      }
+    } yield result
+
+  private def messagePage(request: MessagesPage.Params, responseId: Json): IO[JsonRpc.Error, MessagesPage.Result] =
+    for {
+      _ <- ZIO
+        .fail(JsonRpc.Error.InvalidParams)
+        .unless(
+          request.limit > 0 && request.limit <= MessagesPage.MaxMessages &&
+            !(request.head.nonEmpty && (request.before.nonEmpty || request.parent.nonEmpty))
+        )
+      before = request.before.map(cursor => (cursor.timestamp, cursor.id))
+      candidates <- (request.head, request.parent) match {
+        case (Some(head), _)   => messagePageAncestry(head, request.limit)
+        case (_, Some(parent)) => domain(master.pageChildren(parent, before, request.limit + 1))
+        case _                 => domain(master.pageMessages(before, request.limit + 1))
+      }
+      graph <- if request.graph then messagePageDetails(candidates, request.limit).asSome else ZIO.none
+      result <- {
+        val emptyGraph = graph.map(_ => Chunk.empty[MessagesPage.Detail])
+        def fit(page: MessagesPage.Result, bytes: Long): IO[JsonRpc.Error, MessagesPage.Result] = {
+          val index = page.messages.size
+          if index == request.limit || index == candidates.size then ZIO.succeed(page)
+          else {
+            val header = MessageSnapshot.from(candidates(index))
+            val next = Option.when(request.head.isEmpty && index + 1 < candidates.size)(
+              MessagesPage.Cursor(header.timestamp, header.id)
+            )
+            val detail = graph.map(_(index))
+            for {
+              encodedHeader <- encode(header)
+              detailBytes <- detail.fold[IO[JsonRpc.Error, Long]](ZIO.succeed(0L))(
+                value => encode(value).map(json => RpcWire.size(json.toJson).toLong)
+              )
+              empty <- encode(MessagesPage.Result(Chunk.empty, next, emptyGraph))
+              // Measure the envelope with empty arrays; entries add only their encoded sizes and one comma per array.
+              commas = if index == 0 then 0 else if request.graph then 2 else 1
+              arrayBytes = bytes + RpcWire.size(encodedHeader.toJson) + detailBytes + commas
+              totalBytes = arrayBytes + RpcWire.size(JsonRpc.Success(responseId, empty).toJson)
+              result <-
+                if totalBytes <= MessagesPage.TargetMaxBytes then
+                  fit(
+                    MessagesPage.Result(
+                      page.messages :+ header,
+                      next,
+                      page.graph.zip(detail).map((items, item) => items :+ item)
+                    ),
+                    arrayBytes
+                  )
+                else if index > 0 then ZIO.succeed(page)
+                else ZIO.fail(JsonRpc.Error(ErrorCode.Rejected, "Message header exceeds page limit"))
+            } yield result
+          }
+        }
+        fit(MessagesPage.Result(Chunk.empty, None, emptyGraph), 0L)
+      }
+    } yield result
+
+  private def messagePageAncestry(head: MessageId, limit: Int): IO[JsonRpc.Error, Chunk[Message]] = {
+    def loop(next: Option[MessageId], messages: Chunk[Message], seen: Set[MessageId]): IO[JsonRpc.Error, Chunk[Message]] =
+      next match {
+        case Some(id) if messages.size < limit =>
+          for {
+            _ <- ZIO.fail(JsonRpc.Error.InternalError).when(seen.contains(id))
+            found <- domain(master.getMessage(id))
+            message <- ZIO.fromOption(found).orElseFail(JsonRpc.Error(ErrorCode.NotFound, "Message ancestry unavailable"))
+            ancestry <- loop(message.parentId, messages :+ message, seen + id)
+          } yield ancestry
+        case _ => ZIO.succeed(messages)
+      }
+    loop(Some(head), Chunk.empty, Set.empty)
+  }
+
+  private def messagePageDetails(candidates: Chunk[Message], limit: Int): IO[JsonRpc.Error, Chunk[MessagesPage.Detail]] = {
+    val messages = candidates.take(limit)
+    val ids = messages.map(_.id)
+    val byId = candidates.map(message => message.id -> message).toMap
+    val maxPointers = 8
+    for {
+      counts <- domain(master.childCounts(ids))
+      sessions <- domain(master.sessionHeads(ids, maxPointers + 1))
+      details <- ZIO.foreach(messages.zipWithIndex) { (message, index) =>
+        val pointers = sessions(index)
+        val paired = (message.payload, message.parentId) match {
+          case (_: MessagePayload.ToolOutput, Some(parentId)) =>
+            val parent = byId.get(parentId).fold(domain(master.getMessage(parentId)))(parent => ZIO.some(parent))
+            parent.map(_.exists(parent => ToolExchanges.validate(Seq(parent, message)).isRight))
+          case _ => ZIO.succeed(false)
+        }
+        paired.map { pairedWithParent =>
+          MessagesPage.Detail(
+            message.id,
+            counts(index),
+            pointers.take(maxPointers).map { case (id, title) => MessagesPage.Pointer(id, title) },
+            pointers.size > maxPointers,
+            pairedWithParent
+          )
+        }
+      }
+    } yield details
+  }
 
   private def messageAncestors(request: MessagesAncestors.Params): IO[JsonRpc.Error, MessagesAncestors.Result] =
     for {

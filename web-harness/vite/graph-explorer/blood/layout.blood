@@ -1,0 +1,205 @@
+namespace explorer
+
+priv const CARD: f32 = 284.0
+priv const HEADER: f32 = 56.0
+priv const ROW: f32 = 33.0
+priv const ROW_INSET: f32 = 10.0
+priv const ROW_GAP: f32 = 4.0
+priv const GAP: f32 = 30.0
+priv const LANE_SPACING: f32 = 326.0
+
+priv fn header_fits(s: Scene, height: f32) -> bool { s.semantic != LIVE || height >= HEADER }
+priv fn row_top(row: u64) -> f32 { HEADER + row.to_f32() * ROW }
+priv fn row_fits(height: f32, row: u64) -> bool { row_top(row) + ROW + ROW_GAP <= height }
+
+priv fn lane_x(lane: u64) -> f32 {
+    let distance = ((lane + 1) / 2).to_f32() * LANE_SPACING
+    if lane % 2 == 0 { distance } else { -distance }
+}
+
+priv fn layout(mut s: Scene) { layout_from(mut s, s.anchor) }
+
+priv fn layout_from(mut s: Scene, previous_anchor: i32) {
+    if s.semantic == LIVE {
+        freeze_live_layout(mut s)
+        s.anchor = display_handle(s, s.anchor)
+        s.focus = display_handle(s, s.focus)
+    }
+    layout_targets(mut s)
+    if s.semantic == LIVE {
+        // If folding replaces the anchor, pin its replacement to the old header.
+        if previous_anchor >= 0 && s.anchor >= 0 && previous_anchor != s.anchor {
+            let i = s.anchor.to_u64()
+            s.xs[i] = s.xs[previous_anchor.to_u64()]
+            s.ys[i] = s.ys[previous_anchor.to_u64()]
+        }
+        start_live_layout(mut s)
+    }
+}
+
+priv fn layout_targets(mut s: Scene) {
+    if s.semantic == LIVE { layout_display_ranks(mut s) }
+    let expanded: u32 = 0
+    for level in 0..(s.max_level + 1) { s.row_heights[level] = 0.0 }
+    for slot in 0..s.count.to_u64() {
+        let i = s.handles[slot].to_u64()
+        if hidden_member(s, i) {
+            s.shown[i] = 0
+            s.target_h[i] = 0.0
+            continue
+        }
+        let folded = turn_folded(s, i)
+        if s.semantic != 0 && !folded { s.sections[i].messages = semantic_visible_count(s, i) }
+        let selected = i.to_i32() == s.focus && s.message >= 0
+        let open = if header_only(s, i) || folded { false }
+            else if s.mode != 1 { s.mode == 2 }
+            else if s.semantic == LIVE && selected { true }
+            else if s.overrides[i] != 0 { s.overrides[i] > 0 }
+            else if s.semantic == LIVE { i.to_i32() == s.zoom_target ||
+                (s.zoom_target < 0 && i.to_i32() == s.latest && s.semantic_exchanges[i].kind == 0 && section_turn(s, s.latest) < 0) }
+            else { i.to_i32() == s.zoom_target || selected || i.to_i32() == s.latest }
+        s.shown[i] = if open { 1 } else { 0 }
+        expanded = expanded + s.shown[i]
+        let height = HEADER + if open { s.sections[i].messages.to_f32() * ROW + 8.0 } else { 0.0 }
+        s.target_h[i] = height
+        let level = s.levels[i].to_u64()
+        s.row_heights[level] = max(s.row_heights[level], height)
+    }
+    s.tops[0] = 0.0
+    for i in 1..(s.max_level + 1) { s.tops[i] = s.tops[i - 1] + s.row_heights[i - 1] + GAP }
+    for slot in 0..s.count.to_u64() {
+        let i = s.handles[slot].to_u64()
+        s.target_y[i] = s.tops[s.levels[i].to_u64()]
+    }
+    s.expanded = expanded
+    s.animating = 1
+    s.dirty = 1
+}
+
+priv fn reset_layout(mut s: Scene) -> (f32, bool) {
+    s.mode = 1
+    s.zoom_target = -1
+    s.zoom_pair_target = -1
+    s.zoom_turn = -1
+    s.initial_turn = true
+    s.anchor = -1
+    s.focus = -1
+    s.message = -1
+    s.jump_reveal = false
+    s.reflow = 0
+    if s.semantic != 0 { clear_semantic_pair_overrides(mut s) }
+    if s.semantic == LIVE {
+        for id in 0..CAPACITY { s.turn_member_overrides[id] = 0 }
+    }
+    for slot in 0..s.count.to_u64() {
+        let i = s.handles[slot].to_u64()
+        s.overrides[i] = 0
+        s.turn_overrides[i] = 0
+    }
+    s.motion = 0.0
+    layout_targets(mut s)
+    let bottom: f32 = 0.0
+    let has_unknown = false
+    for slot in 0..s.count.to_u64() {
+        let i = s.handles[slot].to_u64()
+        snap_section(mut s, i)
+        bottom = max(bottom, s.ys[i] + s.heights[i])
+        let parent = s.sections[i].parent
+        if parent >= 0 && !loaded(s, parent.to_u64()) { has_unknown = true }
+    }
+    s.animating = 0
+    rebuild_spatial_index(mut s)
+    (bottom, has_unknown)
+}
+
+priv fn snap_section(mut s: Scene, i: u64) {
+    s.xs[i] = lane_x(s.lanes[i])
+    s.ys[i] = s.target_y[i]
+    s.heights[i] = s.target_h[i]
+}
+
+priv fn delta_anchor(s: Scene) -> i32 {
+    if s.focus >= 0 { s.focus } else if s.anchor >= 0 { s.anchor } else {
+        nearest_section(s, world_x(s, s.width * 0.5), world_y(s, s.height * 0.5))
+    }
+}
+
+priv fn reflow_layout(mut s: Scene, anchor: i32) {
+    s.anchor = anchor
+    s.reflow = 1
+    layout(mut s)
+    for slot in 0..s.count.to_u64() {
+        let i = s.handles[slot].to_u64()
+        // New groups have no previous positions; established groups ease from
+        // their current (possibly still in flight) geometry.
+        if s.staged[i] >= 0 { snap_section(mut s, i) }
+    }
+}
+
+priv fn update_legacy_zoom_detail(mut s: Scene, zoom: f32, nearest: i32) {
+    // Hysteresis avoids repeatedly folding and unfolding near the same zoom.
+    let detail = if zoom >= 1.55 || (zoom > 1.27 && s.zoom_target >= 0) { nearest } else { -1 }
+    if detail != s.zoom_target {
+        s.zoom_target = detail
+        if s.mode == 1 {
+            s.anchor = if s.reflow != 0 && s.focus >= 0 { s.focus } else { nearest }
+            layout(mut s)
+        }
+    }
+}
+
+priv fn set_detail_mode(mut s: Scene, mode: u32) {
+    let anchor = if s.focus >= 0 { s.focus } else { s.latest }
+    let previous_anchor = display_handle(s, anchor)
+    s.mode = mode
+    s.anchor = anchor
+    s.message = -1
+    layout_from(mut s, previous_anchor)
+}
+
+priv fn toggle(mut s: Scene, i: u64) {
+    if header_only(s, i) { load_or_focus_header(mut s, i); return }
+    if turn_folded(s, i) { toggle_turn(mut s, i.to_i32()); return }
+    keep_turn_open(mut s, i)
+    s.focus = i.to_i32()
+    s.message = -1
+    s.anchor = s.focus
+    s.overrides[i] = if s.shown[i] == 0 { 1 } else { -1 }
+    s.mode = 1
+    layout(mut s)
+}
+
+priv fn ease(from: f32, target: f32, factor: f32) -> f32 {
+    let next = from + (target - from) * factor
+    // At large coordinates an f32 step can round back to the same value.
+    if next == from || abs(target - next) < 0.25 { target } else { next }
+}
+
+priv fn advance_layout(mut s: Scene, elapsed_ms: f32) {
+    if s.semantic == LIVE { advance_live_layout(mut s, elapsed_ms); return }
+    let anchor_x = if s.anchor >= 0 { s.xs[s.anchor.to_u64()] } else { 0.0 }
+    let anchor_y = if s.anchor >= 0 { s.ys[s.anchor.to_u64()] } else { 0.0 }
+    let factor = if s.reduced != 0 { 1.0 } else { clamp(elapsed_ms / 95.0, 0.10, 0.8) }
+    let more: u32 = 0
+    for slot in 0..s.count.to_u64() {
+        let i = s.handles[slot].to_u64()
+        let target_x = lane_x(s.lanes[i])
+        s.xs[i] = ease(s.xs[i], target_x, factor)
+        s.ys[i] = ease(s.ys[i], s.target_y[i], factor)
+        s.heights[i] = ease(s.heights[i], s.target_h[i], factor)
+        if s.xs[i] != target_x || s.ys[i] != s.target_y[i] || s.heights[i] != s.target_h[i] { more = 1 }
+    }
+    if s.anchor >= 0 {
+        let i = s.anchor.to_u64()
+        // Apply only this frame's displacement to the current camera. No
+        // cached screen coordinate can override a newer gesture or resize.
+        s.camera_x = s.camera_x + (anchor_x.to_f64() - s.xs[i].to_f64()) * s.zoom.to_f64()
+        s.camera_y = s.camera_y + (anchor_y.to_f64() - s.ys[i].to_f64()) * s.zoom.to_f64()
+    }
+    s.animating = more
+    if more == 0 {
+        s.anchor = -1
+        s.reflow = 0
+        rebuild_spatial_index(mut s)
+    }
+}

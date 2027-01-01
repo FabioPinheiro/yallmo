@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "node --test *.test.js",
+    "test": "node --test *.test.js graph-explorer/*.test.js",
     "preview": "vite preview --host 127.0.0.1",
     "test:live-audio": "playwright test --config playwright.live.config.js",
     "test:recovery": "playwright test --config playwright.recovery.config.js",

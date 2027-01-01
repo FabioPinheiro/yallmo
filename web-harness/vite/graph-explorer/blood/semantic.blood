@@ -1,0 +1,119 @@
+namespace explorer
+
+priv fn header_only(s: Scene, handle: u64) -> bool {
+    s.semantic == LIVE && s.semantic_exchanges[handle].kind >= SESSION
+}
+
+priv fn committed_message_owner(s: Scene, message: i32) -> i32 {
+    // raw_owners is validation scratch and can describe a rejected candidate.
+    for slot in 0..s.count.to_u64() {
+        let i = s.handles[slot].to_u64()
+        if header_only(s, i) { continue }
+        let raw = s.semantic_exchanges[i]
+        for row in 0..raw.raw_count.to_u64() {
+            if raw.raw_ids[row] == message { return i.to_i32() }
+        }
+    }
+    -1
+}
+
+priv fn load_or_focus_header(mut s: Scene, handle: u64) {
+    let had_message = s.message >= 0
+    s.focus = handle.to_i32()
+    s.message = -1
+    if s.semantic_exchanges[handle].kind == LAZY { s.load_request = s.focus }
+    if s.reflow != 0 || had_message { s.anchor = s.focus }
+    if had_message && s.mode == 1 { layout(mut s) }
+    s.dirty = 1
+}
+
+priv fn pair_starts(raw: SemanticExchange, row: u64) -> bool {
+    (raw.pair_starts & (1 << row.to_u32())) != 0
+}
+
+priv fn clear_semantic_pair_overrides(mut s: Scene) {
+    let limit = if s.semantic == LIVE { CAPACITY } else { FIXTURE_CAPACITY }
+    for id in 0..limit { s.semantic_pair_overrides[id] = 0 }
+}
+
+priv fn semantic_pair_selected(s: Scene, handle: u64, raw_row: u64) -> bool {
+    let raw = s.semantic_exchanges[handle]
+    s.focus == handle.to_i32() && (s.message == raw.raw_ids[raw_row] || s.message == raw.raw_ids[raw_row + 1])
+}
+
+priv fn semantic_pair_folded(s: Scene, handle: u64, raw_row: u64) -> bool {
+    let raw = s.semantic_exchanges[handle]
+    if !pair_starts(raw, raw_row) || s.mode == 2 { return false }
+    if s.mode == 0 { return true }
+    let selected = semantic_pair_selected(s, handle, raw_row)
+    if s.semantic == LIVE && selected { return false }
+    let choice = s.semantic_pair_overrides[raw.raw_ids[raw_row].to_u64()]
+    if choice != 0 { return choice < 0 }
+    if selected { return false }
+    let target = if s.semantic == LIVE { s.zoom_pair_target } else { s.zoom_target }
+    target != handle.to_i32()
+}
+
+priv fn selected_semantic_row(s: Scene) -> i32 {
+    if s.focus < 0 || s.message < 0 { return -1 }
+    let handle = s.focus.to_u64()
+    if s.shown[handle] == 0 { return -1 }
+    let raw = s.semantic_exchanges[handle]
+    let row: i32 = 0
+    let raw_row: u64 = 0
+    while raw_row < raw.raw_count.to_u64() {
+        let folded = semantic_pair_folded(s, handle, raw_row)
+        if !folded && raw.raw_ids[raw_row] == s.message { return row }
+        raw_row = raw_row + if folded { 2 } else { 1 }
+        row = row + 1
+    }
+    -1
+}
+
+priv fn keep_selected_row(mut s: Scene, previous: i32) {
+    if previous < 0 { return }
+    let row = selected_semantic_row(s)
+    if row < 0 { return }
+    let i = s.focus.to_u64()
+    let shift = (row - previous).to_f32() * ROW
+    // Move the card top without moving the selected row.
+    s.ys[i] = s.ys[i] - shift
+    s.heights[i] = s.heights[i] + shift
+    if s.semantic == LIVE { s.heights[i] = max(s.heights[i], HEADER + (row + 1).to_f32() * ROW + 4.0) }
+}
+
+priv fn semantic_visible_count(s: Scene, handle: u64) -> i32 {
+    let count = s.semantic_exchanges[handle].raw_count.to_i32()
+    for row in 0..s.semantic_exchanges[handle].raw_count.to_u64() {
+        if semantic_pair_folded(s, handle, row) { count = count - 1 }
+    }
+    count
+}
+
+priv fn semantic_raw_row(s: Scene, handle: u64, row: u64) -> u64 {
+    let raw_row: u64 = 0
+    for visible in 0..row {
+        raw_row = raw_row + if semantic_pair_folded(s, handle, raw_row) { 2 } else { 1 }
+    }
+    raw_row
+}
+
+priv fn row_message_id(s: Scene, handle: u64, row: u64) -> i32 {
+    if s.semantic == 0 { return row.to_i32() }
+    s.semantic_exchanges[handle].raw_ids[semantic_raw_row(s, handle, row)]
+}
+
+priv fn activate_semantic_pair(mut s: Scene, handle: u64, row: u64, disclosure: bool) -> bool {
+    if s.semantic == 0 || s.mode != 1 { return false }
+    let raw_row = semantic_raw_row(s, handle, row)
+    let raw = s.semantic_exchanges[handle]
+    if !pair_starts(raw, raw_row) { return false }
+    let folded = semantic_pair_folded(s, handle, raw_row)
+    if !folded && !disclosure { return false }
+    keep_turn_open(mut s, handle)
+    s.semantic_pair_overrides[raw.raw_ids[raw_row].to_u64()] = if folded { 1 } else { -1 }
+    if !folded && semantic_pair_selected(s, handle, raw_row) { s.message = -1 }
+    s.anchor = handle.to_i32()
+    layout(mut s)
+    true
+}

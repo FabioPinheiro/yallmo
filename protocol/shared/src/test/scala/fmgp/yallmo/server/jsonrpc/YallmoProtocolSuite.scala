@@ -1203,6 +1203,22 @@ final class YallmoProtocolSuite extends FunSuite {
     )
   }
 
+  test("messages.page codecs preserve nanosecond cursors and unloaded parent IDs in headers") {
+    val timestamp = Instant.parse("2026-10-23T12:00:00.123456789Z")
+    val message = Message(MessageData(agentId, Some(head), timestamp, MessagePayload.User("not delivered")))
+    val header = MessageSnapshot.from(message)
+    val cursor = MessagesPage.Cursor(timestamp, message.id)
+    val params = MessagesPage.Params(before = Some(cursor), limit = 1)
+    val result = MessagesPage.Result(Chunk(header), Some(cursor))
+
+    assertEquals("{}".fromJson[MessagesPage.Params], Right(MessagesPage.Params(None, 32)))
+    assertEquals(params.toJson.fromJson[MessagesPage.Params], Right(params))
+    assertEquals(result.toJson.fromJson[MessagesPage.Result], Right(result))
+    assertEquals(header.parentId, Some(head))
+    assertEquals(header.content, None)
+    assert(!result.toJson.contains("\"content\""))
+  }
+
   test("header omission is distinct from a loaded empty public body; content chunks are not snapshots") {
     val message = Message(MessageData(agentId, None, Instant.EPOCH, MessagePayload.User("")))
     val header = MessageSnapshot.from(message)

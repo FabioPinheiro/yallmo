@@ -331,6 +331,7 @@ final class OrchestratorRpcSuite extends ZSuite {
           Set(
             "initialize",
             "sessions.list",
+            "sessions.page",
             "sessions.get",
             "sessions.state",
             "sessions.activity",
@@ -341,6 +342,7 @@ final class OrchestratorRpcSuite extends ZSuite {
             "messages.read",
             "events.read",
             "messages.list",
+            "messages.page",
             "messages.ancestors",
             "agents.list",
             "tools.list",
@@ -369,7 +371,7 @@ final class OrchestratorRpcSuite extends ZSuite {
             "providers.login.cancel"
           )
         )
-        assertEquals(result.methods.size, 38)
+        assertEquals(result.methods.size, 40)
         assertEquals(result.notifications, List(EventsUpdate.method))
         assertEquals(error(changed).code, ErrorCode.Conflict)
         assertEquals(error(removed).code, ErrorCode.Conflict)
@@ -600,6 +602,113 @@ final class OrchestratorRpcSuite extends ZSuite {
     })
   }
 
+  testZ("sessions.page requires initialization and seeks all current pointers in exclusive ascending ID order") {
+    val ids = Chunk.fromIterable((0 to SessionsPage.MaxSessions).map(index => SessionId.unsafe(f"session-$index%02d")))
+    val title = Some("Archived title")
+    ZIO.scoped(for {
+      configured <- backend
+      master = configured.application.master
+      rpc = new OrchestratorRpc(configured)
+      viewer <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(viewer))
+      page = (params: SessionsPage.Params) => callSessionsPage(rpc, viewer, params)
+      denied <- page(SessionsPage.Params())
+      initialized <- init(rpc, viewer, None).map(success[Initialize.Result])
+      empty <- call(rpc, viewer, SessionsPage.method)
+      _ <- ZIO.foreachDiscard(ids.reverse)(id =>
+        master.createSession(
+          id,
+          Chunk(executable),
+          Option.when(id == ids(1))(SessionInfo(title = title, goals = Some("private goals")))
+        )
+      )
+      saved <- master.append(ids(1), executable, Chunk(MessagePayload.User("private transcript")))
+      _ <- master.setSessionArchived(ids(1), saved.meta.fold(0L)(_.revision), archived = true)
+      first <- page(SessionsPage.Params(limit = 2))
+      firstPage = success[SessionsPage.Result](first)
+      continued <- page(SessionsPage.Params(after = firstPage.next, limit = 1))
+      between <- page(SessionsPage.Params(after = Some(SessionId.unsafe("session-01-extra")), limit = 1))
+      default <- call(rpc, viewer, SessionsPage.method).map(success[SessionsPage.Result])
+      last <- page(SessionsPage.Params(after = default.next)).map(success[SessionsPage.Result])
+      exhausted <- page(SessionsPage.Params(after = Some(ids.last)))
+      invalid <- ZIO.foreach(Chunk(0, -1, SessionsPage.MaxSessions + 1))(limit => page(SessionsPage.Params(limit = limit)))
+      extra <- rpc
+        .handle(JsonRpc.Request(Json.Str("page"), SessionsPage.method, Json.Obj("scope" -> Json.Str("all"))).toJson, viewer)
+        .map(_.get)
+    } yield {
+      assertEquals(error(denied).code, ErrorCode.Unauthorized)
+      assertEquals(initialized.identity.role, Role.Viewer)
+      assert(initialized.methods.contains(SessionsPage.method))
+      val emptyPage = SessionsPage.Result(Chunk.empty, None)
+      assertEquals(success[SessionsPage.Result](empty), emptyPage)
+      assertEquals(success[SessionsPage.Result](exhausted), emptyPage)
+      assertEquals(
+        firstPage,
+        SessionsPage.Result(
+          Chunk(
+            SessionsPage.Pointer(ids.head, None, None, archived = false),
+            SessionsPage.Pointer(ids(1), Some(saved.messages.last.id), title, archived = true)
+          ),
+          Some(ids(1))
+        )
+      )
+      assert(!first.contains("private transcript") && !first.contains("private goals"))
+      val third = SessionsPage.Result(Chunk(SessionsPage.Pointer(ids(2), None, None, archived = false)), Some(ids(2)))
+      assertEquals(success[SessionsPage.Result](continued), third)
+      assertEquals(success[SessionsPage.Result](between), third)
+      assertEquals(default.sessions.map(_.id), ids.take(SessionsPage.MaxSessions))
+      assertEquals(default.next, Some(default.sessions.last.id))
+      assertEquals(last, SessionsPage.Result(Chunk(SessionsPage.Pointer(ids.last, None, None, archived = false)), None))
+      assert(invalid.forall(error(_) == JsonRpc.Error.InvalidParams))
+      assertEquals(error(extra), JsonRpc.Error.InvalidParams)
+    })
+  }
+
+  testZ("sessions.page bounds the encoded envelope, resumes at the last returned ID and rejects an oversized first pointer") {
+    val firstId = SessionId.unsafe("a-byte-limit")
+    val secondId = SessionId.unsafe("b-byte-limit")
+    val boundaryId = SessionId.unsafe("c-byte-limit")
+    val tailId = SessionId.unsafe("d-byte-limit")
+    val title = Some("é" * 70000)
+    val emptyTitle = SessionsPage.Result(
+      Chunk(SessionsPage.Pointer(boundaryId, None, Some(""), archived = false)),
+      Some(boundaryId)
+    )
+    val overhead = RpcWire.size(JsonRpc.Success(Json.Str("page"), emptyTitle.toJsonAST.toOption.get).toJson)
+    val available = SessionsPage.MaxBytes - overhead
+    val boundaryTitle = Some("é" * (available / 2) + "x" * (available % 2))
+    ZIO.scoped(for {
+      configured <- backend
+      master = configured.application.master
+      _ <- master.createSession(firstId, Chunk(executable), Some(SessionInfo(title = title)))
+      _ <- master.createSession(secondId, Chunk(executable), Some(SessionInfo(title = title)))
+      rpc = new OrchestratorRpc(configured)
+      viewer <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(viewer))
+      _ <- init(rpc, viewer, None)
+      first <- callSessionsPage(rpc, viewer, SessionsPage.Params())
+      firstPage = success[SessionsPage.Result](first)
+      second <- callSessionsPage(rpc, viewer, SessionsPage.Params(after = firstPage.next))
+      _ <- master.createSession(boundaryId, Chunk(executable), Some(SessionInfo(title = boundaryTitle)))
+      _ <- master.createSession(tailId, Chunk(executable))
+      boundaryParams = SessionsPage.Params(after = Some(secondId))
+      boundary <- callSessionsPage(rpc, viewer, boundaryParams)
+      rejected <- callSessionsPage(rpc, viewer, boundaryParams, Json.Str("longer-page-id"))
+    } yield {
+      assertEquals(firstPage.sessions.map(_.id), Chunk(firstId))
+      assertEquals(firstPage.next, Some(firstId))
+      val secondPage = success[SessionsPage.Result](second)
+      assertEquals(secondPage.sessions.map(_.id), Chunk(secondId))
+      assertEquals(secondPage.next, None)
+      assert(List(first, second).forall(reply => RpcWire.size(reply) <= SessionsPage.MaxBytes))
+      val boundaryPage = success[SessionsPage.Result](boundary)
+      assertEquals(boundaryPage.sessions.map(_.id), Chunk(boundaryId))
+      assertEquals(boundaryPage.next, Some(boundaryId))
+      assertEquals(RpcWire.size(boundary), SessionsPage.MaxBytes)
+      assertEquals(error(rejected), JsonRpc.Error(ErrorCode.Rejected, "Session pointer exceeds page limit"))
+    })
+  }
+
   testZ(
     "subscription capacity is per connection, independent unsubscribe releases only its slot, and disconnect releases all"
   ) {
@@ -819,6 +928,130 @@ final class OrchestratorRpcSuite extends ZSuite {
     })
   }
 
+  testZ("events.subscribe messages starts empty and delivers only confirmed public headers, including detached writes") {
+    val id = SessionId.unsafe("live-message-headers")
+    val request =
+      """{"jsonrpc":"2.0","id":"headers","method":"events.subscribe","params":{"nonce":"headers","scope":{"kind":"messages"}}}"""
+    val withActivity =
+      """{"jsonrpc":"2.0","id":"activity","method":"events.subscribe","params":{"nonce":"headers","scope":{"kind":"messages"},"activity":true}}"""
+    ZIO
+      .scoped(for {
+        configured <- backend
+        master = configured.application.master
+        _ <- master.createSession(id, Chunk(executable))
+        seeded <- master.append(id, executable, Chunk(MessagePayload.User("not in the live baseline")))
+        rpc = new OrchestratorRpc(configured)
+        viewer <- rpc.openConnection
+        _ <- ZIO.addFinalizer(rpc.disconnect(viewer))
+        _ <- init(rpc, viewer, None)
+        invalid <- rpc.handle(withActivity, viewer)
+        reply <- rpc.handle(request, viewer)
+        baseline = success[EventsSubscribe.Result](reply.get)
+        _ <- master.createSession(SessionId.unsafe("metadata-only"), Chunk(executable))
+        appended <- master.append(id, executable, Chunk(MessagePayload.User("private body")))
+        detached <- master.rebase(seeded.messages.last.id, appended.messages.last.id, None)
+        notifications <- ZIO.collectAll(List.fill(2)(rpc.nextNotification(viewer)))
+      } yield {
+        assertEquals(error(invalid.get), JsonRpc.Error.InvalidParams)
+        assertEquals(baseline.scope, SubscriptionScope.Messages())
+        assert(baseline.messages.isEmpty && baseline.sessions.isEmpty && baseline.pending.isEmpty)
+        assert(baseline.next.isEmpty && baseline.activity.isEmpty)
+        val updates = notifications.map(_.fromJson[JsonRpc.Notification[EventsUpdate.Params]].fold(fail(_), _.params))
+        assertEquals(updates.map(_.sequence), List(baseline.startSequence + 1, baseline.startSequence + 2))
+        assert(updates.forall(u =>
+          u.subscriptionId == baseline.subscriptionId && u.streamId == baseline.streamId && u.nonce == "headers"
+        ))
+        assertEquals(updates.last.origin, None)
+        updates.zip(List(appended.messages.last, detached.head)).foreach { (update, expected) =>
+          update.change match {
+            case EventChange.Confirmed(_, messages, sessions) =>
+              assertEquals(messages, Seq(MessageSnapshot.from(expected)))
+              assert(messages.forall(_.content.isEmpty) && sessions.isEmpty)
+            case other => fail(s"Expected a confirmed header, got $other")
+          }
+        }
+      })
+      .timeoutFail(new AssertionError("RPC test timed out"))(5.seconds)
+  }
+
+  testZ("events.subscribe graph starts empty and delivers public headers and session changes in order") {
+    val id = SessionId.unsafe("live-graph")
+    val branch = SessionId.unsafe("live-graph-branch")
+    val missing = SessionId.unsafe("live-graph-missing")
+    val scope = SubscriptionScope.Graph()
+    val request =
+      """{"jsonrpc":"2.0","id":"graph","method":"events.subscribe","params":{"nonce":"live-graph","scope":{"kind":"graph"}}}"""
+    val withActivity = JsonRpc
+      .Request(Json.Str("activity"), EventsSubscribe.method, EventsSubscribe.Params("activity", scope, Some(true)))
+      .toJson
+    val activity = JsonRpc.Request(Json.Str("snapshot"), SessionsActivity.method, SessionsActivity.Params(scope)).toJson
+    ZIO
+      .scoped(for {
+        configured <- backend
+        master = configured.application.master
+        _ <- master.createSession(id, Chunk(executable))
+        seeded <- master.append(id, executable, Chunk(MessagePayload.User("not in the live baseline")))
+        root = seeded.messages.last.id
+        rpc = new OrchestratorRpc(configured)
+        viewer <- rpc.openConnection
+        _ <- ZIO.addFinalizer(rpc.disconnect(viewer))
+        denied <- rpc.handle(request, viewer)
+        _ <- init(rpc, viewer, None)
+        invalidActivity <- rpc.handle(withActivity, viewer)
+        invalidSnapshot <- rpc.handle(activity, viewer)
+        reply <- rpc.handle(request, viewer)
+        baseline = success[EventsSubscribe.Result](reply.get)
+        _ <- master.events.tryAcquireSessions(Set(id)) *> master.events.releaseSessions(Set(id))
+        appended <- master.append(id, executable, Chunk(MessagePayload.User("private body")))
+        head = appended.messages.last.id
+        detached <- master.rebase(root, head, None)
+        _ <- master.fork(head, branch)
+        moved <- master.moveSessionHead(branch, Some(head), root)
+        info = SessionInfo(title = Some("Renamed graph branch"))
+        _ <- master.updateSessionInfo(branch, moved.meta.fold(0L)(_.revision), Some(info))
+        failed <- master.fork(MessageId.sha256("missing graph message"), missing).either
+        notifications <- ZIO.collectAll(List.fill(6)(rpc.nextNotification(viewer)))
+      } yield {
+        assertEquals(error(denied.get).code, ErrorCode.Unauthorized)
+        assertEquals(error(invalidActivity.get), JsonRpc.Error.InvalidParams)
+        assertEquals(error(invalidSnapshot.get), JsonRpc.Error.InvalidParams)
+        assertEquals(baseline.scope, scope)
+        assert(baseline.messages.isEmpty && baseline.sessions.isEmpty && baseline.pending.isEmpty)
+        assert(baseline.next.isEmpty && baseline.activity.isEmpty)
+        assert(failed.isLeft)
+        val updates = notifications.map(_.fromJson[JsonRpc.Notification[EventsUpdate.Params]].fold(fail(_), _.params))
+        assertEquals(updates.map(_.sequence), (1L to 6L).map(baseline.startSequence + _).toList)
+        assert(updates.forall(u =>
+          u.subscriptionId == baseline.subscriptionId && u.streamId == baseline.streamId && u.nonce == "live-graph"
+        ))
+        val confirmed = updates.take(5).map(_.change match {
+          case EventChange.Confirmed(_, messages, sessions) => (messages, sessions)
+          case other                                        => fail(s"Expected a confirmed graph update, got $other")
+        })
+        assertEquals(
+          confirmed.map(_._1),
+          List(Seq(MessageSnapshot.from(appended.messages.last)), Seq(MessageSnapshot.from(detached.head))) ++
+            List.fill(3)(Seq.empty)
+        )
+        assert(confirmed.flatMap(_._1).forall(_.content.isEmpty))
+        assertEquals(updates(1).origin, None)
+        assertEquals(
+          confirmed.map(_._2.map(s => (s.id, s.head))),
+          List(
+            Seq((id, Some(head))),
+            Seq.empty,
+            Seq((branch, Some(head))),
+            Seq((branch, Some(root))),
+            Seq((branch, Some(root)))
+          )
+        )
+        assertEquals(confirmed.last._2.map(_.info), Seq(Some(info)))
+        assert(updates.last.change.isInstanceOf[EventChange.Uncertain])
+        assertEquals(updates.last.origin.map(_.sessionId), Some(missing))
+      })
+      .timeoutFail(new AssertionError("RPC test timed out"))(5.seconds)
+  }
+
   testZ("large bodies do not inflate header snapshots and detached branches remain present") {
     val id = SessionId.unsafe("large-graph")
     ZIO.scoped(for {
@@ -855,6 +1088,254 @@ final class OrchestratorRpcSuite extends ZSuite {
       assertEquals(baseline.sessions.head.head, Some(session.messages.last.id))
       assert(baseline.messages.forall(_.content.isEmpty))
       assert(!reply.contains("graph-1"))
+    })
+  }
+
+  testZ("messages.page requires initialization and seeks public headers including detached messages") {
+    ZIO.scoped(for {
+      configured <- backend
+      master = configured.application.master
+      id = SessionId.unsafe("indexed-headers")
+      _ <- master.createSession(id, Chunk(executable))
+      session <- master.append(
+        id,
+        executable,
+        Chunk(MessagePayload.User("private body"), MessagePayload.Assistant("two"))
+      )
+      detached <- master.rebase(session.messages.head.id, session.messages.last.id, None)
+      rpc = new OrchestratorRpc(configured)
+      connection <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(connection))
+      page = (params: MessagesPage.Params) => callMessagesPage(rpc, connection, params)
+      denied <- page(MessagesPage.Params())
+      _ <- init(rpc, connection, None)
+      invalid <- ZIO.foreach(List(0, MessagesPage.MaxMessages + 1))(limit => page(MessagesPage.Params(limit = limit)))
+      first <- rpc
+        .handle(JsonRpc.Request(Json.Str("page"), MessagesPage.method, Json.Obj("limit" -> Json.Num(1))).toJson, connection)
+        .map(_.get)
+      firstPage = success[MessagesPage.Result](first)
+      rest <- page(MessagesPage.Params(before = firstPage.next))
+    } yield {
+      assertEquals(error(denied).code, ErrorCode.Unauthorized)
+      assert(invalid.forall(error(_) == JsonRpc.Error.InvalidParams))
+      val restPage = success[MessagesPage.Result](rest)
+      val expected = newestFirst(session.messages ++ detached)
+      assertEquals(firstPage.messages, expected.take(1).map(MessageSnapshot.from))
+      assertEquals(firstPage.next, Some(MessagesPage.Cursor(expected.head.timestamp, expected.head.id)))
+      assertEquals(restPage.messages, expected.drop(1).map(MessageSnapshot.from))
+      assertEquals(restPage.next, None)
+      assertEquals(firstPage.graph, None)
+      assert(!first.contains("\"graph\""))
+      assert((firstPage.messages ++ restPage.messages).forall(_.content.isEmpty))
+      assert(!first.contains("private body") && !rest.contains("private body"))
+    })
+  }
+
+  testZ("messages.page graph details follow detached children, ancestry and current session pointers") {
+    ZIO.scoped(for {
+      configured <- backend
+      master = configured.application.master
+      id = SessionId.unsafe("graph-main")
+      branch = SessionId.unsafe("graph-branch")
+      _ <- master.createSession(id, Chunk(executable))
+      session <- master.append(
+        id,
+        executable,
+        Chunk(MessagePayload.User("private root body"), MessagePayload.Assistant("child"), MessagePayload.User("head"))
+      )
+      root = session.messages.head.id
+      child = session.messages(1).id
+      head = session.messages.last.id
+      _ <- master.fork(root, branch)
+      fork <- master.append(branch, executable, Chunk(MessagePayload.Assistant("detached")))
+      detached = fork.messages.last.id
+      _ <- master.moveSessionHead(branch, Some(detached), root)
+      pointers <- ZIO.foreach(Chunk.fromIterable(1 to 9)) { index =>
+        val pointer = SessionId.unsafe(s"pointer-$index")
+        val title = Some(s"Pointer $index")
+        master.createSession(pointer, Chunk(executable), Some(SessionInfo(title = title))) *>
+          master.moveSessionHead(pointer, None, head).as(MessagesPage.Pointer(pointer, title))
+      }
+      rpc = new OrchestratorRpc(configured)
+      connection <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(connection))
+      _ <- init(rpc, connection, None)
+      page = (params: MessagesPage.Params) =>
+        callMessagesPage(rpc, connection, params.copy(graph = true)).map(success[MessagesPage.Result])
+      inventoryReply <- callMessagesPage(rpc, connection, MessagesPage.Params(graph = true))
+      inventory = success[MessagesPage.Result](inventoryReply)
+      first <- page(MessagesPage.Params(parent = Some(root), limit = 1))
+      second <- page(MessagesPage.Params(parent = Some(root), before = first.next, limit = 1))
+      empty <- page(MessagesPage.Params(parent = Some(head)))
+      ancestry <- page(MessagesPage.Params(head = Some(head), limit = 2))
+      older <- page(MessagesPage.Params(head = ancestry.messages.last.parentId, limit = 2))
+      conflicts <- ZIO.foreach(
+        Chunk(
+          MessagesPage.Params(head = Some(head), before = first.next),
+          MessagesPage.Params(head = Some(head), parent = Some(root))
+        )
+      )(callMessagesPage(rpc, connection, _))
+      malformed <- rpc
+        .handle(
+          JsonRpc.Request(Json.Str("page"), MessagesPage.method, Json.Obj("graph" -> Json.Str("true"))).toJson,
+          connection
+        )
+        .map(_.get)
+      missing <- callMessagesPage(rpc, connection, MessagesPage.Params(head = Some(MessageId.sha256("missing"))))
+    } yield {
+      val details = inventory.graph.get
+      assertEquals(details.map(_.id), inventory.messages.map(_.id))
+      val byId = details.map(detail => detail.id -> detail).toMap
+      assertEquals(byId(root), MessagesPage.Detail(root, 2, Chunk(MessagesPage.Pointer(branch, None)), false, false))
+      assertEquals(byId(child), MessagesPage.Detail(child, 1, Chunk.empty, false, false))
+      assertEquals(byId(detached), MessagesPage.Detail(detached, 0, Chunk.empty, false, false))
+      assertEquals(
+        byId(head),
+        MessagesPage.Detail(head, 0, Chunk(MessagesPage.Pointer(id, None)) ++ pointers.take(7), true, false)
+      )
+      assert(inventory.messages.forall(_.content.isEmpty))
+      assert(!inventoryReply.contains("private root body"))
+
+      val children = newestFirst(Chunk(session.messages(1), fork.messages.last))
+      assertEquals(first.next, Some(MessagesPage.Cursor(children.head.timestamp, children.head.id)))
+      assertEquals(second.next, None)
+      assertEquals(first.messages ++ second.messages, children.map(MessageSnapshot.from))
+      assertEquals(first.graph.get ++ second.graph.get, children.map(message => byId(message.id)))
+      assertEquals(empty, MessagesPage.Result(Chunk.empty, None, Some(Chunk.empty)))
+      assertEquals(ancestry.messages.map(_.id), Chunk(head, child))
+      assertEquals(ancestry.graph, Some(Chunk(byId(head), byId(child))))
+      assertEquals(older.messages.map(_.id), Chunk(root))
+      assertEquals(older.graph, Some(Chunk(byId(root))))
+      assertEquals(ancestry.next, None)
+      assertEquals(older.next, None)
+      assert(conflicts.forall(error(_) == JsonRpc.Error.InvalidParams))
+      assertEquals(error(malformed), JsonRpc.Error.InvalidParams)
+      assertEquals(error(missing).code, ErrorCode.NotFound)
+    })
+  }
+
+  testZ("messages.page graph pairing requires the actual parent and matching tool ID, name and workspace") {
+    import fmgp.yallmo.tool.{FunctionCall, FunctionCallId, FunctionGenericOutput, FunctionKey}
+    val key = FunctionKey.unsafe("probe")
+    def call(id: String): MessagePayload =
+      MessagePayload.ToolCall(FunctionCall(FunctionCallId.unsafe(id), key, "{}", workspace = WorkspaceContext.Here))
+    def output(id: String, name: FunctionKey = key, workspace: WorkspaceContext = WorkspaceContext.Here): MessagePayload =
+      MessagePayload.ToolOutput(FunctionGenericOutput(FunctionCallId.unsafe(id), name, "private tool result", workspace))
+
+    ZIO.scoped(for {
+      configured <- backend
+      master = configured.application.master
+      id = SessionId.unsafe("graph-tool-pairs")
+      _ <- master.createSession(id, Chunk(executable))
+      session <- master.append(
+        id,
+        executable,
+        Chunk(
+          call("wrong-id"),
+          output("different-id"),
+          call("wrong-name"),
+          output("wrong-name", name = FunctionKey.unsafe("different-name")),
+          call("wrong-workspace"),
+          output("wrong-workspace", workspace = WorkspaceContext.Local("/private-workspace")),
+          call("non-adjacent"),
+          MessagePayload.Assistant("intervening"),
+          output("non-adjacent"),
+          call("valid"),
+          output("valid")
+        )
+      )
+      head = session.messages.last.id
+      rpc = new OrchestratorRpc(configured)
+      connection <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(connection))
+      _ <- init(rpc, connection, None)
+      reply <- callMessagesPage(rpc, connection, MessagesPage.Params(graph = true))
+      single <- callMessagesPage(rpc, connection, MessagesPage.Params(limit = 1, graph = true, head = Some(head)))
+    } yield {
+      val details = success[MessagesPage.Result](reply).graph.get
+      assertEquals(details.filter(_.pairedWithParent).map(_.id), Chunk(head))
+      assertEquals(success[MessagesPage.Result](single).graph, Some(details.filter(_.id == head)))
+      assert(!reply.contains("private tool result") && !reply.contains("/private-workspace"))
+    })
+  }
+
+  testZ("messages.page accounts for encoded bytes without skipping a header at the byte limit") {
+    import fmgp.yallmo.tool.{FunctionCall, FunctionCallId, FunctionKey}
+    def toolCall(id: String, name: String): MessagePayload =
+      MessagePayload.ToolCall(
+        FunctionCall(FunctionCallId.unsafe(id), FunctionKey.unsafe(name), "{}", workspace = WorkspaceContext.Here)
+      )
+
+    ZIO.scoped(for {
+      configured <- backend
+      master = configured.application.master
+      id = SessionId.unsafe("indexed-header-boundary")
+      _ <- master.createSession(id, Chunk(executable))
+      name = "é" * 70000
+      session <- master.append(id, executable, Chunk(toolCall("first", name), toolCall("second", name)))
+      rpc = new OrchestratorRpc(configured)
+      connection <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(connection))
+      _ <- init(rpc, connection, None)
+      page = (params: MessagesPage.Params) => callMessagesPage(rpc, connection, params)
+      first <- page(MessagesPage.Params())
+      firstPage = success[MessagesPage.Result](first)
+      second <- page(MessagesPage.Params(before = firstPage.next))
+      oversized <- master.append(id, executable, Chunk(toolCall("oversized", name + name)))
+      latest = oversized.messages.last
+      beforeOversized = newestFirst(oversized.messages)
+        .takeWhile(_.id != latest.id)
+        .lastOption
+        .map(header => MessagesPage.Cursor(header.timestamp, header.id))
+      rejected <- page(MessagesPage.Params(before = beforeOversized))
+    } yield {
+      val expected = newestFirst(session.messages)
+      val secondPage = success[MessagesPage.Result](second)
+      assertEquals(firstPage.messages.map(_.id), expected.take(1).map(_.id))
+      assertEquals(firstPage.next, Some(MessagesPage.Cursor(expected.head.timestamp, expected.head.id)))
+      assertEquals(secondPage.messages.map(_.id), expected.drop(1).map(_.id))
+      assertEquals(secondPage.next, None)
+      assert(List(first, second).forall(reply => RpcWire.size(reply) <= MessagesPage.TargetMaxBytes))
+      assertEquals(error(rejected), JsonRpc.Error(ErrorCode.Rejected, "Message header exceeds page limit"))
+    })
+  }
+
+  testZ("messages.page graph metadata shares the encoded byte limit with headers and the cursor") {
+    ZIO.scoped(for {
+      configured <- backend
+      master = configured.application.master
+      id = SessionId.unsafe("graph-byte-limit")
+      _ <- master.createSession(id, Chunk(executable))
+      session <- master.append(id, executable, Chunk(MessagePayload.User("root"), MessagePayload.Assistant("head")))
+      expected = newestFirst(session.messages)
+      title = Some("é" * 70000)
+      _ <- ZIO.foreachDiscard(expected.zipWithIndex) { (message, index) =>
+        val pointer = SessionId.unsafe(s"graph-byte-pointer-$index")
+        master.createSession(pointer, Chunk(executable), Some(SessionInfo(title = title))) *>
+          master.moveSessionHead(pointer, None, message.id)
+      }
+      rpc = new OrchestratorRpc(configured)
+      connection <- rpc.openConnection
+      _ <- ZIO.addFinalizer(rpc.disconnect(connection))
+      _ <- init(rpc, connection, None)
+      first <- callMessagesPage(rpc, connection, MessagesPage.Params(graph = true))
+      firstPage = success[MessagesPage.Result](first)
+      second <- callMessagesPage(rpc, connection, MessagesPage.Params(before = firstPage.next, graph = true))
+      extra = SessionId.unsafe("graph-byte-pointer-extra")
+      _ <- master.createSession(extra, Chunk(executable), Some(SessionInfo(title = title)))
+      _ <- master.moveSessionHead(extra, None, expected.head.id)
+      rejected <- callMessagesPage(rpc, connection, MessagesPage.Params(graph = true))
+      headersOnly <- callMessagesPage(rpc, connection, MessagesPage.Params())
+    } yield {
+      val secondPage = success[MessagesPage.Result](second)
+      assertEquals(firstPage.messages, expected.take(1).map(MessageSnapshot.from))
+      assertEquals(firstPage.next, Some(MessagesPage.Cursor(expected.head.timestamp, expected.head.id)))
+      assertEquals(secondPage.messages, expected.drop(1).map(MessageSnapshot.from))
+      assertEquals(secondPage.next, None)
+      assertEquals((firstPage.graph.get ++ secondPage.graph.get).map(_.id), expected.map(_.id))
+      assert(List(first, second).forall(reply => RpcWire.size(reply) <= MessagesPage.TargetMaxBytes))
+      assertEquals(error(rejected).code, ErrorCode.Rejected)
+      assertEquals(success[MessagesPage.Result](headersOnly).messages, expected.map(MessageSnapshot.from))
     })
   }
 
@@ -1643,6 +2124,26 @@ final class OrchestratorRpcSuite extends ZSuite {
         connection
       )
       .map(_.get)
+
+  private def callSessionsPage(
+      rpc: OrchestratorRpc,
+      connection: OrchestratorRpc.Connection,
+      params: SessionsPage.Params,
+      id: Json = Json.Str("page")
+  ): UIO[String] =
+    rpc.handle(JsonRpc.Request(id, SessionsPage.method, params).toJson, connection).map(_.get)
+
+  private def callMessagesPage(
+      rpc: OrchestratorRpc,
+      connection: OrchestratorRpc.Connection,
+      params: MessagesPage.Params
+  ): UIO[String] =
+    rpc.handle(JsonRpc.Request(Json.Str("page"), MessagesPage.method, params).toJson, connection).map(_.get)
+
+  private def newestFirst(messages: Seq[Message]): Chunk[Message] =
+    Chunk.fromIterable(messages.sortBy { message =>
+      (message.timestamp.getEpochSecond, message.timestamp.getNano, MessageId.value(message.id))
+    }.reverse)
 
   private def call(rpc: OrchestratorRpc, connection: OrchestratorRpc.Connection, method: String): UIO[String] =
     rpc.handle(JsonRpc.Request(Json.Str("read"), method, Empty()).toJson, connection).map(_.get)

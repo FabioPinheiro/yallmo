@@ -1,0 +1,237 @@
+namespace explorer
+
+priv const FIXTURE_CAPACITY: u64 = 32
+priv const EXCHANGE_CAPACITY: u64 = 8
+priv const LIVE: u32 = 2
+priv const PAIR: i32 = 1
+priv const SESSION: i32 = 3
+priv const LAZY: i32 = 4
+priv const RECENCY_UNIT: i64 = 1073741824
+
+@export("apply_projection")
+pub fn apply_projection(mut s: Scene, records: [i32], restart: u32) -> i32 {
+    project(mut s, records, restart, 1, FIXTURE_CAPACITY, 64, 4)
+}
+
+@export("apply_live_projection")
+pub fn apply_live_projection(mut s: Scene, records: [i32], restart: u32) -> i32 {
+    project(mut s, records, restart, LIVE, CAPACITY, CAPACITY.to_i32(), 8)
+}
+
+priv fn project(mut s: Scene, records: [i32], restart: u32, variant: u32, limit: u64, parent_limit: i32, header: u64) -> i32 {
+    let stride = header + EXCHANGE_CAPACITY * 3
+    if records.len() > limit * stride || records.len() % stride != 0 || restart > 1 { return -1 }
+    let count = records.len() / stride
+    if !stage_projection(mut s, records, stride, header, limit, parent_limit) { return -2 }
+
+    let fresh = restart != 0 || s.semantic != variant
+    if !fresh && same_projection(s, records, stride, header) { return 0 }
+    // Continue an in-flight gesture unless a selected raw row needs the anchor.
+    let anchor = if fresh { -1 }
+        else if variant == LIVE && s.animating != 0 && s.anchor >= 0 && s.message < 0 { s.anchor }
+        else { delta_anchor(s) }
+    let selected_row = if fresh { -1 } else { selected_semantic_row(s) }
+    let anchor_x = if anchor < 0 { 0.0 } else { section_x(s, anchor.to_u64()) }
+    let anchor_y = if anchor < 0 { 0.0 } else { section_y(s, anchor.to_u64()) }
+    let next_anchor = if fresh || variant != LIVE { anchor } else { projected_anchor(s, anchor) }
+    let next_focus = if fresh || variant != LIVE { -1 }
+        else if s.focus == anchor { next_anchor }
+        else { projected_anchor(s, s.focus) }
+    if !fresh && variant == LIVE { freeze_live_layout(mut s) }
+    let previous_count = s.count.to_u64()
+    for slot in 0..previous_count {
+        let i = s.handles[slot].to_u64()
+        if fresh || s.staged[i] < 0 { s.sections[i].messages = 0 }
+    }
+
+    let added: i32 = 0
+    s.semantic = variant
+    s.count = count.to_u32()
+    s.handle_limit = 0
+    for slot in 0..count {
+        let base = slot * stride
+        let i = records[base].to_u64()
+        let raw = SemanticExchange { raw_count: records[base + 3].to_u32(), kind: projected_kind(records, base, header),
+            turn: projected_turn(records, base, header), raw_ids: [-1, -1, -1, -1, -1, -1, -1, -1], pair_starts: 0 }
+        for row in 0..raw.raw_count.to_u64() {
+            let at = base + header + row * 3
+            raw.raw_ids[row] = records[at]
+            if records[at + 2] != 0 { raw.pair_starts = raw.pair_starts | (1 << row.to_u32()) }
+        }
+        s.semantic_exchanges[i] = raw
+        s.turn_overrides[i] = 0
+        if loaded(s, i) { s.staged[i] = -1 }
+        else { s.overrides[i] = 0; added = added + 1 }
+        // Topology needs a positive count before layout projects the visible rows.
+        s.sections[i] = Section {
+            parent: records[base + 1], messages: records[base + 3], tip: records[base + 2],
+            recency: projected_recency(records, base, header), label_group: 0,
+        }
+        if i >= s.handle_limit { s.handle_limit = i + 1 }
+    }
+    if !fresh && variant == LIVE { keep_card_overrides(mut s, previous_count) }
+    rebuild_topology(mut s)
+    if fresh { reset(mut s) }
+    else if variant == LIVE {
+        resolve_turn_overrides(mut s)
+        s.focus = next_focus
+        if s.focus < 0 || header_only(s, s.focus.to_u64()) ||
+            (s.message >= 0 && s.raw_owners[s.message.to_u64()] != s.focus) { s.message = -1 }
+        if s.zoom_turn >= 0 { s.zoom_turn = section_turn(s, s.raw_owners[s.zoom_turn.to_u64()]) }
+        if s.zoom_target >= 0 { s.zoom_target = s.raw_owners[s.zoom_target.to_u64()] }
+        if s.zoom_pair_target >= 0 { s.zoom_pair_target = s.raw_owners[s.zoom_pair_target.to_u64()] }
+        let display_anchor = display_handle(s, next_anchor)
+        s.focus = display_handle(s, s.focus)
+        reflow_live_layout(mut s, display_anchor, anchor_x, anchor_y, selected_row)
+    } else {
+        if s.focus >= 0 {
+            let i = s.focus.to_u64()
+            if !loaded(s, i) { s.focus = -1; s.message = -1 }
+            else if s.message >= 0 && s.raw_owners[s.message.to_u64()] != s.focus { s.message = -1 }
+        }
+        if s.zoom_target >= 0 && !loaded(s, s.zoom_target.to_u64()) { s.zoom_target = -1 }
+        reflow_layout(mut s, if anchor >= 0 && loaded(s, anchor.to_u64()) { anchor } else { -1 })
+        keep_selected_row(mut s, selected_row)
+    }
+    added
+}
+
+priv fn keep_card_overrides(mut s: Scene, previous_count: u64) {
+    // The surviving terminal's own choice wins. Otherwise seed its choice
+    // from a former terminal now inside that card, in stable handle order.
+    for slot in 0..previous_count {
+        let i = s.handles[slot].to_u64()
+        let owner = s.raw_owners[i]
+        if !loaded(s, i) && s.overrides[i] != 0 && owner >= 0 {
+            let next = owner.to_u64()
+            if s.overrides[next] == 0 && !header_only(s, next) { s.overrides[next] = s.overrides[i] }
+        }
+    }
+}
+
+// A virtual card may disappear after a load. Use its surviving parent or child
+// if neither its original terminal nor the selected raw ID is still present.
+priv fn projected_anchor(s: Scene, anchor: i32) -> i32 {
+    if anchor < 0 { return -1 }
+    if anchor == s.focus && s.message >= 0 {
+        let owner = s.raw_owners[s.message.to_u64()]
+        if owner >= 0 { return owner }
+    }
+    let i = anchor.to_u64()
+    let owner = s.raw_owners[i]
+    if owner >= 0 || s.semantic_exchanges[i].kind != LAZY { return owner }
+    let parent = s.sections[i].parent
+    if parent >= 0 && s.raw_owners[parent.to_u64()] >= 0 { return s.raw_owners[parent.to_u64()] }
+    let child = s.children[i]
+    while child >= 0 {
+        let next = s.raw_owners[child.to_u64()]
+        if next >= 0 { return next }
+        child = s.siblings[child.to_u64()]
+    }
+    -1
+}
+
+priv fn projected_kind(records: [i32], base: u64, header: u64) -> i32 {
+    if header == 4 { 0 } else { records[base + 6] }
+}
+
+priv fn projected_turn(records: [i32], base: u64, header: u64) -> i32 {
+    if header == 4 { -1 } else { records[base + 7] }
+}
+
+priv fn projected_recency(records: [i32], base: u64, header: u64) -> i64 {
+    if header == 4 { records[base].to_i64() }
+    else { records[base + 5].to_i64() * RECENCY_UNIT + records[base + 4].to_i64() }
+}
+
+// [handle, parent, tip, count, (recency low, high, kind, turn if live), (ID, raw parent, starts pair) * 8].
+// Validate the full pending snapshot before modifying any live exchange data.
+priv fn stage_projection(mut s: Scene, records: [i32], stride: u64, header: u64, limit: u64, parent_limit: i32) -> bool {
+    for i in 0..limit { s.staged[i] = -1; s.raw_owners[i] = -1; s.parents[i] = ABSENT }
+    for slot in 0..(records.len() / stride) {
+        let base = slot * stride
+        let handle = records[base]
+        let tip = records[base + 2]
+        let len = records[base + 3]
+        let kind = projected_kind(records, base, header)
+        let turn = projected_turn(records, base, header)
+        if handle < 0 || handle >= limit.to_i32() || tip < 0 || tip > 1 ||
+            len < 1 || len > EXCHANGE_CAPACITY.to_i32() || kind < 0 || kind > LAZY ||
+            (kind >= SESSION && len != 1) || (kind == PAIR && len != 2) ||
+            turn < -1 || turn >= limit.to_i32() || (turn >= 0 && kind >= SESSION) { return false }
+        if header != 4 && (records[base + 4] < 0 || records[base + 4] >= RECENCY_UNIT.to_i32() ||
+            records[base + 5] < 0 || records[base + 5] >= 8388608) { return false }
+        let i = handle.to_u64()
+        if s.staged[i] >= 0 { return false }
+        s.staged[i] = base.to_i32()
+        if header != 4 { s.staged_child_counts[i] = 0 }
+        let parent = records[base + 1]
+        if parent < ROOT || parent >= parent_limit { return false }
+        s.parents[i] = parent
+        let paired = false
+        for row in 0..len.to_u64() {
+            let at = base + header + row * 3
+            let id = records[at]
+            let pair = records[at + 2]
+            if id < 0 || id >= limit.to_i32() || records[at + 1] != parent ||
+                pair < 0 || pair > 1 { return false }
+            if pair != 0 && (kind == PAIR || paired || row + 1 == len.to_u64()) { return false }
+            if s.raw_owners[id.to_u64()] >= 0 { return false }
+            s.raw_owners[id.to_u64()] = handle
+            parent = id
+            paired = pair != 0
+        }
+        if parent != handle { return false }
+    }
+    for slot in 0..(records.len() / stride) {
+        let parent = records[slot * stride + 1]
+        if parent >= 0 && parent < limit.to_i32() {
+            let p = parent.to_u64()
+            let owner = s.raw_owners[p]
+            // A loaded parent must end its own exchange, not disappear into a row.
+            if owner >= 0 && owner != parent { return false }
+            if header != 4 && owner == parent { s.staged_child_counts[p] = s.staged_child_counts[p] + 1 }
+        }
+    }
+    (header == 4 || valid_projected_turns(s, records, stride, header)) && acyclic(mut s, limit)
+}
+
+priv fn valid_projected_turns(s: Scene, records: [i32], stride: u64, header: u64) -> bool {
+    for slot in 0..(records.len() / stride) {
+        let base = slot * stride
+        let turn = projected_turn(records, base, header)
+        if turn < 0 { continue }
+        let leader = s.staged[turn.to_u64()]
+        if leader < 0 { return false }
+        let lead = leader.to_u64()
+        if records[lead + 3] != 1 || projected_kind(records, lead, header) != 0 ||
+            projected_turn(records, lead, header) != turn { return false }
+        if records[base] == turn { continue }
+        let parent = records[base + 1]
+        if parent < 0 { return false }
+        let p = parent.to_u64()
+        let previous = s.staged[p]
+        // A continuation needs a single outgoing edge, counting virtual attachments too.
+        if previous < 0 || projected_turn(records, previous.to_u64(), header) != turn ||
+            records[previous.to_u64() + 2] != 0 || s.staged_child_counts[p] != 1 { return false }
+    }
+    true
+}
+
+priv fn same_projection(s: Scene, records: [i32], stride: u64, header: u64) -> bool {
+    let count = records.len() / stride
+    if count != s.count.to_u64() { return false }
+    for slot in 0..count {
+        let base = slot * stride
+        let i = records[base].to_u64()
+        let raw = s.semantic_exchanges[i]
+        if !loaded(s, i) || s.sections[i].parent != records[base + 1] || s.sections[i].tip != records[base + 2] ||
+            s.sections[i].recency != projected_recency(records, base, header) || raw.kind != projected_kind(records, base, header) ||
+            raw.turn != projected_turn(records, base, header) || raw.raw_count != records[base + 3].to_u32() { return false }
+        for row in 0..raw.raw_count.to_u64() {
+            let at = base + header + row * 3
+            if raw.raw_ids[row] != records[at] || pair_starts(raw, row) != (records[at + 2] != 0) { return false }
+        }
+    }
+    true
+}

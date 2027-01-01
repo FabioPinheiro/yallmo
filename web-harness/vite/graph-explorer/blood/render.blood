@@ -1,0 +1,211 @@
+namespace explorer
+
+priv const COLORS: [[f32; 4]; 3] = [
+    [0.45, 0.94, 0.77, 1.0], [0.55, 0.73, 1.0, 1.0], [1.0, 0.73, 0.59, 1.0],
+]
+priv const TITLE: [f32; 4] = [0.93, 0.96, 0.99, 1.0]
+priv const BODY: [f32; 4] = [0.78, 0.83, 0.9, 1.0]
+priv const PANEL: [f32; 4] = [0.057, 0.086, 0.14, 1.0]
+priv const BORDER: [f32; 4] = [0.18, 0.24, 0.33, 1.0]
+priv const UNKNOWN: [f32; 4] = [1.0, 0.79, 0.44, 0.82]
+priv const SHADOW: [f32; 4] = [0.01, 0.018, 0.039, 0.34]
+priv const SESSION_INK: [f32; 4] = [0.77, 0.68, 0.99, 1.0]
+priv const SESSION_PANEL: [f32; 4] = [0.13, 0.10, 0.22, 1.0]
+priv const LAZY_INK: [f32; 4] = [1.0, 0.79, 0.44, 1.0]
+priv const LAZY_PANEL: [f32; 4] = [0.19, 0.13, 0.075, 1.0]
+priv const TURN_INK: [f32; 4] = [0.40, 0.86, 0.98, 1.0]
+priv const LABEL_ZOOM: f32 = 0.42
+priv const CARD_CHROME_ZOOM: f32 = 0.16
+
+priv fn compact_overview(s: Scene) -> bool { s.semantic == LIVE && s.mode != 2 && s.zoom < LABEL_ZOOM }
+
+// One instance is x, y, width, height, RGBA, then radius (shape) or atlas id (label).
+@derive(Copy)
+priv struct Rect { x: f32, y: f32, w: f32, h: f32 }
+
+priv fn instance(s: Scene, mut buffer: [f32], mut count: u32, rect: Rect, color: [f32; 4], style: f32) {
+    let x = screen_x(s, rect.x)
+    let y = screen_y(s, rect.y)
+    let w = rect.w * s.zoom
+    let h = rect.h * s.zoom
+    let offset = count.to_u64() * 9
+    if x + w < 0.0 || x > s.width || y + h < 0.0 || y > s.height || w <= 0.0 || h <= 0.0 { return }
+    count = count + 1
+    if offset + 9 > buffer.len() { return }
+    buffer[offset] = x
+    buffer[offset + 1] = y
+    buffer[offset + 2] = w
+    buffer[offset + 3] = h
+    for i in 0..4 { buffer[offset + 4 + i] = color[i] }
+    buffer[offset + 8] = style
+}
+
+priv fn shape(s: Scene, mut buffer: [f32], mut count: u32, rect: Rect, color: [f32; 4], radius: f32) {
+    instance(s, mut buffer, mut count, rect, color, radius * s.zoom)
+}
+
+priv fn label(s: Scene, mut buffer: [f32], mut count: u32, x: f32, y: f32, color: [f32; 4], id: u64) {
+    if s.zoom >= LABEL_ZOOM {
+        instance(s, mut buffer, mut count, Rect { x, y, w: 240.0, h: 22.0 }, color, id.to_f32())
+    }
+}
+
+priv fn connectors(s: Scene, handles: [u32], mut shapes: [f32], mut n: u32) {
+    let compact = compact_overview(s)
+    let half = if compact { max(1.0, 0.5 / s.zoom) } else { 1.0 }
+    let stem = half * 2.0
+    for handle in handles {
+        let i = handle.to_u64()
+        let parent = display_parent(s, i)
+        if parent == ROOT { continue }
+        let p = parent.to_u64()
+        let x = section_x(s, i)
+        let top = section_y(s, i)
+        let end = if compact { top + section_height(s, i) * 0.5 } else { top }
+        if !loaded(s, p) {
+            // An amber continuation, not an edge to any other card naming the absent parent.
+            if compact {
+                shape(s, mut shapes, mut n, Rect { x: x - half, y: top, w: stem, h: end - top }, UNKNOWN, 0.0)
+            } else {
+                shape(s, mut shapes, mut n, Rect { x: x - 1.0, y: end - 7.0, w: 2.0, h: 7.0 }, UNKNOWN, 0.0)
+                shape(s, mut shapes, mut n, Rect { x: x - 1.0, y: end - 15.0, w: 2.0, h: 5.0 }, UNKNOWN, 0.0)
+                shape(s, mut shapes, mut n, Rect { x: x - 3.0, y: end - 23.0, w: 6.0, h: 6.0 }, UNKNOWN, 3.0)
+            }
+            continue
+        }
+        let parent_x = section_x(s, p)
+        let parent_bottom = section_y(s, p) + section_height(s, p)
+        let start = if compact { parent_bottom - section_height(s, p) * 0.5 } else { parent_bottom }
+        if start >= end { continue }
+        let elbow = max(start, end - GAP * 0.5)
+        let accent = COLORS[s.lanes[i] % 3]
+        let same_lane = s.lanes[i] == s.lanes[p]
+        let ink = [accent[0], accent[1], accent[2], if same_lane { 0.40 } else { 0.65 }]
+        if abs(x - parent_x) < 0.25 {
+            shape(s, mut shapes, mut n, Rect { x: x - half, y: start, w: stem, h: end - start }, ink, 0.0)
+        } else {
+            let left = if x < parent_x { x } else { parent_x }
+            // At rest the same-lane child already supplies the shared stem.
+            let at_target = x == lane_x(s.lanes[i]) && parent_x == lane_x(s.lanes[p]) &&
+                top == s.target_y[i] && parent_bottom == s.target_y[p] + s.target_h[p]
+            if s.reflow != 0 || !at_target {
+                shape(s, mut shapes, mut n, Rect { x: parent_x - half, y: start, w: stem, h: elbow - start }, ink, 0.0)
+            }
+            shape(s, mut shapes, mut n, Rect { x: left - half, y: elbow - half, w: abs(x - parent_x) + stem, h: stem }, ink, 0.0)
+            shape(s, mut shapes, mut n, Rect { x: x - half, y: elbow, w: stem, h: end - elbow }, ink, 0.0)
+            if display_forks(s, p) > 1 && !same_lane {
+                let radius = if compact { max(3.0, 1.25 / s.zoom) } else { 3.0 }
+                if !compact {
+                    shape(s, mut shapes, mut n, Rect { x: parent_x - 6.0, y: elbow - 6.0, w: 12.0, h: 12.0 }, PANEL, 6.0)
+                }
+                shape(s, mut shapes, mut n, Rect { x: parent_x - radius, y: elbow - radius, w: radius * 2.0, h: radius * 2.0 }, COLORS[s.lanes[p] % 3], radius)
+            }
+        }
+    }
+}
+
+priv fn disclosure(s: Scene, mut shapes: [f32], mut n: u32, x: f32, top: f32, ink: [f32; 4], plus: bool) {
+    let soft = [ink[0], ink[1], ink[2], 0.13]
+    shape(s, mut shapes, mut n, Rect { x: x, y: top + 17.0, w: 22.0, h: 22.0 }, soft, 6.0)
+    shape(s, mut shapes, mut n, Rect { x: x + 6.0, y: top + 27.3, w: 10.0, h: 1.4 }, ink, 0.7)
+    if plus { shape(s, mut shapes, mut n, Rect { x: x + 10.3, y: top + 23.0, w: 1.4, h: 10.0 }, ink, 0.7) }
+}
+
+priv fn cards(s: Scene, handles: [u32], mut shapes: [f32], mut n: u32, mut labels: [f32], mut l: u32) {
+    let compact = compact_overview(s)
+    for handle in handles {
+        let i = handle.to_u64()
+        let section = s.sections[i]
+        let left = section_x(s, i) - CARD * 0.5
+        let top = section_y(s, i)
+        let height = section_height(s, i)
+        if !header_fits(s, height) { continue }
+        if screen_x(s, left + CARD) >= -8.0 && screen_x(s, left) <= s.width + 8.0 &&
+            screen_y(s, top + height) >= -8.0 && screen_y(s, top) <= s.height + 8.0 {
+            let kind = if s.semantic == LIVE { s.semantic_exchanges[i].kind } else { 0 }
+            let folded = turn_folded(s, i)
+            let accent = if folded { TURN_INK } else if kind == SESSION { SESSION_INK } else if kind == LAZY { LAZY_INK } else { COLORS[s.lanes[i] % 3] }
+            let focused = i.to_i32() == s.focus
+            if compact {
+                let pointer = kind >= SESSION
+                let w = max(if folded { 156.0 } else if pointer { 28.0 } else { 96.0 }, 3.0 / s.zoom)
+                let h = max(if pointer { 16.0 } else { 8.0 }, 2.0 / s.zoom)
+                let ink = [accent[0], accent[1], accent[2], if folded || pointer || focused || section.tip != 0 { 1.0 } else { 0.68 }]
+                shape(s, mut shapes, mut n, Rect { x: left + (CARD - w) * 0.5, y: top + (height - h) * 0.5, w, h }, ink, h * 0.5)
+                continue
+            }
+            if s.zoom < CARD_CHROME_ZOOM {
+                // Keep a visible lane mark without drawing subpixel card chrome.
+                let w = max(CARD, 1.0 / s.zoom)
+                let h = max(height, 1.0 / s.zoom)
+                let ink = [accent[0], accent[1], accent[2], if focused || section.tip != 0 { 1.0 } else { 0.68 }]
+                shape(s, mut shapes, mut n, Rect { x: left + (CARD - w) * 0.5, y: top + (height - h) * 0.5, w, h }, ink, 0.0)
+                continue
+            }
+            let label_base = (if s.semantic == LIVE { i } else { section.label_group.to_u64() }) * 6
+            let edge = if focused { accent } else if section.tip != 0 || kind >= SESSION { [accent[0] * 0.43, accent[1] * 0.43, accent[2] * 0.49, 1.0] } else { BORDER }
+            shape(s, mut shapes, mut n, Rect { x: left - 2.0, y: top + 4.0, w: CARD + 4.0, h: height + 2.0 }, SHADOW, 12.0)
+            shape(s, mut shapes, mut n, Rect { x: left, y: top, w: CARD, h: height }, edge, 11.0)
+            let panel = if kind == SESSION { SESSION_PANEL } else if kind == LAZY { LAZY_PANEL } else { PANEL }
+            shape(s, mut shapes, mut n, Rect { x: left + 1.0, y: top + 1.0, w: CARD - 2.0, h: height - 2.0 }, panel, 10.0)
+            if turn_leader(s, i) { disclosure(s, mut shapes, mut n, left + 6.0, top, TURN_INK, folded) }
+            else { shape(s, mut shapes, mut n, Rect { x: left + 14.0, y: top + 16.0, w: 7.0, h: if section.tip != 0 || kind == SESSION { 23.0 } else { 7.0 } }, accent, 3.5) }
+            if folded {
+                label(s, mut labels, mut l, left + 30.0, top + 6.0, TITLE, label_base + 5)
+                label(s, mut labels, mut l, left + 30.0, top + 28.0, accent, 150000 + i)
+                continue
+            }
+            let title_id = if s.semantic == 1 { 84 + s.semantic_exchanges[i].raw_ids[0].to_u64() } else { label_base }
+            let summary_id = if s.semantic != 1 { label_base + 1 } else {
+                let raw = s.semantic_exchanges[i]
+                if raw.raw_count == 1 { 156 + raw.raw_ids[0].to_u64() } else { 116 + raw.raw_count.to_u64() - 1 }
+            }
+            label(s, mut labels, mut l, left + 30.0, top + 6.0, TITLE, title_id)
+            label(s, mut labels, mut l, left + 30.0, top + 28.0, accent, summary_id)
+            if kind >= SESSION { continue }
+            let soft = [accent[0], accent[1], accent[2], 0.13]
+            disclosure(s, mut shapes, mut n, left + CARD - 36.0, top, accent, s.shown[i] == 0)
+            if s.semantic == LIVE && s.shown[i] == 0 { continue }
+            for m in 0..section.messages.to_u64() {
+                if row_fits(height, m) {
+                    let y = top + row_top(m)
+                    let id = row_message_id(s, i, m)
+                    let selected = focused && id == s.message
+                    let row_id = row_label_id(s, i, m, id, label_base)
+                    let fill: [f32; 4] = if selected { soft } else { [0.09, 0.13, 0.20, 1.0] }
+                    shape(s, mut shapes, mut n, Rect { x: left + ROW_INSET, y, w: CARD - ROW_INSET * 2.0, h: ROW - ROW_GAP }, fill, 6.0)
+                    shape(s, mut shapes, mut n, Rect { x: left + 18.0, y: y + 11.5, w: 5.0, h: 5.0 }, accent, 2.5)
+                    label(s, mut labels, mut l, left + 30.0, y + 3.5, if selected { TITLE } else { BODY }, row_id)
+                }
+            }
+        }
+    }
+}
+
+priv fn row_label_id(s: Scene, handle: u64, row: u64, id: i32, base: u64) -> u64 {
+    if s.semantic == 0 { return base + 2 + row }
+    let raw_row = semantic_raw_row(s, handle, row)
+    let folded = semantic_pair_folded(s, handle, raw_row)
+    if s.semantic == LIVE {
+        let suffix: u64 = if folded { 3 }
+            else if s.mode == 1 && pair_starts(s.semantic_exchanges[handle], raw_row) { 4 }
+            else { 2 }
+        return id.to_u64() * 6 + suffix
+    }
+    (if folded { 156 } else { 124 }) + id.to_u64()
+}
+
+priv fn paint(s: Scene, handles: [u32], mut shapes: [f32], mut labels: [f32]) -> (u32, u32) {
+    let n: u32 = 0
+    let l: u32 = 0
+    connectors(s, handles, mut shapes, mut n)
+    cards(s, handles, mut shapes, mut n, mut labels, mut l)
+    (n, l)
+}
+
+priv fn draw_batches(mut s: Scene, mut shapes: [f32], mut labels: [f32]) -> (u32, u32) {
+    // The legacy easing path has only settled bounds; live uses its motion index.
+    if s.animating != 0 && s.semantic != LIVE { return paint(s, s.handles[0..s.count.to_u64()], mut shapes, mut labels) }
+    let count = visible_handles(mut s)
+    paint(s, s.visible[0..count], mut shapes, mut labels)
+}

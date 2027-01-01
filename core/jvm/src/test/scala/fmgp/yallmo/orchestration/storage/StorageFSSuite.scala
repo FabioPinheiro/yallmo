@@ -4,6 +4,7 @@ import fmgp.yallmo.model.YallmoError
 import fmgp.yallmo.model.*
 import fmgp.yallmo.orchestration.*
 import java.nio.file.{Files, Path}
+import java.time.Instant
 import java.util.Comparator
 import munit.FunSuite
 import zio.*
@@ -185,6 +186,14 @@ final class StorageFSSuite extends FunSuite:
           release <- Promise.make[Nothing, Unit]
           store = new StorageStore {
             override def listMessages: UIO[Chunk[Message]] = delegate.listMessages
+            override def pageMessages(before: Option[(Instant, MessageId)], limit: Int): UIO[Chunk[Message]] =
+              delegate.pageMessages(before, limit)
+            override def pageChildren(
+                parent: MessageId,
+                before: Option[(Instant, MessageId)],
+                limit: Int
+            ): UIO[Chunk[Message]] = delegate.pageChildren(parent, before, limit)
+            override def childCounts(ids: Chunk[MessageId]): UIO[Chunk[Int]] = delegate.childCounts(ids)
             override def get(id: MessageId): UIO[Option[DecodedArtifact]] = delegate.get(id)
             override def put(value: Message): IO[YallmoError, StoredArtifact[MessageData]] =
               for {
@@ -198,6 +207,7 @@ final class StorageFSSuite extends FunSuite:
           uploads <- BlobOpsUtils.registry
           storage = new StorageFS(root, store, lock, uploads)
           messages = Chunk(Message.User("first"), Message.Assistant("second"))
+          _ <- storage.sessionHeads(Chunk(MessageId.sha256("warm head index")), 1)
           fiber <- StorageTestMessages.persistTurn(storage, id, replAgent, messages).fork
           _ <- written.await
           _ <- fiber.interruptFork
@@ -205,13 +215,15 @@ final class StorageFSSuite extends FunSuite:
           exit <- fiber.await
           reopened <- StorageFS.open(root)
           loaded <- reopened.loadSession(id)
-        } yield (exit, loaded, messages)
+          heads <- storage.sessionHeads(Chunk(loaded.messages.last.id), 1)
+        } yield (exit, loaded, messages, heads)
       }
       assert(result._1 match {
         case Exit.Failure(cause) => cause.isInterrupted
         case _                   => false
       })
       assertEquals(result._2.messages.map(_.payload), result._3)
+      assertEquals(result._4, Chunk(Chunk(result._2.id -> None)))
       assertEquals(Files.readAllLines(root.resolve("objects.jsonl")).size(), 2)
     finally deleteRecursively(root)
   }
@@ -229,6 +241,14 @@ final class StorageFSSuite extends FunSuite:
           reads <- Ref.make(Chunk.empty[Boolean])
           store = new StorageStore {
             override def listMessages: UIO[Chunk[Message]] = delegate.listMessages
+            override def pageMessages(before: Option[(Instant, MessageId)], limit: Int): UIO[Chunk[Message]] =
+              delegate.pageMessages(before, limit)
+            override def pageChildren(
+                parent: MessageId,
+                before: Option[(Instant, MessageId)],
+                limit: Int
+            ): UIO[Chunk[Message]] = delegate.pageChildren(parent, before, limit)
+            override def childCounts(ids: Chunk[MessageId]): UIO[Chunk[Int]] = delegate.childCounts(ids)
             override def get(id: MessageId): UIO[Option[DecodedArtifact]] =
               ZIO.checkInterruptible(status => reads.update(_ :+ status.isInterruptible)) *> delegate.get(id)
             override def put(value: Message): IO[YallmoError, StoredArtifact[MessageData]] =
@@ -365,6 +385,14 @@ final class StorageFSSuite extends FunSuite:
           release <- Promise.make[Nothing, Unit]
           store = new StorageStore {
             def listMessages: UIO[Chunk[Message]] = delegate.listMessages
+            override def pageMessages(before: Option[(Instant, MessageId)], limit: Int): UIO[Chunk[Message]] =
+              delegate.pageMessages(before, limit)
+            override def pageChildren(
+                parent: MessageId,
+                before: Option[(Instant, MessageId)],
+                limit: Int
+            ): UIO[Chunk[Message]] = delegate.pageChildren(parent, before, limit)
+            override def childCounts(ids: Chunk[MessageId]): UIO[Chunk[Int]] = delegate.childCounts(ids)
             def get(id: MessageId): UIO[Option[DecodedArtifact]] = delegate.get(id)
             def put(value: Message): IO[YallmoError, StoredArtifact[MessageData]] =
               delegate.put(value).tap(_ => written.succeed(()) *> release.await)
@@ -416,6 +444,14 @@ final class StorageFSSuite extends FunSuite:
           first <- Ref.make(true)
           store = new StorageStore {
             def listMessages: UIO[Chunk[Message]] = delegate.listMessages
+            override def pageMessages(before: Option[(Instant, MessageId)], limit: Int): UIO[Chunk[Message]] =
+              delegate.pageMessages(before, limit)
+            override def pageChildren(
+                parent: MessageId,
+                before: Option[(Instant, MessageId)],
+                limit: Int
+            ): UIO[Chunk[Message]] = delegate.pageChildren(parent, before, limit)
+            override def childCounts(ids: Chunk[MessageId]): UIO[Chunk[Int]] = delegate.childCounts(ids)
             def get(id: MessageId): UIO[Option[DecodedArtifact]] =
               first.getAndSet(false).flatMap { pause =>
                 (reading.succeed(()) *> release.await).when(pause) *> delegate.get(id)

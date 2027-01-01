@@ -7,9 +7,11 @@ import fmgp.yallmo.tool.{AppliedEdit, FileEdited, FunctionCallId, FunctionKey, W
 import java.time.Instant
 import zio.Chunk
 
-/** Subscription selection follows canonical ancestry, not exclusive ownership of immutable messages. */
+/** Session selection follows canonical ancestry, not exclusive ownership of immutable messages. */
 enum EventScope {
   case All
+  case Messages
+  case Graph
   case Sessions
   case Session(sessionId: SessionId)
 }
